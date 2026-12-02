@@ -13,7 +13,7 @@ from typing import Optional, Literal
 
 
 
-__all__ = ['safe_sqrt', 'pchip_1d', 'interp_table_axis', 't_interp_scheme', 'latin_hypercube', 'simpson', 'simpson_padded']
+__all__ = ['safe_sqrt', 'pchip_1d', 'pchip_node_slopes', 'hermite_weights', 'interp_table_axis', 't_interp_scheme', 'cloud_interp_scheme', 'latin_hypercube', 'simpson', 'simpson_padded']
 
 T_INTERP_SCHEMES = ("linear", "pchip")  # index = code stored in state["opac_T_interp"]
 
@@ -23,6 +23,11 @@ def opac_dtype(state):
     (``physics.rt_precision: float32`` sets the static ``opac_float32`` code in ``state``),
     since the RT then casts the optical depths to float32 anyway; float64 otherwise."""
     return jnp.float32 if int(state.get("opac_float32", 0)) else jnp.float64
+
+
+def cloud_interp_scheme(state) -> str:
+    """Cloud optics-grid interpolation scheme name from the static code in ``state``."""
+    return T_INTERP_SCHEMES[int(state.get("opac_cloud_interp", 1))]
 
 
 def t_interp_scheme(state) -> str:
@@ -217,6 +222,38 @@ def _pchip_edge_slope(d_near, d_far, h_near, h_far):
     m = jnp.where(jnp.sign(m) != jnp.sign(d_near), 0.0, m)
     overshoot = (jnp.sign(d_near) != jnp.sign(d_far)) & (jnp.abs(m) > jnp.abs(3.0 * d_near))
     return jnp.where(overshoot, 3.0 * d_near, m)
+
+
+def pchip_node_slopes(x: jnp.ndarray, y: jnp.ndarray) -> jnp.ndarray:
+    """PCHIP node slopes (SciPy ``PchipInterpolator`` rules) along the last axis of ``y``.
+
+    ``x`` (N,) ascending with N >= 2 (static); ``y`` (..., N). Returns slopes of the shape of ``y``.
+    """
+    n = x.shape[0]
+    h = jnp.diff(x)
+    d = jnp.diff(y, axis=-1) / h
+    if n == 2:
+        return jnp.broadcast_to(d, y.shape)
+    inner = _pchip_harmonic_slope(d[..., :-1], d[..., 1:], h[:-1], h[1:])
+    m0 = _pchip_edge_slope(d[..., 0], d[..., 1], h[0], h[1])
+    mn = _pchip_edge_slope(d[..., -1], d[..., -2], h[-1], h[-2])
+    return jnp.concatenate([m0[..., None], inner, mn[..., None]], axis=-1)
+
+
+def hermite_weights(x_nodes, x):
+    """Cubic Hermite basis weights for evaluating at ``x`` (NumPy, precomputed at load time).
+
+    Returns ``idx`` (left node) and ``W`` (4, len(x)) such that, with node values y and node slopes m,
+    y(x) = W[0] y[idx] + W[1] y[idx + 1] + W[2] m[idx] + W[3] m[idx + 1]; ``x`` is clamped to the nodes.
+    """
+    import numpy as _np
+    x_nodes = _np.asarray(x_nodes, dtype=_np.float64)
+    x = _np.clip(_np.asarray(x, dtype=_np.float64), x_nodes[0], x_nodes[-1])
+    idx = _np.clip(_np.searchsorted(x_nodes, x, side="right") - 1, 0, x_nodes.size - 2)
+    h = x_nodes[idx + 1] - x_nodes[idx]
+    s = (x - x_nodes[idx]) / h
+    W = _np.stack([2 * s**3 - 3 * s**2 + 1, -2 * s**3 + 3 * s**2, h * (s**3 - 2 * s**2 + s), h * (s**3 - s**2)])
+    return idx.astype(_np.int32), W
 
 
 def interp_table_axis(x, x_grid, gather, scheme: str = "linear"):

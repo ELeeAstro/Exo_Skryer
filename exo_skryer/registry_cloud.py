@@ -358,8 +358,10 @@ def read_cloud_nk(path: str | Path, wl_master: np.ndarray) -> tuple[np.ndarray, 
         nlog = np.log10(np.maximum(n, 1e-99))
         klog = np.log10(np.maximum(k, 1e-99))  # some tables have k = 0 (transparent)
         x_m = np.log10(wl_master[mask_mid])
-        n_i[mask_mid] = 10.0 ** np.interp(x_m, xlog, nlog)
-        k_i[mask_mid] = 10.0 ** np.interp(x_m, xlog, klog)
+        # Monotone cubic (PCHIP) in log wavelength of log n, log k (no overshoot between table points)
+        from scipy.interpolate import PchipInterpolator
+        n_i[mask_mid] = 10.0 ** PchipInterpolator(xlog, nlog)(x_m)
+        k_i[mask_mid] = 10.0 ** PchipInterpolator(xlog, klog)(x_m)
 
     # Above range: scheme-based extrapolation
     if np.any(mask_high):
@@ -396,6 +398,8 @@ CLOUD_OPTICS_CACHE = (
     "cloud_optics_table",       # (3, nr, ns, nwl_tab): log10(C_ext/<V>), log10(C_sca/<V>), g
     "cloud_optics_wl_idx",      # (nwl,)  left table index for each model wavelength
     "cloud_optics_wl_w",        # (nwl,)  right-hand weight (linear in log wavelength)
+    "cloud_optics_log10_wl",    # (nwl_tab,) log10 table wavelength [um]
+    "cloud_optics_wl_herm",     # (4, nwl) cubic Hermite weights in log wavelength (PCHIP)
 )
 
 _CLOUD_OPTICS_DATA: Dict[str, jnp.ndarray] = {}
@@ -425,13 +429,13 @@ def read_cloud_optics_grid(path: str | Path, wl_master: np.ndarray) -> Dict[str,
     (``cld_rho``) can stay a free parameter: k_ext = q_c * C_ext / (rho_d <V>).
 
     The radius/sigma interpolation happens per call on the coarse table; only the
-    wavelength mapping (indices and weights onto ``wl_master``, linear in log
-    wavelength) is precomputed here. The table is cut to the wavelengths that
+    wavelength mapping onto ``wl_master`` (indices, linear weights and cubic Hermite
+    weights in log wavelength) is precomputed here. The table is cut to the wavelengths that
     bracket ``wl_master``. Model wavelengths outside the table are held at the
     edge values.
 
     A .zarr.zip with the same datasets (opac_data/DACE_tools/convert_aux_to_zarr.py) is read the
-    same way (~5x faster); one next to a requested .h5 is used automatically.
+    same way (faster); one next to a requested .h5 is used automatically.
     """
     resolved = Path(path).expanduser().resolve()
     if resolved.suffix.lower() in (".h5", ".hdf5"):
@@ -470,9 +474,10 @@ def read_cloud_optics_grid(path: str | Path, wl_master: np.ndarray) -> Dict[str,
         print(f"[warn] cloud optics grid covers {wl_tab[0]:.3g}-{wl_tab[-1]:.3g} um but the model grid spans "
               f"{wl_master.min():.3g}-{wl_master.max():.3g} um; edge values are used outside.")
 
-    # Keep only the table wavelengths needed to bracket wl_master.
-    lo = max(int(np.searchsorted(wl_tab, wl_master.min(), side="right")) - 1, 0)
-    hi = min(int(np.searchsorted(wl_tab, wl_master.max(), side="left")) + 1, nwl_tab)
+    # Keep only the table wavelengths needed to bracket wl_master, plus one more on each side so the
+    # PCHIP slopes of the bracketing intervals are those of the full table.
+    lo = max(int(np.searchsorted(wl_tab, wl_master.min(), side="right")) - 2, 0)
+    hi = min(int(np.searchsorted(wl_tab, wl_master.max(), side="left")) + 2, nwl_tab)
     hi = max(hi, lo + 2)
     wl_tab = wl_tab[lo:hi]
     sl = np.s_[:, :, lo:hi]
@@ -482,6 +487,9 @@ def read_cloud_optics_grid(path: str | Path, wl_master: np.ndarray) -> Dict[str,
     x = np.clip(np.log10(wl_master), x_tab[0], x_tab[-1])
     idx = np.clip(np.searchsorted(x_tab, x, side="right") - 1, 0, x_tab.size - 2)
     w = (x - x_tab[idx]) / (x_tab[idx + 1] - x_tab[idx])
+    from .aux_functions import hermite_weights
+    idx_h, herm = hermite_weights(x_tab, x)
+    assert np.array_equal(idx_h, idx)
 
     table = np.stack([
         np.log10(np.maximum(c_ext[sl] / vol[:, :, None], _OPTICS_LOG_FLOOR)),
@@ -494,6 +502,8 @@ def read_cloud_optics_grid(path: str | Path, wl_master: np.ndarray) -> Dict[str,
         "cloud_optics_table": table,
         "cloud_optics_wl_idx": idx.astype(np.int32),
         "cloud_optics_wl_w": w,
+        "cloud_optics_log10_wl": x_tab,
+        "cloud_optics_wl_herm": herm,
     }
 
 

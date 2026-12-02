@@ -299,6 +299,11 @@ Interpolation is performed in log-space coordinates
 grids and log10 NPZ grids. VMR and MMW tables are interpolated in log10 space
 and converted back to linear values.
 
+The interpolation is tensor-product PCHIP (monotone piecewise-cubic Hermite) by
+default, set with ``fastchem_grid_jax.solver.interp``: ``pchip`` (default) or
+``linear``. PCHIP does not overshoot and has continuous first derivatives (smooth
+gradients for gradient-based samplers).
+
 The chemistry key is ``fastchem_grid_jax`` (aliases: ``ce_fastchem_grid``,
 ``fastchem_ce_grid``). Legacy ``ce`` / ``fastchem_jax`` aliases are also
 supported and route to this backend.
@@ -322,9 +327,10 @@ stage via an internal cache key (used automatically by ``vert_mu: dynamic`` and
      vert_chem: fastchem_grid_jax
 
    fastchem_grid_jax:
-     grid_path: ../../FastChem/fastchem_grid_5d_log10.npz
+     grid_path: ../../FastChem/fastchem_grid_MH_CO_gas_AG26_log10.zarr.zip
      solver:
        mode: vmap
+       interp: pchip      # default; or linear
      bounds:
        mode: clip
      species_map:
@@ -335,10 +341,16 @@ stage via an internal cache key (used automatically by ``vert_mu: dynamic`` and
 Chemical Equilibrium with Atmodeller
 ------------------------------------
 
-This backend solves equilibrium chemistry with ``atmodeller`` using an explicit
-species network.
+This backend solves equilibrium chemistry with ``atmodeller`` (version 2.1 or later) using an
+explicit network of gas species.
 
 The chemistry key is ``atmodeller``.
+
+Element budgets: H and He are solar and fixed; every other element of the network is solar
+(Asplund et al. 2021) times ``10**M_to_H``, except carbon, which is ``C_to_O`` times that
+oxygen. Species are returned under their names without ``_g`` (``NH3``, ``HCN``). Each layer
+starts from atmodeller's element-potential guess; a layer that is not solved after
+``max_starts`` attempts is returned as NaN, so the likelihood rejects that point.
 
 **Example YAML Configuration:**
 
@@ -357,8 +369,8 @@ The chemistry key is ``atmodeller``.
        - H2_g
        - H_g
        - He_g
-     solver:
-       multistart: 5
+     solver:              # optional, atmodeller defaults otherwise
+       max_starts: 5        # attempts per layer (atmodeller 1.x name: multistart)
        atol: 1.0e-5
        rtol: 1.0e-5
        max_steps: 128
@@ -407,11 +419,45 @@ Solver mode can be configured:
      - { name: C_to_O, dist: uniform, low: 0.1, high: 1.5, transform: logit, init: 0.55 }
 
 
+Chemical Equilibrium with Chemulator
+------------------------------------
+
+``vert_chem: chemulator`` (alias ``ce_chemulator``) takes the equilibrium VMRs and mean molecular
+weight from `Chemulator <https://gitlab.com/enasedkin/chemulator>`_, a neural-network emulator of
+FastChem 4.0.4 with local condensation (de Regt et al., doi:10.5281/zenodo.24343471). It is bundled
+with Exo Skryer (``emulators.chemulator``, including the trained model), so no separate
+install or grid file is needed, and it runs on CPU, NVIDIA and AMD GPUs.
+
+The composition follows Chemulator's convention: all metals scale with ``M_to_H`` [dex], and C, N,
+O and S keep their scaled solar total while C/O, S/O and N/O take the given absolute ratios.
+``M_to_H`` and ``C_to_O`` are required; ``S_to_O`` and ``N_to_O`` are optional parameters
+(otherwise the values in the ``chemulator`` block). Inputs outside the training domain
+(T = 50-4500 K, P = 1e-6-1e3 bar, [M/H] = -2 to 2.5, C/O = 0.063-2.0, S/O and N/O = 0.001-0.32)
+are clamped to its edge when ``clamp`` is true.
+
+.. code-block:: yaml
+
+   physics:
+     vert_chem: chemulator
+
+   chemulator:            # optional
+     model: default       # or a path to another Chemulator .npz model
+     s_to_o: 0.027        # used when there is no S_to_O parameter
+     n_to_o: 0.14         # used when there is no N_to_O parameter
+     clamp: true
+     source: bundled      # or installed: use an installed upstream chemulator package
+
+   params:
+     - { name: M_to_H, dist: uniform, low: -2.0, high: 2.5, transform: logit, init: 0.0 }
+     - { name: C_to_O, dist: uniform, low: 0.0631, high: 1.995, transform: logit, init: 0.55 }
+
+
 Quenching Timescale Approximation 
 -----------------------------------
 
-The FastChem grid is not part of the repository, so generate it first with
-``FastChem/Generate_FastChem_grid.py``:
+The FastChem grid is not part of the repository. Download it from the CE grid
+collection (see Getting Started) or generate it with
+``FastChem/Generate_FastChem_grids_v2.py --kind MH_CO --cond 0``:
 
 .. code-block:: python
 
@@ -426,7 +472,7 @@ The FastChem grid is not part of the repository, so generate it first with
    from exo_skryer.data_constants import bar
 
    load_fastchem_grid_cache(
-       "FastChem/fastchem_grid_5d_log10.npz",
+       "FastChem/fastchem_grid_MH_CO_gas_AG26_log10.zarr.zip",
        ["H2O", "CO", "CH4", "NH3", "HCN", "CO2", "H2", "He"],
        {"mode": "vmap"},
    )

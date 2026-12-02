@@ -25,6 +25,10 @@ __all__ = [
     "select_species",
     "interpolate_profile_scan",
     "interpolate_profile_vmap",
+    "comp_values_from_params",
+    "PchipGridInterpolator",
+    "COMP_PARAMS_MH_CO",
+    "COMP_PARAMS_MH_CH_OH",
 ]
 
 
@@ -47,6 +51,22 @@ _REQUIRED_KEYS_LOG10 = (
     "log10_mean_molecular_weight",
     "species_names",
 )
+
+# 5D grid: (T, p, [M/H], [C/H], [O/H]); metals other than C and O scale with [M/H] (all axes in dex).
+_REQUIRED_KEYS_LOG10_CH_OH = (
+    "log10_temperature",
+    "log10_pressure",
+    "log10_M_H",
+    "log10_C_H",
+    "log10_O_H",
+    "log10_mixing_ratios",
+    "log10_mean_molecular_weight",
+    "species_names",
+)
+
+# Retrieval parameter feeding each composition axis, in grid-axis order.
+COMP_PARAMS_MH_CO = ("M_to_H", "C_to_O")
+COMP_PARAMS_MH_CH_OH = ("M_to_H", "C_to_H", "O_to_H")
 
 
 def _safe_log10_axis(name: str, arr: np.ndarray) -> np.ndarray:
@@ -114,22 +134,123 @@ def _build_symbol_maps() -> tuple[dict[str, str], dict[str, str]]:
 
 @dataclass(frozen=True)
 class FastChemGridModel:
+    """A FastChem grid over (T, p, composition axes...).
+
+    ``comp_params`` names the retrieval parameter feeding each composition axis, in axis order:
+    ("M_to_H", "C_to_O") for the 4D grid, ("M_to_H", "C_to_H", "O_to_H") for the 5D [C/H], [O/H]
+    grid. ``interp_comp`` holds the matching interpolation axes (C/O in log10; [X/H] already dex).
+    ``C_O`` / ``interp_C_O`` are None for the 5D grid.
+    """
     temperature: jnp.ndarray
     pressure: jnp.ndarray
     M_H: jnp.ndarray
-    C_O: jnp.ndarray
+    C_O: jnp.ndarray | None
     interp_temperature: jnp.ndarray
     interp_pressure: jnp.ndarray
     interp_M_H: jnp.ndarray
-    interp_C_O: jnp.ndarray
+    interp_C_O: jnp.ndarray | None
     mixing_ratios: jnp.ndarray
     mean_molecular_weight: jnp.ndarray
     use_log_axes: bool
     species_names: tuple[str, ...]
     species_index_raw: dict[str, int]
     species_index_canonical: dict[str, int]
-    vmr_interpolator: RegularGridInterpolator
-    mmw_interpolator: RegularGridInterpolator
+    vmr_interpolator: RegularGridInterpolator | "PchipGridInterpolator"
+    mmw_interpolator: RegularGridInterpolator | "PchipGridInterpolator"
+    comp_params: tuple[str, ...] = COMP_PARAMS_MH_CO
+    interp_comp: tuple[jnp.ndarray, ...] = ()
+    interp: str = "pchip"
+
+    @property
+    def interp_axes(self) -> tuple[jnp.ndarray, ...]:
+        return (self.interp_temperature, self.interp_pressure) + tuple(self.interp_comp)
+
+
+INTERP_METHODS = ("linear", "pchip")
+
+
+def _pchip_edge_slope(h0, h1, m0, m1):
+    """One-sided three-point end slope, limited as in scipy.interpolate.PchipInterpolator."""
+    d = ((2.0 * h0 + h1) * m0 - h0 * m1) / (h0 + h1)
+    d = jnp.where(jnp.sign(d) != jnp.sign(m0), 0.0, d)
+    return jnp.where((jnp.sign(m0) != jnp.sign(m1)) & (jnp.abs(d) > 3.0 * jnp.abs(m0)), 3.0 * m0, d)
+
+
+def _pchip_interior_slope(h0, h1, m0, m1):
+    """Fritsch-Carlson weighted harmonic mean; zero at a local extremum (keeps it monotone)."""
+    w1, w2 = 2.0 * h1 + h0, h1 + 2.0 * h0
+    ok = m0 * m1 > 0.0
+    den = jnp.where(ok, w1 * m1 + w2 * m0, 1.0)
+    return jnp.where(ok, (w1 + w2) * m0 * m1 / den, 0.0)
+
+
+def _pchip_window(xw, yw, k, x):
+    """Cubic Hermite in cell k (0..2) of a 4-node window; xw (4,), yw (4, ...) -> (...)."""
+    h = jnp.diff(xw)
+    hb = h.reshape((3,) + (1,) * (yw.ndim - 1))
+    m = jnp.diff(yw, axis=0) / hb
+    d = jnp.stack([
+        _pchip_edge_slope(hb[0], hb[1], m[0], m[1]),
+        _pchip_interior_slope(hb[0], hb[1], m[0], m[1]),
+        _pchip_interior_slope(hb[1], hb[2], m[1], m[2]),
+        _pchip_edge_slope(hb[2], hb[1], m[2], m[1]),
+    ])
+    hk = h[k]
+    t = (x - xw[k]) / hk
+    t2, t3 = t * t, t * t * t
+    return ((2 * t3 - 3 * t2 + 1) * yw[k] + (t3 - 2 * t2 + t) * hk * d[k]
+            + (-2 * t3 + 3 * t2) * yw[k + 1] + (t3 - t2) * hk * d[k + 1])
+
+
+class PchipGridInterpolator:
+    """Tensor-product PCHIP on a rectilinear grid (JAX, differentiable); a drop-in for the linear
+    RegularGridInterpolator used here, called as ``f(points)`` with points (npts, ndim).
+
+    Each axis needs at least 4 nodes. Per axis the query cell is interpolated from a 4-node window
+    starting at clip(i - 1, 0, n - 4); the PCHIP slopes on that window equal the global ones at the
+    two nodes bounding the cell, so the result matches scipy's
+    ``RegularGridInterpolator(method="pchip")`` to rounding when axes are reduced in the same order.
+    Here the first axis is reduced first (scipy starts from the last); the difference is a fraction of
+    the interpolation error. Points outside the grid are clipped to it.
+    """
+
+    def __init__(self, axes, values):
+        self.axes = tuple(axes)
+        self.values = values
+        for ax in self.axes:
+            if ax.shape[0] < 4:
+                raise ValueError("PCHIP interpolation needs at least 4 nodes on every grid axis.")
+        self._lo = jnp.stack([ax[0] for ax in self.axes])
+        self._hi = jnp.stack([ax[-1] for ax in self.axes])
+
+    def _point(self, p):
+        starts, ks = [], []
+        for ax, x in zip(self.axes, p):
+            n = ax.shape[0]
+            i = jnp.clip(jnp.searchsorted(ax, x, side="right") - 1, 0, n - 2)
+            s = jnp.clip(i - 1, 0, n - 4)
+            starts.append(s.astype(jnp.int32))
+            ks.append((i - s).astype(jnp.int32))
+        nd = len(self.axes)
+        trail = self.values.shape[nd:]
+        block = jax.lax.dynamic_slice(self.values, tuple(starts) + (jnp.int32(0),) * len(trail),
+                                      (4,) * nd + trail)
+        for d in range(nd):
+            xw = jax.lax.dynamic_slice(self.axes[d], (starts[d],), (4,))
+            block = _pchip_window(xw, block, ks[d], p[d])
+        return block
+
+    def __call__(self, points):
+        points = jnp.clip(jnp.asarray(points), self._lo, self._hi)
+        return jax.vmap(self._point)(points)
+
+
+def _make_interpolator(axes, values, interp: str):
+    if interp == "linear":
+        return RegularGridInterpolator(axes, values, method="linear", bounds_error=False, fill_value=None)
+    if interp == "pchip":
+        return PchipGridInterpolator(axes, values)
+    raise ValueError(f"FastChem grid interpolation must be one of {INTERP_METHODS}, got {interp!r}.")
 
 
 def resolve_grid_path(grid_path: str | Path) -> Path:
@@ -163,7 +284,8 @@ def _open_grid(path: Path):
         def get_vmr(key, indices):
             if indices is None:
                 return group[key][:]
-            return group[key].get_orthogonal_selection((slice(None),) * 4 + (list(indices),))
+            arr = group[key]
+            return arr.get_orthogonal_selection((slice(None),) * (arr.ndim - 1) + (list(indices),))
         return keys, get, get_vmr
 
     data = np.load(path, allow_pickle=False)
@@ -186,6 +308,7 @@ def load_fastchem_grid_species(
     grid_path: str | Path,
     species_out: list[str] | tuple[str, ...],
     species_map_override: dict[str, str] | None = None,
+    interp: str = "pchip",
 ) -> tuple[FastChemGridModel, dict[str, int], list[str]]:
     """Load only the grid species needed for ``species_out``.
 
@@ -206,141 +329,151 @@ def load_fastchem_grid_species(
             "No requested opacity species could be mapped to FastChem grid species. "
             f"Requested={list(species_out)}"
         )
-    model = load_fastchem_grid(path, indices=[resolved[s] for s in names])
+    model = load_fastchem_grid(path, indices=[resolved[s] for s in names], interp=interp)
     return model, {s: i for i, s in enumerate(names)}, missing
 
 
-def load_fastchem_grid(npz_path: str | Path, indices: list[int] | None = None) -> FastChemGridModel:
-    """Load and validate a FastChem 5D grid (.npz or .zarr.zip).
+def _fill_failed_points(log10_vmr: np.ndarray, log10_mmw: np.ndarray, name: str) -> None:
+    """In place: replace NaN grid points (failed FastChem solves) by their nearest valid point.
+
+    Nearest is measured in grid-index space over all axes, so a failed point on an axis edge takes
+    the value of its neighbour one step in. Without this, linear interpolation returns NaN anywhere
+    in a cell touching a failed point.
+    """
+    bad = np.isnan(log10_mmw) | np.isnan(log10_vmr).any(axis=-1)
+    n_bad = int(bad.sum())
+    if n_bad == 0:
+        return
+    if n_bad == bad.size:
+        raise ValueError(f"FastChem grid {name}: every grid point is NaN.")
+    from scipy.ndimage import distance_transform_edt
+    nearest = distance_transform_edt(bad, return_distances=False, return_indices=True)
+    src = tuple(ix[bad] for ix in nearest)
+    log10_mmw[bad] = log10_mmw[src]
+    log10_vmr[bad] = log10_vmr[src]
+    print(f"[FastChem] {name}: filled {n_bad} failed grid points ({100 * n_bad / bad.size:.2f}%) "
+          "from their nearest valid neighbour")
+
+
+def load_fastchem_grid(npz_path: str | Path, indices: list[int] | None = None,
+                       interp: str = "pchip") -> FastChemGridModel:
+    """Load and validate a FastChem grid (.npz or .zarr.zip).
+
+    Supported layouts (detected from the keys):
+      - (T, p, [M/H], C/O), log10 or linear keys  -> parameters M_to_H, C_to_O
+      - (T, p, [M/H], [C/H], [O/H]), log10 keys   -> parameters M_to_H, C_to_H, O_to_H
 
     With ``indices`` only those species are loaded (in that order); a .zarr.zip then reads only
-    their chunks.
+    their chunks. ``interp`` is "pchip" (default; monotone cubic) or "linear"; see
+    `PchipGridInterpolator`. Both work on log10 values over the log10 / dex axes.
     """
+    interp = str(interp).lower()
+    if interp not in INTERP_METHODS:
+        raise ValueError(f"FastChem grid interpolation must be one of {INTERP_METHODS}, got {interp!r}.")
     path = resolve_grid_path(npz_path)
     keys, get, get_vmr = _open_grid(path)
 
-    class _Data(dict):     # dict-like view on the arrays, read on access
-        def __contains__(self, key):
-            return key in keys
-
-        def __getitem__(self, key):
-            return get(key)
-
-    data = _Data()
-    has_log10 = all(k in data for k in _REQUIRED_KEYS_LOG10)
-    has_linear = all(k in data for k in _REQUIRED_KEYS_LINEAR)
-    if not has_log10 and not has_linear:
-        missing_linear = [k for k in _REQUIRED_KEYS_LINEAR if k not in data]
-        missing_log = [k for k in _REQUIRED_KEYS_LOG10 if k not in data]
+    has_ch_oh = all(k in keys for k in _REQUIRED_KEYS_LOG10_CH_OH)
+    has_log10 = all(k in keys for k in _REQUIRED_KEYS_LOG10)
+    has_linear = all(k in keys for k in _REQUIRED_KEYS_LINEAR)
+    if not (has_ch_oh or has_log10 or has_linear):
         raise ValueError(
             "FastChem grid does not contain a supported key set. "
-            f"Missing linear keys: {missing_linear}; missing log10 keys: {missing_log}"
+            f"Missing linear keys: {[k for k in _REQUIRED_KEYS_LINEAR if k not in keys]}; "
+            f"missing log10 keys: {[k for k in _REQUIRED_KEYS_LOG10 if k not in keys]}; "
+            f"missing [C/H]-[O/H] keys: {[k for k in _REQUIRED_KEYS_LOG10_CH_OH if k not in keys]}"
         )
 
-    if has_log10:
-        log10_T_np = np.asarray(data["log10_temperature"], dtype=np.float64)
-        log10_P_np = np.asarray(data["log10_pressure"], dtype=np.float64)
-        log10_MH_np = np.asarray(data["log10_M_H"], dtype=np.float64)
-        log10_CO_np = np.asarray(data["log10_C_O"], dtype=np.float64)
-        log10_vmr_np = np.asarray(get_vmr("log10_mixing_ratios", indices), dtype=np.float64)
-        log10_mmw_np = np.asarray(data["log10_mean_molecular_weight"], dtype=np.float64)
+    def f64(key):
+        return np.asarray(get(key), dtype=np.float64)
 
-        T_np = np.power(10.0, log10_T_np)
-        P_np = np.power(10.0, log10_P_np)
-        MH_np = np.asarray(log10_MH_np, dtype=np.float64)  # [M/H] is already dex/log10.
-        CO_np = np.power(10.0, log10_CO_np)
-
-        interp_T_np = log10_T_np
-        interp_P_np = log10_P_np
-        interp_MH_np = log10_MH_np
-        interp_CO_np = log10_CO_np
-        log10_vmr = jnp.asarray(log10_vmr_np, dtype=jnp.float64)
-        log10_mmw = jnp.asarray(log10_mmw_np, dtype=jnp.float64)
+    CO_np = None
+    if has_ch_oh or has_log10:
+        interp_T_np = f64("log10_temperature")
+        interp_P_np = f64("log10_pressure")
+        MH_np = f64("log10_M_H")                       # [M/H] is already dex.
+        if has_ch_oh:
+            comp_params = COMP_PARAMS_MH_CH_OH
+            comp_np = [MH_np, f64("log10_C_H"), f64("log10_O_H")]
+            comp_names = ["M_H", "C_H", "O_H"]
+        else:
+            comp_params = COMP_PARAMS_MH_CO
+            log10_CO_np = f64("log10_C_O")
+            CO_np = np.power(10.0, log10_CO_np)
+            comp_np = [MH_np, log10_CO_np]
+            comp_names = ["M_H", "C_O"]
+        T_np = np.power(10.0, interp_T_np)
+        P_np = np.power(10.0, interp_P_np)
+        vmr_np = np.asarray(get_vmr("log10_mixing_ratios", indices), dtype=np.float64)
+        mmw_np = f64("log10_mean_molecular_weight")
+        _fill_failed_points(vmr_np, mmw_np, path.name)
+        log10_vmr = jnp.asarray(vmr_np)
+        log10_mmw = jnp.asarray(mmw_np)
     else:
-        T_np = np.asarray(data["temperature"], dtype=np.float64)
-        P_np = np.asarray(data["pressure"], dtype=np.float64)
-        MH_np = np.asarray(data["M_H"], dtype=np.float64)
-        CO_np = np.asarray(data["C_O"], dtype=np.float64)
-        vmr_np = np.asarray(get_vmr("mixing_ratios", indices), dtype=np.float64)
-        mmw_np = np.asarray(data["mean_molecular_weight"], dtype=np.float64)
-
-        vmr_np = np.maximum(vmr_np, 1e-300)
-        mmw_np = np.maximum(mmw_np, 1e-300)
-        log10_vmr = jnp.log10(jnp.asarray(vmr_np, dtype=jnp.float64))
-        log10_mmw = jnp.log10(jnp.asarray(mmw_np, dtype=jnp.float64))
-        # Always interpolate in log-space:
-        # - T, P, C/O are converted to log10 axes.
-        # - M/H is already in dex (a log quantity), so values are used directly.
+        T_np = f64("temperature")
+        P_np = f64("pressure")
+        MH_np = f64("M_H")
+        CO_np = f64("C_O")
+        vmr_np = np.maximum(np.asarray(get_vmr("mixing_ratios", indices), dtype=np.float64), 1e-300)
+        mmw_np = np.maximum(f64("mean_molecular_weight"), 1e-300)
+        log10_vmr = jnp.log10(jnp.asarray(vmr_np))
+        log10_mmw = jnp.log10(jnp.asarray(mmw_np))
+        # Always interpolate in log-space: T, P, C/O as log10 axes; M/H is already dex.
         interp_T_np = _safe_log10_axis("temperature", T_np)
         interp_P_np = _safe_log10_axis("pressure", P_np)
-        interp_MH_np = MH_np
-        interp_CO_np = _safe_log10_axis("C_O", CO_np)
+        comp_params = COMP_PARAMS_MH_CO
+        comp_np = [MH_np, _safe_log10_axis("C_O", CO_np)]
+        comp_names = ["M_H", "C_O"]
 
-    use_log_axes = True
-
-    species_names = _decode_species_names(np.asarray(data["species_names"]))
+    species_names = _decode_species_names(np.asarray(get("species_names")))
     if indices is not None:
         species_names = tuple(species_names[i] for i in indices)
 
     _assert_strictly_increasing("temperature", T_np)
     _assert_strictly_increasing("pressure", P_np)
-    _assert_strictly_increasing("M_H", MH_np)
-    _assert_strictly_increasing("C_O", CO_np)
-    _assert_strictly_increasing("interp_temperature", interp_T_np)
-    _assert_strictly_increasing("interp_pressure", interp_P_np)
-    _assert_strictly_increasing("interp_M_H", interp_MH_np)
-    _assert_strictly_increasing("interp_C_O", interp_CO_np)
+    for name, ax in zip(comp_names, comp_np):
+        _assert_strictly_increasing(name, ax)
 
-    nT, nP, nM, nC = len(T_np), len(P_np), len(MH_np), len(CO_np)
-    expected_vmr_shape = (nT, nP, nM, nC, len(species_names))
-    expected_mmw_shape = (nT, nP, nM, nC)
-    if log10_vmr.shape != expected_vmr_shape:
+    grid_shape = (len(T_np), len(P_np)) + tuple(len(ax) for ax in comp_np)
+    if log10_vmr.shape != grid_shape + (len(species_names),):
         raise ValueError(
             "FastChem mixing_ratios shape mismatch: "
-            f"expected {expected_vmr_shape}, got {log10_vmr.shape}"
+            f"expected {grid_shape + (len(species_names),)}, got {log10_vmr.shape}"
         )
-    if log10_mmw.shape != expected_mmw_shape:
+    if log10_mmw.shape != grid_shape:
         raise ValueError(
-            "FastChem mean_molecular_weight shape mismatch: "
-            f"expected {expected_mmw_shape}, got {log10_mmw.shape}"
+            f"FastChem mean_molecular_weight shape mismatch: expected {grid_shape}, got {log10_mmw.shape}"
         )
 
-    T = jnp.asarray(T_np, dtype=jnp.float64)
-    P = jnp.asarray(P_np, dtype=jnp.float64)
-    MH = jnp.asarray(MH_np, dtype=jnp.float64)
-    CO = jnp.asarray(CO_np, dtype=jnp.float64)
     interp_T = jnp.asarray(interp_T_np, dtype=jnp.float64)
     interp_P = jnp.asarray(interp_P_np, dtype=jnp.float64)
-    interp_MH = jnp.asarray(interp_MH_np, dtype=jnp.float64)
-    interp_CO = jnp.asarray(interp_CO_np, dtype=jnp.float64)
-
+    interp_comp = tuple(jnp.asarray(ax, dtype=jnp.float64) for ax in comp_np)
     species_index_raw, species_index_canonical = _species_index(species_names)
 
-    axes = (interp_T, interp_P, interp_MH, interp_CO)
-    vmr_interp = RegularGridInterpolator(
-        axes, log10_vmr, method="linear", bounds_error=False, fill_value=None
-    )
-    mmw_interp = RegularGridInterpolator(
-        axes, log10_mmw, method="linear", bounds_error=False, fill_value=None
-    )
+    axes = (interp_T, interp_P) + interp_comp
+    vmr_interp = _make_interpolator(axes, log10_vmr, interp)
+    mmw_interp = _make_interpolator(axes, log10_mmw, interp)
 
     return FastChemGridModel(
-        temperature=T,
-        pressure=P,
-        M_H=MH,
-        C_O=CO,
+        temperature=jnp.asarray(T_np, dtype=jnp.float64),
+        pressure=jnp.asarray(P_np, dtype=jnp.float64),
+        M_H=jnp.asarray(MH_np, dtype=jnp.float64),
+        C_O=None if CO_np is None else jnp.asarray(CO_np, dtype=jnp.float64),
         interp_temperature=interp_T,
         interp_pressure=interp_P,
-        interp_M_H=interp_MH,
-        interp_C_O=interp_CO,
+        interp_M_H=interp_comp[0],
+        interp_C_O=interp_comp[1] if comp_params == COMP_PARAMS_MH_CO else None,
         mixing_ratios=log10_vmr,
         mean_molecular_weight=log10_mmw,
-        use_log_axes=use_log_axes,
+        use_log_axes=True,
         species_names=species_names,
         species_index_raw=species_index_raw,
         species_index_canonical=species_index_canonical,
         vmr_interpolator=vmr_interp,
         mmw_interpolator=mmw_interp,
+        comp_params=comp_params,
+        interp_comp=interp_comp,
+        interp=interp,
     )
 
 
@@ -395,7 +528,7 @@ def select_species(model: FastChemGridModel, indices: list[int]) -> FastChemGrid
     so results are unchanged.
     """
     log10_vmr = model.mixing_ratios[..., jnp.asarray(indices, dtype=jnp.int32)]
-    axes = (model.interp_temperature, model.interp_pressure, model.interp_M_H, model.interp_C_O)
+    axes = model.interp_axes
     species_names = tuple(model.species_names[i] for i in indices)
     species_index_canonical: dict[str, int] = {}
     for i, name in enumerate(species_names):
@@ -406,76 +539,76 @@ def select_species(model: FastChemGridModel, indices: list[int]) -> FastChemGrid
         species_names=species_names,
         species_index_raw={name: i for i, name in enumerate(species_names)},
         species_index_canonical=species_index_canonical,
-        vmr_interpolator=RegularGridInterpolator(
-            axes, log10_vmr, method="linear", bounds_error=False, fill_value=None
-        ),
+        vmr_interpolator=_make_interpolator(axes, log10_vmr, model.interp),
     )
+
+
+def comp_values_from_params(model: FastChemGridModel, params) -> tuple[jnp.ndarray, ...]:
+    """Composition-axis query values for ``model`` from the parameter dict (in axis order)."""
+    missing = [n for n in model.comp_params if n not in params]
+    if missing:
+        raise KeyError(f"FastChem grid needs parameters {list(model.comp_params)}; missing {missing}.")
+    return tuple(params[n] for n in model.comp_params)
 
 
 def _build_points(
     model: FastChemGridModel,
     T_lay: jnp.ndarray,
     p_lay_bar: jnp.ndarray,
-    metallicity: jnp.ndarray,
-    co_ratio: jnp.ndarray,
+    comp: tuple[jnp.ndarray, ...],
 ) -> jnp.ndarray:
-    if model.use_log_axes:
-        T_work = jnp.log10(jnp.maximum(T_lay, 1e-300))
-        P_work = jnp.log10(jnp.maximum(p_lay_bar, 1e-300))
-        MH_work = metallicity
-        CO_work = jnp.log10(jnp.maximum(co_ratio, 1e-300))
-    else:
-        T_work = T_lay
-        P_work = p_lay_bar
-        MH_work = metallicity
-        CO_work = co_ratio
+    """Query points (nlay, 2 + ncomp) in interpolation space, clipped to the grid ("clip" bounds).
 
-    Tq = jnp.clip(T_work, model.interp_temperature[0], model.interp_temperature[-1])
-    Pq = jnp.clip(P_work, model.interp_pressure[0], model.interp_pressure[-1])
-    MHq = jnp.clip(MH_work, model.interp_M_H[0], model.interp_M_H[-1])
-    COq = jnp.clip(CO_work, model.interp_C_O[0], model.interp_C_O[-1])
-    MH_vec = jnp.full_like(Tq, MHq)
-    CO_vec = jnp.full_like(Tq, COq)
-    return jnp.stack((Tq, Pq, MH_vec, CO_vec), axis=-1)
+    ``comp`` holds the composition values in ``model.comp_params`` order: [M/H], [C/H], [O/H] in dex,
+    C/O linear (converted to log10 here).
+    """
+    if len(comp) != len(model.comp_params):
+        raise ValueError(f"Expected {len(model.comp_params)} composition values {model.comp_params}, got {len(comp)}.")
+    T_work = jnp.log10(jnp.maximum(T_lay, 1e-300))
+    P_work = jnp.log10(jnp.maximum(p_lay_bar, 1e-300))
+    cols = [
+        jnp.clip(T_work, model.interp_temperature[0], model.interp_temperature[-1]),
+        jnp.clip(P_work, model.interp_pressure[0], model.interp_pressure[-1]),
+    ]
+    for name, value, ax in zip(model.comp_params, comp, model.interp_comp):
+        work = jnp.log10(jnp.maximum(value, 1e-300)) if name == "C_to_O" else value
+        cols.append(jnp.full_like(cols[0], jnp.clip(work, ax[0], ax[-1])))
+    return jnp.stack(cols, axis=-1)
 
 
 def interpolate_profile_vmap(
     model: FastChemGridModel,
     T_lay: jnp.ndarray,
     p_lay_bar: jnp.ndarray,
-    metallicity: jnp.ndarray,
-    co_ratio: jnp.ndarray,
+    comp: tuple[jnp.ndarray, ...],
     species_idx: jnp.ndarray,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
-    """Interpolate a profile using one batched interpolator call."""
-    points = _build_points(model, T_lay, p_lay_bar, metallicity, co_ratio)
+    """Interpolate a profile using one batched interpolator call.
+
+    ``comp``: composition values in ``model.comp_params`` order (see `comp_values_from_params`).
+    """
+    points = _build_points(model, T_lay, p_lay_bar, comp)
     log10_vmr_all = model.vmr_interpolator(points)  # (nlay, nspecies)
     log10_mmw = model.mmw_interpolator(points)      # (nlay,)
     log10_vmr = jnp.take(log10_vmr_all, species_idx, axis=-1)
-    vmr = jnp.power(10.0, log10_vmr)
-    mmw = jnp.power(10.0, log10_mmw)
-    return vmr, mmw
+    return jnp.power(10.0, log10_vmr), jnp.power(10.0, log10_mmw)
 
 
 def interpolate_profile_scan(
     model: FastChemGridModel,
     T_lay: jnp.ndarray,
     p_lay_bar: jnp.ndarray,
-    metallicity: jnp.ndarray,
-    co_ratio: jnp.ndarray,
+    comp: tuple[jnp.ndarray, ...],
     species_idx: jnp.ndarray,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
     """Interpolate a profile layer-by-layer with `lax.scan`."""
-    points = _build_points(model, T_lay, p_lay_bar, metallicity, co_ratio)
+    points = _build_points(model, T_lay, p_lay_bar, comp)
 
     def _step(_, point):
         point_2d = point[None, :]
         log10_vmr_all = model.vmr_interpolator(point_2d)[0]
         log10_mmw = model.mmw_interpolator(point_2d)[0]
-        log10_vmr = jnp.take(log10_vmr_all, species_idx, axis=-1)
-        return None, (log10_vmr, log10_mmw)
+        return None, (jnp.take(log10_vmr_all, species_idx, axis=-1), log10_mmw)
 
     _, (log10_vmr_scan, log10_mmw_scan) = jax.lax.scan(_step, None, points)
-    vmr = jnp.power(10.0, log10_vmr_scan)
-    mmw = jnp.power(10.0, log10_mmw_scan)
-    return vmr, mmw
+    return jnp.power(10.0, log10_vmr_scan), jnp.power(10.0, log10_mmw_scan)

@@ -35,12 +35,31 @@ Each row represents one spectral bin. Columns are:
      - Symmetric uncertainty on ``y`` (1-sigma). If a 5th numeric column is present it is treated as the negative error bar, and the larger of the two is used.
    * - 5 (optional)
      - ``response_mode``
-     - Instrument response function type for the bin (default: ``boxcar``)
+     - Instrument response function for the bin (default: ``boxcar``); see `Response modes`_ below
    * - 6 (optional)
      - ``offset_group``
-     - Label grouping bins that share an instrument-offset parameter (e.g. ``MIRI``)
+     - Label grouping bins that share an instrument-offset parameter ``offset_<group>`` (e.g. ``MIRI``),
+       usually integrated out with ``marginalise: true`` (see :doc:`yaml_configuration`)
 
 Lines beginning with ``#`` are treated as comments.
+
+Response modes
+--------------
+
+Each bin's model value is the high-resolution model spectrum averaged with a response function:
+
+* ``boxcar``: uniform average over the bin, :math:`\lambda \pm` ``dwl``.
+* ``gauss:<f>`` (alias ``gaussian:<f>``): Gaussian line-spread function centred on the bin, with
+  FWHM = ``f`` pixels, one pixel being the bin width ``2 dwl``. Use it when the observed (or
+  simulated) spectrum is sampled more finely than its resolution, e.g. ``gauss:2.2`` for JWST
+  NIRSpec PRISM, whose resolution element spans about 2.2 pixels. A ``boxcar`` there gives the
+  model sharper features than the data.
+* ``gauss_R:<R>`` (alias ``gaussian_R:<R>``): the same with FWHM = :math:`\lambda / R`.
+* ``S36``, ``S45``, ``MIRI_4A``: photon-weighted filter throughput curves from ``telescope_data/``.
+
+Gaussian windows reach 4 sigma either side of the bin centre, beyond the bin edges; the model
+wavelength grid is cut to cover them. Its resolution should be well above the data's (at least a
+few model points per sigma; a warning is printed otherwise).
 
 Example
 -------

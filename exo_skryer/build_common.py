@@ -93,6 +93,7 @@ class ModelState(TypedDict, total=False):
     refraction_mode: int       # Refraction value
     ck_mix: int                # CkMix value (ck only)
     opac_T_interp: int         # index into T_INTERP_SCHEMES (static)
+    opac_cloud_interp: int     # index into T_INTERP_SCHEMES (static), cloud optics grid
     cloud_nk_n: jnp.ndarray    # only with cloud n,k data
     cloud_nk_k: jnp.ndarray
     is_brown_dwarf: bool       # 1D only
@@ -120,6 +121,7 @@ class ModelSpec:
     ck_mix: Optional[CkMix]
     refraction: Refraction
     t_interp: str
+    cloud_interp: str
     contri_func: bool
     is_brown_dwarf: bool
     schemes: Dict[str, str] = field(default_factory=dict)  # kind -> configured name
@@ -157,12 +159,24 @@ def _parse_ck_mix(cfg) -> CkMix:
         raise ValueError(f"Unknown opac.ck_mix='{raw}'. Options: RORR | PRAS | TRANS") from None
 
 
-def _parse_t_interp(cfg) -> str:
-    raw = getattr(getattr(cfg, "opac", None), "T_interp", None)
-    s = "linear" if raw is None else str(raw).strip().lower()
+def _parse_interp(cfg, key: str) -> str:
+    """``opac.<key>`` interpolation scheme: "pchip" (default) or "linear"."""
+    raw = getattr(getattr(cfg, "opac", None), key, None)
+    s = "pchip" if raw is None else str(raw).strip().lower()
     if s not in T_INTERP_SCHEMES:
-        raise ValueError(f"Unknown opac.T_interp='{raw}'. Options: {' | '.join(T_INTERP_SCHEMES)}")
+        raise ValueError(f"Unknown opac.{key}='{raw}'. Options: {' | '.join(T_INTERP_SCHEMES)}")
     return s
+
+
+def _parse_t_interp(cfg) -> str:
+    return _parse_interp(cfg, "T_interp")
+
+
+def _check_no_cloud_radius(phys) -> None:
+    """``physics.cloud_radius`` was removed: the radius always comes from the parameters."""
+    if getattr(phys, "cloud_radius", None) not in (None, "param"):
+        raise ValueError("physics.cloud_radius was removed: set the particle radius with log_10_cld_r_eff or "
+                         "log_10_cld_r (optionally varying with the condensate via cld_r_gamma).")
 
 
 def _parse_refraction(phys) -> Refraction:
@@ -217,6 +231,7 @@ def select_model(cfg, geometry: str = "1d") -> ModelSpec:
     rt = rt_entry.fn
     if rt_scheme == "emission_1d":
         rt = partial(rt, emission_solver=get_emission_solver(getattr(phys, "em_scheme", "eaa")))
+    _check_no_cloud_radius(phys)
 
     return ModelSpec(
         geometry=geometry,
@@ -236,6 +251,7 @@ def select_model(cfg, geometry: str = "1d") -> ModelSpec:
         ck_mix=ck_mix,
         refraction=_parse_refraction(phys),
         t_interp=_parse_t_interp(cfg),
+        cloud_interp=_parse_interp(cfg, "cloud_interp"),
         contri_func=bool(getattr(phys, "contri_func", False)),
         is_brown_dwarf=emission_mode in _BROWN_DWARF,
         schemes={k: str(v).strip().lower() for k, v in schemes.items()},
@@ -556,6 +572,7 @@ def make_column_fn(spec: ModelSpec, mu: Callable, nlay: int) -> Callable:
             "contri_func": spec.contri_func,
             "refraction_mode": int(spec.refraction),
             "opac_T_interp": T_INTERP_SCHEMES.index(spec.t_interp),
+            "opac_cloud_interp": T_INTERP_SCHEMES.index(spec.cloud_interp),
         }
         if "cloud_nk_n" in opac:
             state["cloud_nk_n"] = opac["cloud_nk_n"]

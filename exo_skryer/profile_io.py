@@ -29,15 +29,18 @@ Config (``profile:`` section)::
       cloud_method: lxmie       # lxmie | madt | f18
       cloud_dist: lognormal     # lognormal | mono
       cloud_sigma: 2.0          # width where the cloud file has no sigma column
-      cloud_nr: 400             # radii in the lognormal efficiency table
+      cloud_nr: 400             # radii in the lognormal efficiency table (cloud_quad: table)
+      cloud_quad: table         # table | trapz | grid (lognormal size integral, see _load_cloud)
+      cloud_nz: 101             # z points per layer for cloud_quad: trapz
       f18: {Q0: 20.0, Q1: 1.0, a: 4.0}
 
 and per cloud species in ``opac.cloud``: ``{species, rho, path}`` (``path``,
 the n,k file, for lxmie/madt; optional ``Q0``/``Q1``/``a`` override ``profile.f18``).
 
 All profile data are loaded once at setup. The VMR and cloud profiles are
-interpolated onto the model layers in log p (log values, so mixing ratios
-spanning decades interpolate sensibly). Outside a file's pressure range the
+interpolated onto the model layers in log p with monotone cubic (PCHIP)
+interpolation of log values (mixing ratios spanning decades interpolate
+sensibly, with no overshoot between file pressures). Outside a file's pressure range the
 VMRs keep their end values, and the clouds are zero. The cloud optical properties (per gram of condensate)
 are computed once at setup on the cloud file's pressures; each forward-model
 call only interpolates them to the layers and sums the species.
@@ -54,6 +57,7 @@ import jax
 import jax.numpy as jnp
 
 from .data_constants import bar
+from .aux_functions import pchip_1d, interp_table_axis
 
 __all__ = [
     "init_profiles",
@@ -279,19 +283,46 @@ def _efficiency_table(method: str, wl: np.ndarray, r_cm: np.ndarray, n=None, k=N
 
 
 def _interp_logr(table: np.ndarray, log_r_tab: np.ndarray, log_r: np.ndarray, log_values: bool) -> np.ndarray:
-    """Interpolate (nr, nwl) tables in log r at points log_r (m,) -> (m, nwl).
+    """Interpolate (nr, nwl) tables in log r at points log_r (m,) -> (m, nwl), monotone cubic (PCHIP).
 
     With ``log_values`` the interpolation is in log Q (exact for power laws such
-    as the small-particle Q ~ r^4 regime); otherwise linear in Q (used for g).
+    as the small-particle Q ~ r^4 regime) for every wavelength whose column is
+    positive; otherwise (and for g) in Q. Points outside the table are clamped.
     """
-    i = np.clip(np.searchsorted(log_r_tab, log_r) - 1, 0, len(log_r_tab) - 2)
-    t = np.clip((log_r - log_r_tab[i]) / (log_r_tab[i + 1] - log_r_tab[i]), 0.0, 1.0)[:, None]
+    from scipy.interpolate import PchipInterpolator
+    x = np.clip(log_r, log_r_tab[0], log_r_tab[-1])
+    if len(log_r_tab) < 2:
+        return np.repeat(table[:1], len(x), axis=0)
+    out = PchipInterpolator(log_r_tab, table, axis=0)(x)
     if log_values:
-        lo, hi = table[i], table[i + 1]
-        pos = (lo > 0) & (hi > 0)
-        out = np.exp((1.0 - t) * np.log(np.where(pos, lo, 1.0)) + t * np.log(np.where(pos, hi, 1.0)))
-        return np.where(pos, out, (1.0 - t) * lo + t * hi)
-    return (1.0 - t) * table[i] + t * table[i + 1]
+        pos = np.all(table > 0, axis=0)
+        if np.any(pos):
+            out[:, pos] = np.exp(PchipInterpolator(log_r_tab, np.log(table[:, pos]), axis=0)(x))
+    return out
+
+
+def _read_optics_grid(path: Path) -> Dict[str, np.ndarray]:
+    """Raw optics grid (zarr.zip or HDF5): log10 r_g, sigma_g, log10 wavelength and the
+    (3, nr, ns, nwl) table [log10 C_ext/<V>, log10 C_sca/<V>, g], as registry_cloud builds it."""
+    keys = ("r_g_micron", "sigma_g", "wavelength_micron", "c_ext_cm2", "c_sca_cm2",
+            "asymmetry_parameter", "mean_particle_volume_cm3")
+    path = Path(path)
+    if path.name.endswith(".zarr.zip"):
+        import zarr
+        from zarr.storage import ZipStore
+        grp = zarr.open_group(store=ZipStore(path, mode="r"), mode="r")
+        a = {k: np.asarray(grp[k][:], dtype=np.float64) for k in keys}
+    else:
+        import h5py
+        with h5py.File(path, "r") as f:
+            a = {k: np.asarray(f[k][()], dtype=np.float64) for k in keys}
+    vol = a["mean_particle_volume_cm3"][:, :, None]
+    floor = 1e-300
+    table = np.stack([np.log10(np.maximum(a["c_ext_cm2"] / vol, floor)),
+                      np.log10(np.maximum(a["c_sca_cm2"] / vol, floor)),
+                      a["asymmetry_parameter"]])
+    return {"log10_r_g": np.log10(a["r_g_micron"]), "sigma_g": a["sigma_g"],
+            "log10_wl": np.log10(a["wavelength_micron"]), "table": table}
 
 
 def _load_cloud(path: Path, cfg, wl: np.ndarray) -> None:
@@ -304,6 +335,14 @@ def _load_cloud(path: Path, cfg, wl: np.ndarray) -> None:
         raise ValueError(f"profile.cloud_dist='{dist}'. Options: lognormal | mono")
     sigma_default = float(getattr(pcfg, "cloud_sigma", 2.0))
     nr = int(getattr(pcfg, "cloud_nr", 400))
+    quad = str(getattr(pcfg, "cloud_quad", "table")).strip().lower()
+    if quad not in ("table", "trapz", "grid"):
+        raise ValueError(f"profile.cloud_quad='{quad}'. Options: table | trapz | grid")
+    if quad == "grid" and dist != "lognormal":
+        raise ValueError("profile.cloud_quad: grid needs cloud_dist: lognormal (the grid is lognormal-averaged).")
+    nz = int(getattr(pcfg, "cloud_nz", 101))
+    if quad == "trapz" and nz < 3:
+        raise ValueError("profile.cloud_nz must be >= 3.")
     f18_default = getattr(pcfg, "f18", None)
 
     cols = read_table(path)
@@ -369,6 +408,8 @@ def _load_cloud(path: Path, cfg, wl: np.ndarray) -> None:
                               else getattr(f18_default, key, {"Q0": 20.0, "Q1": 1.0, "a": 4.0}[key])
                               if f18_default is not None else {"Q0": 20.0, "Q1": 1.0, "a": 4.0}[key])
                    for key in ("Q0", "Q1", "a")}
+        elif quad == "grid":
+            pass   # optics from the precomputed grid (opac.cloud 'grid'); no n,k needed
         else:
             nk_path = getattr(e, "path", None)
             if nk_path is None:
@@ -384,6 +425,49 @@ def _load_cloud(path: Path, cfg, wl: np.ndarray) -> None:
             n_per_g = 3.0 / (4.0 * np.pi * rho * r_u ** 3)
             per = (n_per_g[:, None] * s_ext, n_per_g[:, None] * s_sca, n_per_g[:, None] * s_scag)
             layer_props = [(per[0][inv[m]], per[1][inv[m]], per[2][inv[m]]) for m in range(len(ps))]
+        elif quad == "grid":
+            # Precomputed lognormal-averaged LX-MIE optics grid (r_g, sigma_g, wavelength): per layer,
+            # monotone cubic (PCHIP) interpolation of log10(C_ext/<V>), log10(C_sca/<V>) and g along
+            # log10 r_g, then sigma_g (both clamped to the grid edges), then log wavelength;
+            # k = (C/<V>) / rho per gram of condensate. (The retrievals' optics_grid kernel is bilinear.)
+            from scipy.interpolate import PchipInterpolator
+            gpath = getattr(e, "grid", None)
+            if gpath is None:
+                raise ValueError(f"opac.cloud entry for '{s}' needs 'grid' (optics grid path) for cloud_quad: grid.")
+            gtab = _read_optics_grid(_resolve(gpath, _STATE.get("exp_dir")))
+            lr_ax, s_ax, lwl_ax, tab = gtab["log10_r_g"], gtab["sigma_g"], gtab["log10_wl"], gtab["table"]
+            n_clamp = int(np.sum((sg < s_ax[0]) | (sg > s_ax[-1])
+                                 | (np.log10(r_g_um) < lr_ax[0]) | (np.log10(r_g_um) > lr_ax[-1])))
+            if n_clamp:
+                print(f"[profile] {s}: {n_clamp} of {len(ps)} layers outside the optics grid "
+                      f"(r_g {10**lr_ax[0]:.3g}-{10**lr_ax[-1]:.3g} um, sigma {s_ax[0]:.3g}-{s_ax[-1]:.3g}); clamped to its edges")
+            if wl.min() < 10 ** lwl_ax[0] or wl.max() > 10 ** lwl_ax[-1]:
+                print(f"[warn] {s}: optics grid covers {10**lwl_ax[0]:.3g}-{10**lwl_ax[-1]:.3g} um; edge values used outside.")
+            x_wl = np.clip(np.log10(wl), lwl_ax[0], lwl_ax[-1])
+            f_r = PchipInterpolator(lr_ax, tab, axis=1)                          # tab: (3, nr, ns, nwl_tab)
+            layer_props = []
+            for m in range(len(ps)):
+                t_r = f_r(np.clip(np.log10(r_g_um[m]), lr_ax[0], lr_ax[-1]))      # (3, ns, nwl_tab)
+                t_rs = PchipInterpolator(s_ax, t_r, axis=1)(np.clip(sg[m], s_ax[0], s_ax[-1]))   # (3, nwl_tab)
+                v = PchipInterpolator(lwl_ax, t_rs, axis=1)(x_wl)                 # (3, nwl)
+                ext = 10.0 ** v[0] / rho; sca = np.minimum(10.0 ** v[1] / rho, ext)
+                layer_props.append((ext, sca, sca * np.clip(v[2], -1.0, 1.0)))
+        elif quad == "trapz":
+            # Lognormal, gCMCRT scheme (optools cloud_tables_dist, idist log-normal): per layer a
+            # transformed trapezoid over z in [-5, 5] with nz points, r = r_g exp(sqrt(2) ln(sigma) z),
+            # weight exp(-z^2)/sqrt(pi), Mie efficiencies evaluated exactly at every node radius.
+            zt = np.linspace(-_LOGNORMAL_Z_MAX, _LOGNORMAL_Z_MAX, nz)
+            wz = np.exp(-zt ** 2) * (zt[1] - zt[0]) / np.sqrt(np.pi)
+            wz[[0, -1]] *= 0.5
+            layer_props = []
+            for m in range(len(ps)):
+                rn = r_g[m] * np.exp(np.sqrt(2.0) * ln_s[m] * zt) if ln_s[m] > 0 else np.array([r_g[m]])
+                wm = wz if ln_s[m] > 0 else np.array([1.0])
+                Qe_m, Qs_m, g_m = _efficiency_table(method, wl, rn, n, k, f18)
+                dA = (wm * np.pi * rn ** 2)[:, None]
+                s_ext, s_sca, s_scag = (dA * Qe_m).sum(0), (dA * Qs_m).sum(0), (dA * Qs_m * g_m).sum(0)
+                n_per_g = 3.0 / (4.0 * np.pi * rho * r_g[m] ** 3) * np.exp(-4.5 * ln_s[m] ** 2)
+                layer_props.append((n_per_g * s_ext, n_per_g * s_sca, n_per_g * s_scag))
         else:
             # Lognormal: efficiencies on one log-radius table spanning every layer's
             # distribution (|z| <= 5), then per layer the size integral as a quadrature
@@ -500,6 +584,7 @@ def init_profiles(cfg, exp_dir=None) -> None:
         key = (str(path), wl.size, float(wl[0]), float(wl[-1]),
                str(getattr(pcfg, "cloud_method", "lxmie")), str(getattr(pcfg, "cloud_dist", "lognormal")),
                float(getattr(pcfg, "cloud_sigma", 2.0)), int(getattr(pcfg, "cloud_nr", 400)),
+               str(getattr(pcfg, "cloud_quad", "table")), int(getattr(pcfg, "cloud_nz", 101)),
                repr(getattr(pcfg, "f18", None)), repr(getattr(getattr(cfg, "opac", None), "cloud", None)))
         if _STATE.get("cloud_key") != key:
             _load_cloud(path, cfg, wl)
@@ -564,9 +649,14 @@ def runtime_cache() -> dict:
 # Kernels
 # ---------------------------------------------------------------------------
 def _interp_log(logp_lay, logp_tab, values):
-    """Interpolate (n,) values tabulated at logp_tab (increasing) in log10 value; zeros stay zero."""
+    """Interpolate (n,) values tabulated at logp_tab (increasing) in log10 value, monotone cubic
+    (PCHIP) in log p, end values held outside the table; zeros stay zero."""
     lv = jnp.log10(jnp.maximum(jnp.asarray(values), _LOG_FLOOR))
-    out = 10.0 ** jnp.interp(logp_lay, jnp.asarray(logp_tab), lv)
+    logp_tab = jnp.asarray(logp_tab)
+    if logp_tab.shape[0] == 1:
+        out = jnp.full_like(logp_lay, 10.0 ** lv[0])
+    else:
+        out = 10.0 ** pchip_1d(logp_lay, logp_tab, lv)
     return jnp.where(out > 2.0 * _LOG_FLOOR, out, 0.0)
 
 
@@ -629,21 +719,24 @@ def file_cloud_opacity_kernel(state, params):
     logp = jnp.log10(p_lay / bar)
     logp_tab = jnp.asarray(c["logp"])
     n = logp_tab.shape[0]
-    if n == 1:
-        i = jnp.zeros_like(logp, dtype=jnp.int32)
-        t = jnp.zeros_like(logp)
-        nxt = i
-    else:
-        i = jnp.clip(jnp.searchsorted(logp_tab, logp, method="compare_all") - 1, 0, n - 2)
-        t = jnp.clip((logp - logp_tab[i]) / (logp_tab[i + 1] - logp_tab[i]), 0.0, 1.0)
-        nxt = i + 1
 
     def on_layers(tab):                                            # (nspec, npres, nwl) -> (nspec, nlay, nwl)
-        return (1.0 - t)[None, :, None] * tab[:, i, :] + t[None, :, None] * tab[:, nxt, :]
+        if n == 1:
+            return jnp.broadcast_to(tab[:, :1, :], (tab.shape[0], logp.shape[0], tab.shape[2]))
+        # Monotone cubic (PCHIP) in log p, clamped to the file's pressures (non-negative: no overshoot)
+        t_p = jnp.moveaxis(tab, 1, 0)                              # (npres, nspec, nwl)
+        return jnp.moveaxis(interp_table_axis(logp, logp_tab, lambda i: t_p[i], "pchip"), 0, 1)
 
-    k_ext = jnp.sum(q[:, :, None] * on_layers(state["profile_cloud_kext"]), axis=0)
-    k_sca = jnp.sum(q[:, :, None] * on_layers(state["profile_cloud_ksca"]), axis=0)
-    k_scag = jnp.sum(q[:, :, None] * on_layers(state["profile_cloud_kscag"]), axis=0)
+    # Each species' k_ext, single-scattering albedo and g are interpolated (not k_sca, k_scag
+    # separately): PCHIP stays within the neighbouring table values, so ssa stays in [0, 1].
+    kext_t, ksca_t, kscag_t = state["profile_cloud_kext"], state["profile_cloud_ksca"], state["profile_cloud_kscag"]
+    ssa_t = jnp.where(kext_t > 0.0, ksca_t / jnp.where(kext_t > 0.0, kext_t, 1.0), 0.0)
+    g_t = jnp.where(ksca_t > 0.0, kscag_t / jnp.where(ksca_t > 0.0, ksca_t, 1.0), 0.0)
+    kext_s = q[:, :, None] * on_layers(kext_t)                     # (nspec, nlay, nwl)
+    ksca_s = kext_s * on_layers(ssa_t)
+    k_ext = jnp.sum(kext_s, axis=0)
+    k_sca = jnp.sum(ksca_s, axis=0)
+    k_scag = jnp.sum(ksca_s * on_layers(g_t), axis=0)
     pos = k_ext > 0.0
     ssa = jnp.where(pos, k_sca / jnp.where(pos, k_ext, 1.0), 0.0)
     g = jnp.where(k_sca > 0.0, k_scag / jnp.where(k_sca > 0.0, k_sca, 1.0), 0.0)

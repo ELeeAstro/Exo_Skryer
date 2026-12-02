@@ -27,6 +27,7 @@ from .chem_fastchem_grid_jax import (
     load_fastchem_grid_species,
     interpolate_profile_scan as interpolate_fc_profile_scan,
     interpolate_profile_vmap as interpolate_fc_profile_vmap,
+    comp_values_from_params as fc_comp_values_from_params,
 )
 from .vert_mu import _SPECIES_MASS, build_compute_mu
 
@@ -71,11 +72,12 @@ __all__ = [
 # ---------------------------------------------------------------------------
 # Global atmodeller cache (mirrors _NASA9_CACHE pattern in chem_rate_jax.py)
 # ---------------------------------------------------------------------------
-_ATMODELLER_MODEL = None          # EquilibriumModel instance (built once at init)
-_ATMODELLER_GAS_KEYS: tuple = ()  # atmodeller output keys, e.g. ('H2O_g', 'CH4_g', ...)
-_ATMODELLER_SPECIES: tuple = ()   # bare retrieval names, e.g. ('H2O', 'CH4', ...)
-_ATMODELLER_ELEM_KEYS: tuple = ()        # sorted element symbols, e.g. ('C', 'H', 'He', ...)
-_ATMODELLER_ELEM_MASSES: np.ndarray = None  # atomic masses [g/mol] in same order as ELEM_KEYS
+_ATMODELLER_MODEL = None          # atmodeller EquilibriumModel (compiled solver + RNG key)
+_ATMODELLER_PARAMS = None         # atmodeller Parameters, batched over nlay layers
+_ATMODELLER_SPECIES: tuple = ()   # VMR dict keys: YAML names without '_g', e.g. ('H2O', 'NH3', ...)
+_ATMODELLER_N_SPECIES: int = 0    # number of species in the model (solution is 2 * this wide)
+_ATMODELLER_ELEMENTS: tuple = ()  # elements of the network, e.g. ('C', 'H', 'He', 'N', 'O')
+_ATMODELLER_GUESS = None          # (nlay, 2 * n_species) NaN: atmodeller's own cold initial guess
 
 # ---------------------------------------------------------------------------
 # Global element-potentials cache
@@ -106,8 +108,10 @@ def load_fastchem_grid_cache(
     global _FC_GRID_MODEL, _FC_GRID_SPECIES_OUT, _FC_GRID_SPECIES_IDX, _FC_GRID_SOLVER_MODE, _FC_GRID_UNMAPPED
 
     # Only the species in use are read (all of them from a .npz, just theirs from a .zarr.zip).
+    interp = str((solver_cfg or {}).get("interp", "pchip")).lower()
     model, resolved, missing = load_fastchem_grid_species(grid_path, species_out,
-                                                          species_map_override=species_map_override)
+                                                          species_map_override=species_map_override,
+                                                          interp=interp)
     if not resolved:
         raise ValueError(
             "No requested opacity species could be mapped to FastChem grid species. "
@@ -138,12 +142,17 @@ def get_fastchem_grid_cache_info() -> dict[str, Any]:
         "species_out": _FC_GRID_SPECIES_OUT,
         "unmapped_species": _FC_GRID_UNMAPPED,
         "solver_mode": _FC_GRID_SOLVER_MODE,
+        "interp": _FC_GRID_MODEL.interp,
         "use_log_axes": bool(_FC_GRID_MODEL.use_log_axes),
         "shape": tuple(_FC_GRID_MODEL.mixing_ratios.shape),
         "T_range": (float(_FC_GRID_MODEL.temperature[0]), float(_FC_GRID_MODEL.temperature[-1])),
         "P_range": (float(_FC_GRID_MODEL.pressure[0]), float(_FC_GRID_MODEL.pressure[-1])),
         "MH_range": (float(_FC_GRID_MODEL.M_H[0]), float(_FC_GRID_MODEL.M_H[-1])),
-        "CO_range": (float(_FC_GRID_MODEL.C_O[0]), float(_FC_GRID_MODEL.C_O[-1])),
+        "CO_range": (None if _FC_GRID_MODEL.C_O is None
+                     else (float(_FC_GRID_MODEL.C_O[0]), float(_FC_GRID_MODEL.C_O[-1]))),
+        "comp_params": tuple(_FC_GRID_MODEL.comp_params),
+        "comp_ranges": {n: (float(ax[0]), float(ax[-1]))
+                        for n, ax in zip(_FC_GRID_MODEL.comp_params, _FC_GRID_MODEL.interp_comp)},
     }
 
 
@@ -259,95 +268,98 @@ def _element_budgets_from_params(params: Dict[str, jnp.ndarray]) -> jnp.ndarray:
             )
     return jnp.asarray(vals, dtype=jnp.float64)
 
-# Common-name → Hill-notation mapping for species whose database key differs from the
-# conventional name.  atmodeller stores species under Hill notation; the output dict
-# uses Hill-notation keys.  Entries here let the YAML use readable names (e.g. NH3_g)
-# while _solve looks up the correct Hill-notation key (H3N_g) in the output.
-_COMMON_TO_HILL: dict[str, str] = {
-    "NH3": "H3N",   # no carbon: H before N alphabetically
-    "HCN": "CHN",   # carbon first, then H, then N
+
+# Solar abundances (number relative to H) available to the atmodeller backend, by element.
+_ATMODELLER_SOLAR: dict[str, float] = {
+    "H": solar_H, "He": solar_He, "C": solar_C, "N": solar_N, "O": solar_O, "Na": solar_Na,
+    "Si": solar_Si, "S": solar_S, "Cl": solar_Cl, "K": solar_K, "Fe": solar_Fe,
 }
+
+# atmodeller solver settings that can be set from the YAML ``atmodeller.solver`` block.
+ATMODELLER_SOLVER_KEYS: tuple[str, ...] = ("atol", "rtol", "max_steps", "max_starts", "jac", "best_so_far")
+
 
 def load_atmodeller_cache(
     species_list: list[str],
     nlay: int,
     solver_kwargs: dict | None = None,
 ) -> None:
-    """Build an :class:`atmodeller.EquilibriumModel` from *species_list* and cache it globally.
+    """Build an atmodeller (2.x) :class:`~atmodeller.EquilibriumModel` and cache it globally.
 
     Parameters
     ----------
     species_list : list of str
-        Species strings in atmodeller notation, e.g. ``['H2O_g', 'CH4_g', 'H2_g', 'He_g']``.
-        All gas-phase entries (suffix ``_g``) are registered as retrievable VMR outputs.
+        Gas species in atmodeller notation, e.g. ``['H2O_g', 'CH4_g', 'NH3_g', 'H2_g', 'He_g']``.
+        Each is returned as a VMR under its name without ``_g`` (``'NH3'``, not the Hill
+        notation ``'H3N'`` atmodeller uses internally).
     nlay : int
-        Number of atmospheric layers. Sets the batch size of the cached
-        :class:`~atmodeller.containers.Parameters` pytree so that ``eqx.tree_at``
-        updates during retrieval match the correct shape.
+        Number of atmospheric layers: the batch size of the cached parameters, so that the
+        per-layer temperature and pressure updates in :func:`CE_atmodeller` keep their shape and
+        the compiled solver is reused.
     solver_kwargs : dict, optional
-        Keyword arguments forwarded to :class:`~atmodeller.containers.SolverParameters`.
-        Supported keys: ``atol``, ``rtol``, ``max_steps``, ``multistart``,
-        ``multistart_perturbation``, ``jac``.  Defaults (atmodeller's own) are used
-        for any key not supplied.  Reduce ``multistart`` and loosen ``atol``/``rtol``
-        for faster GPU throughput.
+        Passed to :class:`atmodeller.SolverParameters`; keys in :data:`ATMODELLER_SOLVER_KEYS`.
+        atmodeller's defaults are used for any key not given.
     """
-    global _ATMODELLER_MODEL, _ATMODELLER_STATE, _ATMODELLER_SOLVER, _ATMODELLER_SPECIES_NETWORK, _ATMODELLER_GAS_KEYS, _ATMODELLER_SPECIES, _ATMODELLER_ELEM_KEYS, _ATMODELLER_ELEM_MASSES
+    global _ATMODELLER_MODEL, _ATMODELLER_PARAMS, _ATMODELLER_SPECIES, _ATMODELLER_N_SPECIES
+    global _ATMODELLER_ELEMENTS, _ATMODELLER_GUESS
     try:
-        from atmodeller import SpeciesNetwork, ThermodynamicState
-        from atmodeller.containers import Parameters, SolverParameters
-        from atmodeller.solvers import make_independent_solver
-        from molmass import Formula
+        from atmodeller import ChemicalSpecies, EquilibriumModel, Parameters, SolverParameters
+        from atmodeller import ThermodynamicState
     except ImportError as exc:
         raise ImportError(
             "The 'atmodeller' chemistry backend is optional and is not installed. "
-            "Install the optional dependencies for the atmodeller backend, then retry."
+            "Install the optional dependencies for the atmodeller backend (atmodeller>=2.1), then retry."
         ) from exc
 
-    _ATMODELLER_SPECIES_NETWORK = SpeciesNetwork.create(tuple(species_list))
+    not_gas = [s for s in species_list if not s.endswith("_g")]
+    if not_gas:
+        raise ValueError(
+            f"atmodeller.species_network: only gas species (suffix '_g') are supported, got {not_gas}."
+        )
+    names = tuple(s.removesuffix("_g") for s in species_list)
+    if len(set(names)) != len(names):
+        raise ValueError(f"atmodeller.species_network has duplicate species: {list(species_list)}")
+    gas = []
+    for name in names:
+        try:
+            gas.append(ChemicalSpecies.create_gas(name))
+        except KeyError as exc:
+            raise ValueError(f"atmodeller has no thermodynamic data for gas species '{name}_g'.") from exc
 
-    T_dum = np.full(nlay, 1000.0)
-    p_dum = np.ones(nlay)
+    solver_kwargs = dict(solver_kwargs or {})
+    unknown = sorted(set(solver_kwargs) - set(ATMODELLER_SOLVER_KEYS))
+    if unknown:
+        raise ValueError(f"Unknown atmodeller solver setting(s) {unknown}; allowed: {list(ATMODELLER_SOLVER_KEYS)}.")
 
-    _ATMODELLER_STATE = ThermodynamicState(temperature=T_dum, pressure=p_dum, melt_fraction=0)
+    state = ThermodynamicState.from_species(gas, temperature=np.full(nlay, 1000.0), pressure=np.ones(nlay))
+    elements = state.reaction_system.species.unique_elements
+    missing = [e for e in elements if e not in _ATMODELLER_SOLAR]
+    if missing:
+        raise ValueError(
+            f"atmodeller backend has no solar abundance for element(s) {missing}; "
+            f"supported: {sorted(_ATMODELLER_SOLAR)}."
+        )
+    if "C" in elements and "O" not in elements:
+        raise ValueError("atmodeller.species_network has carbon but no oxygen species: C_to_O needs both.")
 
-    mole_fractions = {
-        "H":  solar_H,
-        "He": solar_He,
-        "C": solar_C,
-        "N": solar_N,
-        "O": solar_O,
-        "Na": solar_Na,
-        "K":  solar_K,
-    }
-
-    _ATMODELLER_ELEM_KEYS = tuple(sorted(mole_fractions.keys()))
-    _ATMODELLER_ELEM_MASSES = np.array([Formula(k).mass for k in _ATMODELLER_ELEM_KEYS])
-
-    mass_constraints = {k: mole_fractions[k] * Formula(k).mass for k in _ATMODELLER_ELEM_KEYS}
-
-    solver_params = SolverParameters(**(solver_kwargs or {}))
-
-    _ATMODELLER_MODEL = Parameters.create(
-        _ATMODELLER_SPECIES_NETWORK,
-        _ATMODELLER_STATE,
-        mass_constraints=mass_constraints,
-        solver_parameters=solver_params,
+    params = Parameters(
+        state,
+        mass_constraints={e: np.full(nlay, _ATMODELLER_SOLAR[e]) for e in elements},
+        mass_units="moles",
+        solver_parameters=SolverParameters(**solver_kwargs),
     )
-    # _ATMODELLER_SPECIES: common names used as VMR dict keys (e.g. 'NH3', 'HCN')
-    # _ATMODELLER_GAS_KEYS: Hill-notation keys used to look up atmodeller output (e.g. 'H3N_g', 'CHN_g')
-    _ATMODELLER_SPECIES = tuple(s.removesuffix("_g") for s in species_list if s.endswith("_g"))
-    _ATMODELLER_GAS_KEYS = tuple(
-        _COMMON_TO_HILL.get(bare, bare) + "_g"
-        for bare in _ATMODELLER_SPECIES
-    )
+    # The model's species are the network in the order given (gas only), so names[i] is species i.
+    model_names = tuple(s.removesuffix("_g") for s in params.species_names)
+    if len(model_names) != len(names):
+        raise RuntimeError(f"atmodeller species {params.species_names} do not match the network {species_list}.")
 
-    _ATMODELLER_SOLVER = make_independent_solver(_ATMODELLER_MODEL)
-
-    # print(_ATMODELLER_MODEL)
-    # print(_ATMODELLER_GAS_KEYS)
-    # print(_ATMODELLER_SPECIES)
-    # print(_ATMODELLER_SOLVER)
-    # quit()
+    _ATMODELLER_MODEL = EquilibriumModel(params)
+    _ATMODELLER_PARAMS = params
+    _ATMODELLER_SPECIES = names
+    _ATMODELLER_N_SPECIES = len(names)
+    _ATMODELLER_ELEMENTS = tuple(elements)
+    # NaN rows are replaced by atmodeller's element-potential cold guess inside the solver.
+    _ATMODELLER_GUESS = jnp.full((nlay, 2 * len(names)), jnp.nan, dtype=jnp.float64)
 
 
 def is_atmodeller_cache_loaded() -> bool:
@@ -356,12 +368,12 @@ def is_atmodeller_cache_loaded() -> bool:
 
 
 def get_atmodeller_cache():
-    """Return ``(model, gas_keys, species_names)``; raises :exc:`RuntimeError` if not loaded."""
+    """Return ``(model, parameters, species_names)``; raises :exc:`RuntimeError` if not loaded."""
     if _ATMODELLER_MODEL is None:
         raise RuntimeError(
             "Atmodeller cache not loaded. Call load_atmodeller_cache() before using CE_atmodeller."
         )
-    return _ATMODELLER_MODEL, _ATMODELLER_GAS_KEYS, _ATMODELLER_SPECIES
+    return _ATMODELLER_MODEL, _ATMODELLER_PARAMS, _ATMODELLER_SPECIES
 
 
 def constant_vmr(species_order: tuple[str, ...]):
@@ -583,7 +595,12 @@ def CE_fastchem_grid_jax(
     params: Dict[str, jnp.ndarray],
     nlay: int,
 ) -> Dict[str, jnp.ndarray]:
-    """Interpolate FastChem 5D grid over (T, P, M/H, C/O)."""
+    """Interpolate a FastChem grid over (T, P, composition).
+
+    The composition parameters follow the loaded grid: ``M_to_H`` and ``C_to_O`` for the
+    (T, P, [M/H], C/O) grid, or ``M_to_H``, ``C_to_H`` and ``O_to_H`` (all dex) for the
+    (T, P, [M/H], [C/H], [O/H]) grid.
+    """
     del nlay  # Kept for API compatibility.
     if _FC_GRID_MODEL is None or _FC_GRID_SPECIES_IDX is None:
         raise RuntimeError(
@@ -591,17 +608,16 @@ def CE_fastchem_grid_jax(
             "Call load_fastchem_grid_cache() before using CE_fastchem_grid_jax."
         )
 
-    metallicity = params["M_to_H"]
-    co_ratio = params["C_to_O"]
+    comp = fc_comp_values_from_params(_FC_GRID_MODEL, params)
     p_lay_bar = p_lay / bar
 
     if _FC_GRID_SOLVER_MODE == "scan":
         vmr_matrix, mmw_lay = interpolate_fc_profile_scan(
-            _FC_GRID_MODEL, T_lay, p_lay_bar, metallicity, co_ratio, _FC_GRID_SPECIES_IDX
+            _FC_GRID_MODEL, T_lay, p_lay_bar, comp, _FC_GRID_SPECIES_IDX
         )
     else:
         vmr_matrix, mmw_lay = interpolate_fc_profile_vmap(
-            _FC_GRID_MODEL, T_lay, p_lay_bar, metallicity, co_ratio, _FC_GRID_SPECIES_IDX
+            _FC_GRID_MODEL, T_lay, p_lay_bar, comp, _FC_GRID_SPECIES_IDX
         )
 
     vmr_matrix = jnp.clip(vmr_matrix, 0.0, jnp.inf)
@@ -1005,8 +1021,7 @@ def quench_approx(
             "Call load_quench_approx_cache() before using quench_approx."
         )
 
-    metallicity = params["M_to_H"]
-    co_ratio = params["C_to_O"]
+    comp = fc_comp_values_from_params(_FC_GRID_MODEL, params)
     # Kzz profile from a user T-p-mu-Kzz file, else the log_10_Kzz parameter
     Kzz = params["Kzz_lay"] if "Kzz_lay" in params else 10.0 ** params["log_10_Kzz"]
     g = 10.0 ** params["log_10_g"]
@@ -1015,11 +1030,11 @@ def quench_approx(
     # Step 1: CE abundances from the FastChem 5D grid
     if _FC_GRID_SOLVER_MODE == "scan":
         vmr_matrix, mmw_lay = interpolate_fc_profile_scan(
-            _FC_GRID_MODEL, T_lay, p_lay_bar, metallicity, co_ratio, _FC_GRID_SPECIES_IDX
+            _FC_GRID_MODEL, T_lay, p_lay_bar, comp, _FC_GRID_SPECIES_IDX
         )
     else:
         vmr_matrix, mmw_lay = interpolate_fc_profile_vmap(
-            _FC_GRID_MODEL, T_lay, p_lay_bar, metallicity, co_ratio, _FC_GRID_SPECIES_IDX
+            _FC_GRID_MODEL, T_lay, p_lay_bar, comp, _FC_GRID_SPECIES_IDX
         )
 
     vmr_matrix = jnp.clip(vmr_matrix, 0.0, jnp.inf)
@@ -1085,66 +1100,30 @@ def CE_atmodeller(
 
     Notes
     -----
-    H and He abundances are **fixed at solar values** and are not scaled by
-    metallicity. All other elements present in the species network (C, N, O,
-    Na, K) are scaled by ``10 ** M_to_H``; carbon is further set by
-    ``C_to_O * O``.
+    Element budgets (moles relative to H): H and He are **fixed at solar values** and not scaled
+    by metallicity; every other element of the network is its solar value times
+    ``10 ** M_to_H``, except carbon, which is ``C_to_O`` times that oxygen. Layers that
+    atmodeller does not solve are returned as NaN, so the likelihood rejects the point rather
+    than using an unconverged composition.
     """
+    model, parameters, species_names = get_atmodeller_cache()
 
-    _, _, species_names = get_atmodeller_cache()
+    metal = 10.0 ** params["M_to_H"]
+    budget = {e: _ATMODELLER_SOLAR[e] * metal for e in _ATMODELLER_ELEMENTS}
+    budget["H"] = solar_H
+    if "He" in budget:
+        budget["He"] = solar_He
+    if "C" in budget:
+        budget["C"] = params["C_to_O"] * budget["O"]
+    budget = {e: jnp.broadcast_to(v, (nlay,)) for e, v in budget.items()}
 
-    nsp = len(species_names)
+    layer_params = parameters.update_state(temperature=T_lay, pressure=p_lay / bar)
+    layer_params = layer_params.update_constraints(mass_constraints=budget, mass_units="moles")
+    out = model.solver(layer_params, model.key, _ATMODELLER_GUESS)
 
-    metallicity = params['M_to_H']  # [dex]
-    CO_ratio = params['C_to_O']  # dimensionless
+    # Solution columns: log number of moles of each species, then log stabilities.
+    log_n = out.solution[:, :_ATMODELLER_N_SPECIES]
+    vmrs = jnp.exp(log_n - logsumexp(log_n, axis=-1, keepdims=True))
+    vmrs = jnp.where(out.checked_solution.success[:, None], vmrs, jnp.nan)
 
-    O = solar_O * (10.0 ** metallicity)
-    N = solar_N * (10.0 ** metallicity)
-    Na = solar_Na * (10.0 ** metallicity)
-    K = solar_K * (10.0 ** metallicity)
-    C = CO_ratio * O                          # C/O sets carbon
-
-    mole_fractions = {
-        "H":  solar_H,
-        "He": solar_He,
-        "C": C,
-        "N": N,
-        "O": O,
-        "Na": Na,
-        "K":  K,
-    }
-
-    # update temperature in pytree
-    parameter_update = eqx.tree_at(
-        lambda p: p.state.temperature,_ATMODELLER_MODEL,T_lay
-    )
-
-    # update pressure in pytree
-    p_lay_bar = p_lay/bar
-    parameter_update = eqx.tree_at(
-        lambda p: p.state.pressure,parameter_update,p_lay_bar
-    )
-
-    # update mass constraints in pytree — shape must be (1, n_elements)
-    # atmodeller transposes this to (n_elements, 1) internally; shape[0]=1 keeps
-    # vmap_axes_spec treating it as non-batched (same constraints for all layers)
-    mf_vals = jnp.stack([mole_fractions[k] for k in _ATMODELLER_ELEM_KEYS])
-    mass_constraints = (mf_vals * _ATMODELLER_ELEM_MASSES)[None, :]  # (1, n_elements)
-    parameter_update = eqx.tree_at(
-        lambda p: p.mass_constraints.abundance, parameter_update, mass_constraints
-    )
-
-    # init (initial guess values) - units ln moles (absolute value) 
-    init = jnp.ones(2 * nsp)
-    init = jnp.broadcast_to(init, (nlay,2*nsp))
-
-    result = _ATMODELLER_SOLVER(init*50.0,parameter_update)
-
-    solution = result.value
-    solution = jnp.split(solution,2,axis=-1)[0]
-
-    logtotal = logsumexp(solution,axis=-1, keepdims=True)
-
-    vmrs = jnp.exp(solution-logtotal)
-
-    return {species_names[i]: vmrs[:, i] for i in range(nsp)}
+    return {name: vmrs[:, i] for i, name in enumerate(species_names)}

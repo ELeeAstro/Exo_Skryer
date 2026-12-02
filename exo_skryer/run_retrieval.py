@@ -171,6 +171,11 @@ def main() -> None:
     print(f"[info] JAX backend: {jax_backend}")
     print(f"[info] JAX devices: {jax.local_device_count()} {jax_devices}")
 
+    # One line per JIT compilation (start, and duration when done); runtime.log_compiles: false turns it off
+    if bool(getattr(cfg.runtime, "log_compiles", True)):
+        from .help_compile_log import enable_compile_log
+        enable_compile_log(jax_backend)
+
     obs, fm_fnc = build_retrieval_inputs(cfg, exp_dir)
 
     # All samplers are now self-contained - no build_prepared needed!
@@ -184,6 +189,21 @@ def main() -> None:
     samples_dict: Dict[str, Any] = {}
 
     engine = cfg.sampling.engine
+
+    # Jitter marginalised inside the likelihood (`marginalise: true` on the c parameter), for every engine.
+    from .likelihood_marginalise import c_marginal_spec, check_jitter_model
+    from .limb_asymmetry import jitter_param_name
+    _jkey = jitter_param_name(getattr(getattr(cfg, "physics", None), "rt_scheme", None))
+    check_jitter_model(cfg, _jkey)
+    c_spec = c_marginal_spec(cfg, _jkey)
+    # Offsets integrated out analytically (`marginalise` on offset_<group>); see exo_skryer/likelihood.py.
+    from .likelihood import offset_marginal_spec
+    o_spec = offset_marginal_spec(cfg, obs)
+    # Every engine integrates them in its likelihood and the draws are recovered below (all engines verified
+    # against a linear toy model with an exact answer).
+    marg_names = ([c_spec.name] if c_spec is not None else []) + (list(o_spec.names) if o_spec is not None else [])
+    if marg_names:
+        print(f"[info] Integrated out in the likelihood (not sampled): {', '.join(marg_names)}")
 
     if engine == "nuts":
         # Extract backend driver
@@ -251,6 +271,9 @@ def main() -> None:
 
     t_end_2 = time.perf_counter()
     print(f"[info] Sampling took:", format_duration(t_end_2 - t_start_2))
+    from .help_compile_log import compile_summary
+    if (summary := compile_summary()) is not None:
+        print(summary)
 
     # Output
     from .help_io import to_inferencedata, save_inferencedata, save_observed_data_csv
@@ -260,6 +283,7 @@ def main() -> None:
     # engines), stored as sample_stats.log_likelihood in the .nc. A failure here must not
     # lose a finished run, so it only warns.
     sample_stats = None
+    c_post = None
     try:
         from .retrieval_target import posterior_log_likelihood
         eng_cfg = getattr(cfg.sampling, str(engine), None)
@@ -271,9 +295,16 @@ def main() -> None:
         t_ll = time.perf_counter()
         # Engines with a batch_size already ran the model at that batch size, so it fits
         # in memory. Otherwise evaluate one sample at a time: on CPU, vmapping gives no
-        # speed-up and its memory grows with the batch (64 samples of the WASP-39b 1.5D
-        # model needed ~42 GB of temporaries and ran 20x slower from swapping).
-        log_like = posterior_log_likelihood(cfg, obs, fm_fnc, samples_np, batch_size=bs_use)
+        # speed-up and its memory grows with the batch.
+        if marg_names:
+            # c and/or offsets were integrated inside the likelihood: draw them from their conditional posterior for
+            # every sample (one forward model each), and keep the profile (best-fit) and integrated ln L as well.
+            from .likelihood import recover_marginalised
+            c_post = recover_marginalised(cfg, obs, fm_fnc, samples_np, c_spec, o_spec, batch_size=bs_use)
+            samples_np.update(c_post["params"])
+            log_like = c_post["log_likelihood"]
+        else:
+            log_like = posterior_log_likelihood(cfg, obs, fm_fnc, samples_np, batch_size=bs_use)
         sample_stats = {"log_likelihood": log_like}
         print(f"[info] Posterior log-likelihood: {log_like.size} samples, max {np.max(log_like):.4f}, "
               f"median {np.median(log_like):.4f} ({format_duration(time.perf_counter() - t_ll)})")
@@ -288,6 +319,27 @@ def main() -> None:
             # Also in the sampler's evidence summary (posterior.nc attrs + evidence.json).
             evidence_info["max_log_likelihood"] = idata.attrs["max_log_likelihood"]
             evidence_info["median_log_likelihood"] = float(np.median(ll[np.isfinite(ll)]))
+    if c_post is not None:
+        # Joint best fit over theta and the integrated-out parameters: the profile maximum, comparable with runs that
+        # sampled them; the best-fit values are those at the sample with the highest profile ln L.
+        prof = np.asarray(c_post["log_likelihood_profile"]).ravel(); i_best = int(np.nanargmax(prof))
+        best = {k: float(np.asarray(v).ravel()[i_best]) for k, v in c_post["best"].items()}
+        extra = {"marginalised": marg_names,
+                 "max_log_likelihood_at_draws": idata.attrs.get("max_log_likelihood", float("nan")),
+                 "max_log_likelihood": float(prof[i_best]),
+                 "max_log_likelihood_marginal": float(np.nanmax(c_post["log_likelihood_marginal"]))}
+        if c_spec is not None:   # keys of the c-only version, kept for compatibility
+            extra.update({"c_marginalised": True, "c_marginalise_n": int(c_spec.c_grid.size),
+                          "jitter_model": c_spec.model, "c_bestfit": best[c_spec.name],
+                          "max_log_likelihood_at_c_draws": extra["max_log_likelihood_at_draws"]})
+        if o_spec is not None:
+            extra["offset_bestfit"] = {n: best[n] for n in o_spec.names}
+        idata.attrs.update({k: (v if not isinstance(v, (dict, list)) else str(v)) for k, v in extra.items()})
+        if evidence_info:
+            evidence_info.update(extra)
+        print(f"[info] marginalised {', '.join(marg_names)}: joint max lnL {extra['max_log_likelihood']:.3f} at "
+              + ", ".join(f"{k} = {v:.4g}" for k, v in best.items())
+              + f"; max marginal lnL {extra['max_log_likelihood_marginal']:.3f}")
     if not evidence_info:
         # MCMC (NUTS): no evidence, but store the autocorrelation ESS, the smallest
         # bulk and tail ESS over the sampled parameters.

@@ -15,7 +15,10 @@ import jax.numpy as jnp
 from scipy import stats as sps
 
 from .build_common import bind_runtime, runtime_args_of
-from .limb_asymmetry import jitter_param_name, parse_offset_group_name
+from .limb_asymmetry import jitter_param_name
+from .likelihood import (LOG_FLOOR, OFFSET_VECTOR_KEY, extract_offset_params, is_sampled, make_data_loglike,
+                         offset_marginal_spec)
+from .likelihood_marginalise import c_marginal_spec
 
 try:
     from nautilus import Prior, Sampler
@@ -33,58 +36,9 @@ __all__ = [
 ]
 
 
-LOG_FLOOR = -1e300  # finite invalid logL for numerical stability
-OFFSET_VECTOR_KEY = "__offset_values__"
 
 
-def _extract_offset_params(cfg, obs: dict) -> Tuple[List[str], jnp.ndarray, bool]:
-    """
-    Extract offset parameters and build mapping to data points.
-
-    Returns
-    -------
-    offset_param_names : List[str]
-        Names of offset parameters in order (matching offset_group_names).
-    offset_group_idx : jnp.ndarray
-        Integer array mapping each data point to its offset parameter index.
-        Uses -1 for points with no offset applied.
-    has_offsets : bool
-        Whether any offset parameters are defined.
-    """
-    group_names = obs.get("offset_group_names", np.array(["__no_offset__"]))
-    group_idx = obs.get("offset_group_idx", np.zeros(len(obs["y"]), dtype=int))
-
-    param_map: Dict[str, str] = {}
-    rt_scheme = getattr(getattr(cfg, "physics", None), "rt_scheme", None)
-    for p in cfg.params:
-        name = p.name
-        group_name = parse_offset_group_name(name, rt_scheme)
-        if group_name is not None:
-            param_map[group_name] = name
-
-    real_groups = [g for g in group_names if g != "__no_offset__"]
-    has_offsets = len(real_groups) > 0 and len(param_map) > 0
-
-    if has_offsets:
-        for g in real_groups:
-            if g not in param_map:
-                raise ValueError(
-                    f"Offset group '{g}' found in data but no 'offset_{g}' parameter defined in YAML"
-                )
-
-        offset_param_names = [param_map[g] for g in group_names if g in param_map]
-
-        name_to_idx = {param_map[g]: i for i, g in enumerate(group_names) if g in param_map}
-        reindexed = np.full_like(group_idx, fill_value=-1)
-        for i, g in enumerate(group_names):
-            if g in param_map:
-                reindexed[group_idx == i] = name_to_idx[param_map[g]]
-        offset_group_idx = jnp.asarray(reindexed, dtype=jnp.int32)
-    else:
-        offset_param_names = []
-        offset_group_idx = jnp.full(len(obs["y"]), -1, dtype=jnp.int32)
-
-    return offset_param_names, offset_group_idx, has_offsets
+_extract_offset_params = extract_offset_params   # shared: exo_skryer.likelihood
 
 
 def _prior_center_theta0(cfg, param_names: List[str]) -> np.ndarray:
@@ -119,8 +73,8 @@ def build_prior_nautilus(cfg) -> Tuple[Prior, List[str]]:
     for p in cfg.params:
         name = p.name
         dist = str(getattr(p, "dist", "")).lower()
-        if dist == "delta":
-            continue
+        if not is_sampled(p):
+            continue        # fixed, or integrated inside the likelihood (likelihood_marginalise)
 
         param_names.append(name)
 
@@ -141,12 +95,13 @@ def build_prior_nautilus(cfg) -> Tuple[Prior, List[str]]:
     return prior, param_names
 
 
-def build_loglikelihood_nautilus(cfg, obs: dict, fm: Callable, param_names: List[str]) -> Callable:
+def build_loglikelihood_nautilus(cfg, obs: dict, fm: Callable, param_names: List[str],
+                                vectorized: bool = False, batch_size: int = 32) -> Callable:
     """
-    Build Nautilus log-likelihood callback: likelihood(theta_dict) -> float.
+    Build Nautilus log-likelihood callback: likelihood(theta_dict) -> float, or, with vectorized=True,
+    likelihood(dict of 1-D arrays) -> 1-D array, evaluated with a jitted vmap in chunks of batch_size.
     """
     y_obs = jnp.asarray(obs["y"])
-    dy_obs = jnp.asarray(obs["dy"])
 
     offset_param_names, offset_group_idx, has_offsets = _extract_offset_params(cfg, obs)
 
@@ -161,6 +116,13 @@ def build_loglikelihood_nautilus(cfg, obs: dict, fm: Callable, param_names: List
     OPTIONAL_DEFAULTS: Dict[str, float] = {jitter_key: -99.0}
     cfg_names = {p.name for p in cfg.params}
     optional_defaults_active = {k: v for k, v in OPTIONAL_DEFAULTS.items() if k not in cfg_names}
+    c_spec = c_marginal_spec(cfg, jitter_key)     # None unless the jitter has `marginalise: true`
+    o_spec = offset_marginal_spec(cfg, obs)       # None unless an offset has `marginalise: true | analytic`
+    if c_spec is not None:
+        print(f"[Nautilus] {c_spec.name} ({c_spec.model} jitter) marginalised on a {c_spec.c_grid.size}-point grid over "
+              f"[{c_spec.low:g}, {c_spec.high:g}] (not sampled)")
+    if o_spec is not None:
+        print(f"[Nautilus] offsets {', '.join(o_spec.names)} marginalised analytically (not sampled)")
 
     def _dict_to_theta_dict(theta_in: Dict[str, Any]) -> Dict[str, jnp.ndarray]:
         dtype = y_obs.dtype
@@ -174,33 +136,12 @@ def build_loglikelihood_nautilus(cfg, obs: dict, fm: Callable, param_names: List
             d[OFFSET_VECTOR_KEY] = jnp.stack([d[name] for name in offset_param_names])
         return d
 
+    data_loglike = make_data_loglike(obs, jitter_key=jitter_key, offset_group_idx=offset_group_idx,
+                                     has_offsets=has_offsets, c_spec=c_spec, o_spec=o_spec)
+
     @jax.jit
     def _loglike_jax(theta_map: Dict[str, jnp.ndarray], runtime) -> jnp.ndarray:
-        mu = bind_runtime(fm, runtime)(theta_map)
-        valid_mu = jnp.all(jnp.isfinite(mu))
-
-        def valid_ll(_):
-            if has_offsets:
-                offset_values = theta_map[OFFSET_VECTOR_KEY]
-                idx_safe = jnp.clip(offset_group_idx, 0, offset_values.shape[0] - 1)
-                mask = (offset_group_idx >= 0).astype(y_obs.dtype)
-                offset_vec = (offset_values[idx_safe] / 1e6) * mask
-                y_shifted = y_obs + offset_vec
-            else:
-                y_shifted = y_obs
-
-            r = y_shifted - mu
-            c = theta_map[jitter_key]
-            sig_jit2 = 10.0 ** (2.0 * c)
-
-            sig_eff = jnp.sqrt(dy_obs**2 + sig_jit2)
-            sig_eff = jnp.clip(sig_eff, 1e-300, jnp.inf)
-
-            logC = -jnp.log(sig_eff) - 0.5 * jnp.log(2.0 * jnp.pi)
-            ll = jnp.sum(logC - 0.5 * (r / sig_eff) ** 2)
-            return jnp.where(jnp.isfinite(ll), ll, jnp.asarray(LOG_FLOOR))
-
-        return jax.lax.cond(valid_mu, valid_ll, lambda _: jnp.asarray(LOG_FLOOR), operand=None)
+        return data_loglike(bind_runtime(fm, runtime)(theta_map), theta_map)
 
     runtime_args = runtime_args_of(fm)
 
@@ -214,6 +155,40 @@ def build_loglikelihood_nautilus(cfg, obs: dict, fm: Callable, param_names: List
     if has_offsets:
         theta0_map[OFFSET_VECTOR_KEY] = jnp.stack([theta0_map[name] for name in offset_param_names])
     _ = float(loglike_jax(theta0_map))
+
+    if vectorized:
+        # Nautilus passes a dict of 1-D arrays (one entry per point). Evaluate in fixed-size, padded chunks with a
+        # jitted vmap, so the model compiles once whatever the batch length.
+        _loglike_batch = jax.jit(jax.vmap(_loglike_jax, in_axes=(0, None)))
+        chunk = int(batch_size)
+
+        def loglikelihood_batch(theta_dict: Dict[str, Any]) -> np.ndarray:
+            n = int(np.shape(theta_dict[param_names[0]])[0])
+            out = np.empty(n, dtype=np.float64)
+            for start in range(0, n, chunk):
+                stop = min(start + chunk, n)
+                m = stop - start
+                rows = {}
+                for name in param_names:
+                    a = np.asarray(theta_dict[name][start:stop], dtype=np.float64)
+                    if m < chunk:
+                        a = np.concatenate([a, np.repeat(a[-1:], chunk - m)])
+                    rows[name] = a
+                d = {name: jnp.asarray(rows[name], dtype=y_obs.dtype) for name in param_names}
+                for k, v in delta_dict.items():
+                    d[k] = jnp.full((chunk,), v, dtype=y_obs.dtype)
+                for k, v in optional_defaults_active.items():
+                    if k not in d:
+                        d[k] = jnp.full((chunk,), v, dtype=y_obs.dtype)
+                if has_offsets:
+                    d[OFFSET_VECTOR_KEY] = jnp.stack([d[name] for name in offset_param_names], axis=-1)
+                out[start:stop] = np.asarray(_loglike_batch(d, runtime_args))[:m]
+            out[~np.isfinite(out)] = LOG_FLOOR
+            return out
+
+        # Compile the batched likelihood now, so the first sampler call is not counted as sampling time.
+        _ = loglikelihood_batch({name: np.full(1, theta0[i]) for i, name in enumerate(param_names)})
+        return loglikelihood_batch
 
     def loglikelihood(theta_dict: Dict[str, Any]) -> float:
         theta_map = _dict_to_theta_dict(theta_dict)
@@ -244,7 +219,13 @@ def run_nested_nautilus(
     exp_dir.mkdir(parents=True, exist_ok=True)
 
     prior, param_names = build_prior_nautilus(cfg)
-    loglike_fn = build_loglikelihood_nautilus(cfg, obs, fm, param_names)
+    vectorized = bool(getattr(ncfg, "vectorized", False))
+    # CPU worker processes for nautilus' own work (network training, sampling the bounds). The likelihood always
+    # stays in this process (GPU), so the pool is passed as (likelihood pool, sampler pool) = (None, n).
+    pool_sampler = getattr(ncfg, "pool", None)
+    pool_sampler = int(pool_sampler) if pool_sampler not in (None, 0, 1) else None
+    batch_size = int(getattr(ncfg, "batch_size", None) or 32)
+    loglike_fn = build_loglikelihood_nautilus(cfg, obs, fm, param_names, vectorized=vectorized, batch_size=batch_size)
 
     n_live = int(getattr(ncfg, "n_live", 1000))
     n_update = getattr(ncfg, "n_update", None)
@@ -296,6 +277,8 @@ def run_nested_nautilus(
     print(f"[Nautilus] n_shell: {n_shell}")
     print(f"[Nautilus] checkpoint_file: {filepath_use}")
     print(f"[Nautilus] resume: {resume}")
+    print(f"[Nautilus] vectorized: {vectorized}" + (f" (batch_size {batch_size}, n_batch {n_batch})" if vectorized else ""))
+    print(f"[Nautilus] sampler pool: {pool_sampler or 'none (single process)'}")
 
     sampler_kwargs: Dict[str, Any] = dict(
         prior=prior,
@@ -306,8 +289,9 @@ def run_nested_nautilus(
         n_networks=n_networks,
         n_batch=n_batch,
         n_like_new_bound=n_like_new_bound,
-        vectorized=False,
+        vectorized=vectorized,
         pass_dict=True,
+        pool=None if pool_sampler is None else (None, pool_sampler),
         seed=seed,
         filepath=filepath_use,
         resume=resume,

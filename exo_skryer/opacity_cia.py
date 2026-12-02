@@ -11,7 +11,7 @@ from jax import lax
 from . import build_opacities as XS
 from .aux_functions import interp_table_axis, opac_dtype, t_interp_scheme
 
-# exp(_LN10 * x) is several times faster than 10.0 ** x on these large arrays.
+# exp(_LN10 * x) is faster than 10.0 ** x on large arrays.
 _LN10 = 2.302585092994046
 
 __all__ = [

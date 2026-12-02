@@ -30,8 +30,8 @@ Recommended: install in a clean environment
 -------------------------------------------
 
 We strongly recommend installing Exo_Skryer into a dedicated environment (not ``base``),
-to avoid dependency conflicts (JAX, NumPyro, plotting, etc.). Exo_Skryer supports
-Python 3.12–3.14.
+to avoid dependency conflicts (JAX, NumPyro, plotting, etc.). Exo_Skryer requires
+Python 3.14.
 
 Pixi
 ^^^^
@@ -59,30 +59,32 @@ an activated shell:
 
 .. code-block:: bash
 
-   pixi run exo-skryer --config experiments/<experiment>/retrieval_config.yaml
+   pixi run retrieval experiments/<experiment>/retrieval_config.yaml
    pixi shell                  # activated shell; leave with `exit`
 
-The environments defined in ``pyproject.toml`` are:
+The environments defined in ``pyproject.toml`` (all Python 3.14) are:
 
 =============  ==========================================================
 Environment    Contents
 =============  ==========================================================
-``default``    CPU JAX, atmodeller, pocoMC and PyMultiNest (macOS arm64 and
+``default``    CPU JAX, atmodeller and the test tools (macOS arm64 and
                Linux x86-64)
 ``cuda``       NVIDIA GPU JAX (``jax[cuda13]``), Linux x86-64 only
-``rocm``       AMD GPU JAX using the system ROCm, Linux x86-64 only
-``test``       pytest plus nessai
-``nessai``     ``default`` plus nessai and PyTorch
-``evidence``   ``default`` plus harmonic, on Python 3.12 or 3.13 only
+``rocm``       AMD GPU JAX for a system ROCm 10.2, Linux x86-64 only
 ``docs``       Sphinx documentation build
-``py312`` …    CPU JAX pinned to Python 3.12, 3.13 or 3.14, without atmodeller
 =============  ==========================================================
 
-Every environment includes pocoMC, PyMultiNest, PyTorch and the compiled MultiNest
-library, so all of these samplers run without further setup.
+Every environment includes pocoMC, PyMultiNest, nessai, PyTorch and the compiled
+MultiNest library, so all of these samplers run without further setup.
 
-Select one with ``-e``, e.g. ``pixi run -e cuda exo-skryer --config …``.
-``pixi run devices`` prints the JAX version and the devices JAX can see.
+Select one with ``-e``. The tasks (``pixi task list``) are:
+
+.. code-block:: bash
+
+   pixi run retrieval <config.yaml>          # run a retrieval (add -e cuda / -e rocm on a GPU)
+   pixi run devices                          # JAX version and the devices JAX can see
+   pixi run test                             # test suite
+   pixi run docs                             # HTML docs in docs/_build/html
 
 .. note::
 
@@ -92,11 +94,21 @@ Select one with ``-e``, e.g. ``pixi run -e cuda exo-skryer --config …``.
 Conda / Mambaforge
 ^^^^^^^^^^^^^^^^^^
 
+The quickest route is the ready-made environment file in the repository root, which
+mirrors the pixi ``default`` environment:
+
+.. code-block:: bash
+
+   conda env create -f environment.yml
+   conda activate exo_skryer
+
+Or step by step:
+
 **Step 1** — create a fresh environment:
 
 .. code-block:: bash
 
-   conda create -n exo_skryer python=3.12 -y
+   conda create -n exo_skryer python=3.14 -y
 
 **Step 2** — activate the environment:
 
@@ -104,13 +116,21 @@ Conda / Mambaforge
 
    conda activate exo_skryer
 
-**Step 2b** — install pip and the MultiNest library that PyMultiNest loads:
+**Step 2b** — install pip, the MultiNest library that PyMultiNest loads, and PyTorch
+with nessai from conda-forge:
 
 .. code-block:: bash
 
-   conda install -c conda-forge pip multinest
+   conda install -c conda-forge pip multinest pytorch nessai
 
-**Step 3** — install Exo Skryer and its dependencies:
+.. note::
+
+   pocoMC and nessai need PyTorch. Installed from conda-forge it shares the OpenMP
+   runtime with conda's NumPy; leaving it to pip in step 3 brings a second OpenMP
+   runtime from the PyPI wheels, which can crash at start-up (``OMP: Error #15``).
+
+**Step 3** — install Exo Skryer and its dependencies (add ``[atmodeller]`` for the
+atmodeller chemistry backend, as ``environment.yml`` does):
 
 .. code-block:: bash
 
@@ -120,11 +140,11 @@ Conda / Mambaforge
 Python venv (alternative)
 ^^^^^^^^^^^^^^^^^^^^^^^^^
 
-**Step 1** — create a venv inside the repo:
+**Step 1** — create a venv inside the repo with a Python 3.14 interpreter:
 
 .. code-block:: bash
 
-   python -m venv .venv
+   python3.14 -m venv .venv
 
 **Step 2** — activate the venv:
 
@@ -149,7 +169,12 @@ Add further packages as extras, for example
 ``python -m pip install -e ".[atmodeller]"``:
 
 * ``atmodeller``: the atmodeller chemistry backend
-* ``nessai``: the nessai sampler
+* ``gpu``: NVIDIA GPU JAX (``jax[cuda13]``); see below
+* ``rocm``: AMD GPU JAX for a system ROCm 10.2 (AMD's ``jax-rocm10`` plugin); see below
+* ``test`` and ``docs``: pytest, and the Sphinx documentation build
+
+Every sampler and the bundled Chemulator emulator (the ``emulators`` package, with
+its trained weights) are installed by default.
 
 .. note::
 
@@ -193,9 +218,11 @@ so only the NVIDIA driver is needed on the system:
 
 **Option 3 — conda**
 
-A ready-made conda environment file is provided that installs the CUDA-enabled
-``jaxlib`` from conda-forge and then installs Exo_Skryer via pip. Run this from
-the repository root:
+A ready-made conda environment file is provided. Like ``environment.yml`` it takes
+the compiled libraries (NumPy, SciPy, PyTorch, MultiNest, ...) from conda-forge and
+installs Exo_Skryer with pip, here with the ``gpu`` extra, so JAX comes from PyPI as
+``jax[cuda13]`` (its wheels bundle the CUDA runtime; only the NVIDIA driver is needed).
+Linux x86-64 only. Run this from the repository root:
 
 .. code-block:: bash
 
@@ -238,33 +265,52 @@ JAX versions satisfy this project. AMD's `JAX on ROCm installation guide
 <https://rocm.docs.amd.com/projects/ai-ecosystem/en/latest/frameworks/jax/install.html>`_
 lists current validated images and matching package versions.
 
-**Option 2 — bare metal**
+**Option 2 — bare metal (ROCm 10.2, the default)**
 
-Install ROCm for the exact APU and Linux release, then install Exo Skryer with
-the ``rocm`` extra. This uses JAX's ``rocm7-local`` dependency group, which
-selects compatible JAX, jaxlib, ROCm plugin, and PJRT packages while using the
-system ROCm installation:
+Install ROCm 10.2 for the exact APU or GPU and Linux release (on a cluster with
+environment modules, load it, for example ``module load gcc rocm/10.2``; batch jobs need
+the same), then install Exo Skryer with the ``rocm`` extra. It pins JAX 0.11.2 with AMD's
+``jax-rocm10`` plugin and PJRT built for exactly ROCm 10.2.0, which use the system ROCm.
+Those two wheels are on AMD's package index, so pip needs it as an extra index:
 
 .. code-block:: bash
 
    rocminfo | grep -m1 gfx
    export LLVM_PATH=/opt/rocm/llvm
-   python -m pip install -e ".[rocm]"
+   python -m pip install -e ".[rocm]" --extra-index-url https://stable.repo.amd.com/rocm/whl-next/
    python -c "import jax; print(jax.devices())"
 
 The JAX check should show a ``RocmDevice``. If device access is denied, ensure
 the user belongs to the system's ``render`` and ``video`` groups, then log out
 and back in.
 
-**Option 3 — pixi (bare metal)**
+**Option 3 — pixi**
 
-The ``rocm`` environment installs the same ``rocm7-local`` packages against the
-system ROCm, and sets ``LLVM_PATH=/opt/rocm/llvm`` when it is activated:
+The ``rocm`` environment installs the same ``rocm`` extra (it adds AMD's index itself)
+on Python 3.14, and sets ``LLVM_PATH=/opt/rocm/llvm`` when it is activated. Make ROCm
+10.2 available first, as above:
 
 .. code-block:: bash
 
    pixi install -e rocm
    pixi run -e rocm devices
+
+**Option 4 — conda**
+
+``environment_rocm.yml`` installs the ``rocm`` extra on the same conda-forge base as
+``environment.yml``. Linux x86-64 only. Make ROCm 10.2 available first, then from the
+repository root:
+
+.. code-block:: bash
+
+   conda env create -f environment_rocm.yml
+   conda activate exo_skryer_rocm
+   python -c "import jax; print(jax.devices())"
+
+.. note::
+
+   With an older system ROCm 7.x, install JAX's own build for it instead of the
+   ``rocm`` extra: ``python -m pip install -e . "jax[rocm7-local]"``.
 
 Finally select ROCm in the retrieval configuration. On a single-APU machine,
 ``rocm_visible_devices`` may be omitted:
@@ -315,7 +361,7 @@ Check that the package imports correctly:
 
 .. code-block:: bash
 
-   python -c "import exo_skryer; print('exo_skryer import ok')"
+   python -c "import exo_skryer, emulators; print('exo_skryer import ok')"
 
 Building the docs
 -----------------
@@ -324,7 +370,7 @@ With pixi, build the docs from the repository root with:
 
 .. code-block:: bash
 
-   pixi run -e docs sphinx-build -b html docs docs/_build/html
+   pixi run docs
 
 Otherwise, the easiest method is via tox from the repository root.
 

@@ -64,6 +64,7 @@ from .vert_chem import (
     quench_approx,
     CE_atmodeller,
 )
+from emulators.chemulator.chem_chemulator import CE_chemulator as _chemulator_kernel
 from .vert_mu import constant_mu, compute_mu
 from .vert_cloud import (
     no_cloud,
@@ -81,6 +82,8 @@ from .opacity_cloud import (
     compute_cloud_opacity,
     grey_const_cloud,
     grey_profile_cloud,
+    grey_qc_cloud,
+    prt_deck_powerlaw,
     deck_and_powerlaw,
     poseidon_deck_haze,
     poseidon_haze,
@@ -265,6 +268,8 @@ register("vert_chem", "easychem_jax", CE_easychem_jax,
 register("vert_chem", "quench_approx", quench_approx, setup=(_chem.init_quench_approx,),
          aliases=("quench",))
 register("vert_chem", "atmodeller", CE_atmodeller, setup=(_chem.init_atmodeller,))
+register("vert_chem", "chemulator", _chemulator_kernel, setup=(_chem.init_chemulator,),
+         aliases=("ce_chemulator",))
 
 
 def _mu_auto(params, vmr_lay, nlay):
@@ -334,6 +339,8 @@ _lxmie = partial(compute_cloud_opacity, opacity_scheme="lxmie")
 register("opac_cloud", "none", None, aliases=("off",))
 register("opac_cloud", "grey_const", grey_const_cloud)
 register("opac_cloud", "grey_profile", grey_profile_cloud, aliases=("grey_slab",))
+register("opac_cloud", "grey_qc", grey_qc_cloud, aliases=("grey_decay",))
+register("opac_cloud", "prt_deck_powerlaw", prt_deck_powerlaw, aliases=("prt_cloud",))
 register("opac_cloud", "powerlaw", deck_and_powerlaw, aliases=("deck_and_powerlaw",))
 # POSEIDON cloud models (exact analogues): deck_haze / haze / deck
 register("opac_cloud", "deck_haze", poseidon_deck_haze, aliases=("poseidon_deck_haze",))

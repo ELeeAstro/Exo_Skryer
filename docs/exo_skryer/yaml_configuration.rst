@@ -63,7 +63,7 @@ Minimal skeleton
      full_grid: false
      ck: true
      ck_mix: RORR
-     T_interp: linear
+     T_interp: pchip
      line: []
      ray: null
      cia: []
@@ -97,8 +97,9 @@ data
 
   * 5th numeric column: asymmetric error (``dy_minus``); the code uses
     ``max(dy_plus, dy_minus)``.
-  * Next column: per-point response mode (e.g. ``boxcar`` or a custom bandpass
-    name).
+  * Next column: per-point response mode: ``boxcar``, a Gaussian line-spread
+    function (``gauss:<FWHM in pixels>``, e.g. ``gauss:2.2`` for NIRSpec PRISM, or
+    ``gauss_R:<R>``) or a filter bandpass name (see :doc:`preparing_obs_data`).
   * Next column: offset group label; if present, define ``offset_<group>`` in
     ``params`` (in **ppm**) to fit per-instrument/group offsets.
 
@@ -198,6 +199,7 @@ determines which retrieval parameters (in ``params``) you must provide.
   * ``easychem_jax`` (alias: ``easychem``)
   * ``quench_approx`` (aliases: ``quench``)
   * ``atmodeller``
+  * ``chemulator`` (alias: ``ce_chemulator``): bundled neural-network FastChem emulator
   * ``file``: VMRs from ``profile.vmr_file`` (see `profile`_)
 
   Notes:
@@ -214,7 +216,9 @@ determines which retrieval parameters (in ``params``) you must provide.
     ``C_to_O`` plus a top-level ``fastchem_grid_jax`` block with required NPZ
     ``grid_path``.
   * ``fastchem_grid_jax`` requires parameters ``M_to_H`` and ``C_to_O`` and a top-level
-    ``fastchem_grid_jax`` block with required NPZ ``grid_path``.
+    ``fastchem_grid_jax`` block with required NPZ ``grid_path``. The grid is interpolated
+    with tensor-product PCHIP by default (``fastchem_grid_jax.solver.interp: pchip`` or
+    ``linear``). ``ce`` and ``quench_approx`` use the same setting.
   * ``rate_ce`` requires ``data.nasa9`` and parameters ``M_to_H`` and ``C_to_O``.
   * ``easychem_jax`` requires ``data.nasa9``, parameters ``M_to_H`` and ``C_to_O``,
     and a top-level ``easychem_jax`` config block with explicit species list.
@@ -276,6 +280,10 @@ determines which retrieval parameters (in ``params``) you must provide.
   * ``file``: per-species clouds from ``profile.cloud_file`` (see `profile`_)
   * ``grey_const``: grey opacity in every layer
   * ``grey_profile``: grey opacity only where ``vert_cloud`` gives ``q_c_lay > 0`` (alias: ``grey_slab``)
+  * ``grey_qc``: grey opacity per gram of cloud times ``q_c_lay``, so it follows the profile shape; with
+    ``vert_cloud: f_sed`` the opacity decays above the base as ``(P / P_base)^f_sed`` (alias: ``grey_decay``)
+  * ``prt_deck_powerlaw``: petitRADTRANS opaque deck below ``log_10_p_cloud`` [bar] plus power-law opacity
+    ``10**log_10_kappa_0 (lambda / 0.35 um)**gamma_scat`` [cm^2 g^-1] in every layer (alias: ``prt_cloud``)
   * ``deck_and_powerlaw`` (alias: ``powerlaw``)
   * ``deck_haze``, ``haze``, ``deck`` (aliases: ``poseidon_deck_haze``, ``poseidon_haze``,
     ``poseidon_deck``): exact analogues of POSEIDON's cloud models. Haze in every layer,
@@ -390,8 +398,7 @@ determines which retrieval parameters (in ``params``) you must provide.
     apply. A smooth azimuthal transition between the limbs is planned.
 
   ``physics.sector_loop`` (multi-sector transit geometries): ``vmap`` (default) computes all
-  sectors at once; ``map`` computes them one after another, using less memory (~6% less XLA
-  temporary memory, ~10% slower in the 3D / TRIDENT benchmarks on a 12-core CPU).
+  sectors at once; ``map`` computes them one after another, using less memory.
 
   ``physics.rt_precision`` (all transit geometries): ``float32`` (default) or ``float64`` (also
   ``f32``/``f64``, ``single``/``double``, ``32``/``64``). To run everything in double precision, set
@@ -410,12 +417,7 @@ determines which retrieval parameters (in ``params``) you must provide.
     range, so the per-layer factor n_i n_j / rho is folded into the exponent (added in float64).
   * Always ``float64``: hydrostatics, ray geometry, the other cloud schemes (on-the-fly Mie needs
     it), RORR/PRAS mixing, the product over species, the area sums and the depths.
-  * Accuracy: each float32 opacity is within 2e-7 of float64 (CIA 2e-6), below the precision of the
-    float32 opacity tables themselves. Spectra change by < 1e-4 ppm at posterior samples (< 1e-3 ppm
-    anywhere in the priors tested), log-likelihoods by ~1e-5.
-  * Speed (12-core CPU): forward model 1.5-2.7x faster, about half the memory. 3D Iceberg ck:
-    23.7 -> 8.5 ms; TRIDENT os: 13.5 -> 8.1 ms. GPUs with slow float64 should gain far more
-    (consumer cards run float64 at 1/32-1/64 of the float32 rate). The contraction uses
+  * ``float32`` is faster and needs about half the memory; the contraction uses
     ``Precision.HIGHEST``, so GPUs do not drop to TF32.
 
 ``physics.emission_mode``
@@ -436,8 +438,13 @@ determines which retrieval parameters (in ``params``) you must provide.
   * ``toon89`` / ``toon89_picaso``: Toon et al. (1989) two-stream method.
   * ``dda`` / ``4dda``: four-stream discrete ordinates adding method. Most accurate
     for multiple scattering (e.g. Mie clouds), at roughly Toon89 cost.
+  * ``sh4``: four-stream spherical harmonics with source-function fluxes (Rooney et
+    al. 2024). Lower boundary as ``eaa``/``dda``.
+  * ``adding_doubling`` / ``ad``: adding-doubling (matrix operator) method with
+    multiple scattering, 8 streams. On CPU the wavelengths are spread over one JAX device
+    per CPU thread. Lower boundary as ``eaa``/``dda``.
 
-  *Lower boundary*: all three schemes treat the bottom of the grid (``p_bot``) as
+  *Lower boundary*: all schemes treat the bottom of the grid (``p_bot``) as
   a reflecting boundary that emits the internal flux, so the net upward flux there
   equals :math:`F_{\rm int} = \pi B_\lambda(T_{\rm int})` for the given ``T_int``
   (``eaa`` and ``dda``: :math:`I_{\uparrow} = I_{\downarrow} + B_{\rm int}` in each
@@ -486,6 +493,24 @@ determines which retrieval parameters (in ``params``) you must provide.
   * monodisperse: ``1`` / ``mono`` / ``monodisperse``
   * lognormal: ``2`` / ``lognormal`` / ``log-normal`` / ``log_normal`` / ``ln``
 
+Cloud particle radius (``opac_cloud: optics_grid``)
+  The radius comes from the parameters: ``log_10_cld_r_eff`` (effective radius) or ``log_10_cld_r``
+  (median radius), constant with height unless ``cld_r_gamma`` is given:
+  r = r_base (q_c / q_c,base)^gamma, following the condensate profile of the ``vert_cloud`` scheme above
+  and below the base (needs ``log_10_q_c``). gamma = 0 is a constant radius, gamma = 1/3 a constant
+  number of particles per gas mass. Radii outside the optics grid are clamped to its edges.
+
+  .. code-block:: yaml
+
+     physics:
+       vert_cloud: f_sed_beta
+       opac_cloud: optics_grid
+       cloud_dist: log_normal
+
+     params:
+       - { name: log_10_cld_r_eff, dist: uniform, low: -1, high: 2, transform: logit, init: 0.5 }
+       - { name: cld_r_gamma,      dist: uniform, low: -0.5, high: 1, transform: logit, init: 0.2 }
+
 
 opac
 ====
@@ -522,6 +547,10 @@ loaded into registries.
 
   Notes:
 
+  * ``RORR`` (random overlap with resorting and rebinning, Amundsen et al.
+    2017) adds species one at a time: the n_g^2 overlap pairs are sorted by k
+    and averaged over each g-bin of the quadrature (bin edges from the
+    cumulative weights), which conserves the band-mean k exactly.
   * ``TRANS`` is only supported for transit radiative transfer
     (``transit_1d`` and ``transit_1_5d``).
   * ``transit_1_5d`` supports ``RORR`` and ``TRANS`` when using CK opacity, but
@@ -533,11 +562,27 @@ loaded into registries.
 
   *Supported values*:
 
-  * ``linear`` (default): linear in log T, as in earlier versions.
-  * ``pchip``: monotone piecewise-cubic Hermite (SciPy ``PchipInterpolator``
-    slopes) in log T. The opacity is then C1 in temperature: no overshoot
-    between grid nodes and no jump in the gradient at them, which helps
-    gradient-based samplers (NUTS) and optimisers.
+  * ``pchip`` (default): monotone piecewise-cubic Hermite
+    (SciPy ``PchipInterpolator`` slopes) in log T. The opacity is then C1 in
+    temperature: no overshoot between grid nodes and no jump in the gradient
+    at them, which helps gradient-based samplers (NUTS) and optimisers.
+  * ``linear``: linear in log T.
+
+``opac.cloud_interp``
+  Interpolation of a precomputed cloud optics grid (``cloud: optics_grid``)
+  in log10 r_g, sigma_g and log wavelength.
+
+  *Supported values*:
+
+  * ``pchip`` (default): monotone piecewise-cubic Hermite on
+    every axis, in the same order (r_g, then sigma_g, then wavelength) as the
+    ``cloud_quad: grid`` forward-profile path, so retrievals and forward
+    profiles interpolate the grid identically. C1 in the radius and width, so
+    their gradients are continuous at the grid nodes.
+  * ``linear``: bilinear in (log10 r_g, sigma_g) and linear in log wavelength.
+
+  Cloud n,k tables (``cloud_nk``) are interpolated onto the model wavelengths
+  with PCHIP in log-log at load time.
 
 ``opac.line``
   List of line opacity entries. Each entry is a mapping (flow-style shown)::
@@ -623,9 +668,11 @@ User-supplied atmospheric profiles, used by the ``file`` options of
 
 All files are whitespace-separated text with a header line naming the columns
 (it may start with ``#``; other ``#`` lines are comments), pressure in bar, rows
-in any order. Profiles are interpolated onto the model layers in log p (VMRs
-and q_c in log value, zeros kept). Beyond a file's pressure range the VMRs
-keep their end values; clouds are zero there.
+in any order. Profiles are interpolated onto the model layers in log p with
+monotone cubic (PCHIP) interpolation (VMRs and q_c in log value, zeros kept;
+the per-gram cloud k_ext, single-scattering albedo and g likewise, so the
+albedo stays in [0, 1]). Beyond a file's
+pressure range the VMRs keep their end values; clouds are zero there.
 
 ``profile.tp_file``
   T-p-mu-Kzz profile, one row per layer::
@@ -688,6 +735,21 @@ keep their end values; clouds are zero there.
   computed once at setup; LX-MIE costs about 26 s per species at 1154
   wavelengths with 400 radii, scaling with the number of wavelengths. For
   ``mono`` the efficiencies are computed at each layer's radius exactly.
+
+``profile.cloud_quad``
+  Lognormal size integral: ``table`` (default; quadrature over the ``cloud_nr``
+  table radii shared by all layers), ``grid`` (a precomputed lognormal-averaged
+  optics grid, the ``grid`` path in the species' ``opac.cloud`` entry,
+  interpolated per layer with monotone cubic PCHIP in log10 r_g, sigma_g and log
+  wavelength; sizes and widths outside the grid are clamped to its edges) or ``trapz`` (the gCMCRT scheme: per layer a
+  transformed trapezoid over z in [-5, 5] with ``cloud_nz`` points, Mie
+  efficiencies computed exactly at each node radius). ``trapz`` costs
+  ``cloud_nz`` Mie radii per cloudy layer, against ``cloud_nr`` in total for
+  ``table``.
+
+``profile.cloud_nz``
+  Points per layer for ``cloud_quad: trapz`` (default 101, as in the gCMCRT
+  examples).
 
 ``profile.f18``
   ``{Q0, Q1, a}`` for ``cloud_method: f18`` (default ``{Q0: 20.0, Q1: 1.0, a: 4.0}``).
@@ -771,10 +833,50 @@ Special parameter conventions
   Optional additive offset applied to observed ``y`` for each offset group in the
   obs file. Units are **ppm** (internally divided by 1e6 to become fractional).
 
+  Add ``marginalise: true`` (or ``analytic``) to integrate the offset out of the
+  likelihood instead of sampling it: the Gaussian integral over a ``uniform`` or
+  ``normal`` prior is done in closed form, so the sampler explores fewer
+  dimensions and the evidence is unchanged. ``marginalise: numerical`` does the
+  same on a grid (``marginalise_n`` points, default 512) as a cross-check. All
+  integrated-out offsets must use the same method. After sampling, each offset
+  is drawn from its conditional posterior for every posterior sample and written
+  to the outputs like a sampled parameter. This is the recommended setting, and
+  the example setups in ``experiments/`` use it for every offset with a prior;
+  offsets fixed with ``dist: delta`` (the reference instrument) stay fixed.
+
 ``c``
   Optional jitter parameter used in the Gaussian likelihood (log10 of sigma_jit).
   If omitted from YAML entirely, several samplers inject a silent default
   ``c = -99`` (effectively no jitter).
+
+  ``jitter_model`` selects the noise model:
+
+  * ``additive`` (default): ``s_i^2 = dy_i^2 + 10^(2c)`` (Line et al. 2015).
+  * ``multiplicative``: ``s_i^2 = (10^c dy_i)^2``, every error bar scaled by
+    ``10^c`` (Ruffio et al. 2019). Only with ``marginalise: true``.
+
+  ``marginalise: true`` integrates ``c`` out of the likelihood over its prior on
+  a grid (``marginalise_n`` points, default 1024; ``uniform`` or ``gaussian``
+  prior) instead of sampling it. The model does not depend on ``c``, so this
+  costs almost nothing, leaves the evidence unchanged, and removes the curved
+  (parameters, ``c``) ridge on which samplers such as nautilus can stall. After
+  sampling, ``c`` is drawn from p(c | parameters, data) for every posterior
+  sample; ``evidence.json`` also reports ``c_bestfit`` and the joint maximum
+  ``max_log_likelihood``. Works with every engine, also together with
+  integrated-out offsets. This is the recommended setting, and the example
+  setups in ``experiments/`` that fit ``c`` use it.
+
+  .. code-block:: yaml
+
+     params:
+       # additive jitter (default noise model), integrated out
+       - { name: c, dist: uniform, low: -15, high: -6, transform: logit, init: -10, marginalise: true }
+       # or error bars scaled by 10^c (multiplicative; marginalised only)
+       # - { name: c, dist: uniform, low: -1, high: 1.5, transform: logit, init: 0.1,
+       #     marginalise: true, jitter_model: multiplicative }
+       - { name: offset_NRS1, dist: delta, value: 0, transform: identity }   # reference instrument
+       - { name: offset_NRS2, dist: uniform, low: -500, high: 500, transform: logit, init: 0,
+           marginalise: true }
 
 
 sampling
@@ -791,9 +893,9 @@ sampling
   * ``ultranest``
   * ``nautilus``
   * ``pymultinest``
-  * ``nessai`` (needs the ``nessai`` extra, which installs PyTorch)
+  * ``nessai``
   * ``blackjax_smc``
-  * ``pocomc`` (needs the pixi ``pocomc`` environment, or ``pip install pocomc``)
+  * ``pocomc``
   * ``nuts`` (MCMC; requires ``sampling.nuts.backend``)
 
 ``sampling.nuts.backend``
@@ -908,6 +1010,13 @@ runtime
 
 ``runtime.tf_gpu_allocator``
   Optional string. If set, exported as ``TF_GPU_ALLOCATOR`` when on GPU.
+
+``runtime.log_compiles``
+  Optional boolean, default ``true``. Prints one line when a JIT compilation starts and
+  one with its duration (trace, lowering and XLA time) when it finishes, e.g.
+  ``[compile] 10:45:11 jit(_loglike_jax) compiled in 184.2 s (...)``. The likelihood and
+  forward-model programs are always shown; other compilations only if they take longer
+  than 1 s. A total is printed after sampling. Set ``false`` to turn it off.
 
 .. note::
    On CUDA, Exo Skryer appends ``--xla_gpu_graph_min_graph_size=2`` to

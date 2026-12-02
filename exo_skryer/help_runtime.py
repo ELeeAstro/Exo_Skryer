@@ -160,6 +160,16 @@ def apply_runtime_env(rc):
     if np_platform:
         os.environ["JAX_PLATFORMS"] = normalize_runtime_platform(np_platform)
 
+    # The adding-doubling emission solver spreads its wavelengths over CPU devices
+    # (RT_em_solvers.make_adding_doubling_solver); give it one per thread unless a device count is already set.
+    phys = getattr(rc, "physics", None)
+    em_scheme = str(getattr(phys, "em_scheme", "") or "").lower()
+    if (platform == "cpu" and em_scheme in ("adding_doubling", "ad")
+            and getattr(rt, "blackjax_threads", None) is None
+            and "--xla_force_host_platform_device_count" not in os.environ.get("XLA_FLAGS", "")):
+        n_dev = getattr(rt, "threads", None) or getattr(rt, "jax_threads", None) or os.cpu_count() or 1
+        _append_env_flags("XLA_FLAGS", f"--xla_force_host_platform_device_count={int(n_dev)}")
+
     blackjax_threads = getattr(rt, "blackjax_threads", None)
     if blackjax_threads is not None:
         _append_env_flags(

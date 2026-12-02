@@ -5,6 +5,8 @@ build_chem.py
 
 from __future__ import annotations
 
+import re
+
 import importlib.util
 from pathlib import Path
 from typing import Iterable, Any
@@ -24,6 +26,7 @@ __all__ = [
     'init_fastchem_grid',
     'init_element_potentials',
     'init_atmodeller',
+    'init_chemulator',
     'init_quench_approx',
     'load_nasa9_if_needed',
     'init_fastchem_grid_if_needed',
@@ -603,14 +606,6 @@ def init_fastchem_grid(cfg: Any, exp_dir: Path) -> None:
     if bounds_mode != "clip":
         raise ValueError("fastchem_grid_jax.bounds.mode currently supports only: clip")
 
-    param_names = _cfg_param_base_names(cfg)
-    for required in ("M_to_H", "C_to_O"):
-        if required not in param_names:
-            raise ValueError(
-                f"fastchem_grid_jax requires parameter '{required}' in cfg.params "
-                "or an explicit transit_1_5d variant with _joint, _east, or _west suffix."
-            )
-
     species_out = infer_active_opacity_species(cfg)
     if not species_out:
         raise ValueError(
@@ -624,8 +619,12 @@ def init_fastchem_grid(cfg: Any, exp_dir: Path) -> None:
         mode = getattr(solver_cfg, "mode", None)
         if mode is not None:
             solver_kwargs["mode"] = str(mode)
+        interp = getattr(solver_cfg, "interp", None)
+        if interp is not None:
+            solver_kwargs["interp"] = str(interp).lower()
     if "mode" not in solver_kwargs:
         solver_kwargs["mode"] = "vmap"
+    solver_kwargs.setdefault("interp", "pchip")
 
     species_map_override: dict[str, str] = {}
     map_cfg = getattr(fc_cfg, "species_map", None)
@@ -640,7 +639,7 @@ def init_fastchem_grid(cfg: Any, exp_dir: Path) -> None:
     print("[info] Initializing CE scheme: fastchem_grid_jax")
     print(f"[info]   Grid path: {grid_path}")
     print(f"[info]   Output species source: active opacity species ({len(species_out)})")
-    print(f"[info]   Solver: mode={solver_kwargs['mode']}")
+    print(f"[info]   Solver: mode={solver_kwargs['mode']}, interp={solver_kwargs['interp']}")
     print(f"[info]   Bounds: mode=clip")
 
     load_fastchem_grid_cache(
@@ -651,19 +650,35 @@ def init_fastchem_grid(cfg: Any, exp_dir: Path) -> None:
     )
     info = get_fastchem_grid_cache_info()
     if info:
+        comp_params = tuple(info.get("comp_params", ("M_to_H", "C_to_O")))
+        # The grid layout fixes which composition parameters the retrieval must provide.
+        param_names = _cfg_param_base_names(cfg)
+        for required in comp_params:
+            if required not in param_names:
+                raise ValueError(
+                    f"fastchem_grid_jax grid {Path(grid_path).name} needs parameters {list(comp_params)}; "
+                    f"'{required}' is missing from cfg.params (a _joint, _east or _west variant also counts)."
+                )
         shape = info.get("shape", ())
         print(
             "[info]   Grid axes: "
-            f"T={shape[0]}, P={shape[1]}, M/H={shape[2]}, C/O={shape[3]}, species={shape[4]}"
+            f"T={shape[0]}, P={shape[1]}, "
+            + ", ".join(f"{n}={k}" for n, k in zip(comp_params, shape[2:-1]))
+            + f", species={shape[-1]}"
+        )
+        comp_txt = ", ".join(
+            f"{n}=[{lo:.3f}, {hi:.3f}]{' log10' if n == 'C_to_O' else ' dex'}"
+            for n, (lo, hi) in info.get("comp_ranges", {}).items()
         )
         print(
             "[info]   Ranges: "
             f"T=[{info['T_range'][0]:.1f}, {info['T_range'][1]:.1f}] K, "
-            f"P=[{info['P_range'][0]:.3e}, {info['P_range'][1]:.3e}] bar, "
-            f"M/H=[{info['MH_range'][0]:.2f}, {info['MH_range'][1]:.2f}] dex, "
-            f"C/O=[{info['CO_range'][0]:.3f}, {info['CO_range'][1]:.3f}]"
+            f"P=[{info['P_range'][0]:.3e}, {info['P_range'][1]:.3e}] bar, {comp_txt}"
         )
-        print(f"[info]   Interp axes: {'log10(T,P,C/O)+dex(M/H)' if info.get('use_log_axes', False) else 'linear'}")
+        if "C_to_O" in comp_params:
+            print("[info]   Interp axes: log10(T, P, C/O), dex([M/H])")
+        else:
+            print("[info]   Interp axes: log10(T, P), dex([M/H], [C/H], [O/H])")
         mapped_species = tuple(info.get("species_out", ()))
         print(f"[info]   Mapped species: {len(mapped_species)}")
         if mapped_species:
@@ -802,13 +817,25 @@ def init_atmodeller(cfg: Any, exp_dir: Path) -> None:
         )
 
     # Parse optional solver tuning from atmodeller.solver (all fields optional)
+    from .vert_chem import ATMODELLER_SOLVER_KEYS
+
     solver_cfg = getattr(atm_cfg, "solver", None)
     solver_kwargs = {}
     if solver_cfg is not None:
-        for key in ("atol", "rtol", "max_steps", "multistart", "multistart_perturbation", "jac"):
-            val = getattr(solver_cfg, key, None)
-            if val is not None:
-                solver_kwargs[key] = val
+        solver_items = dict(vars(solver_cfg)) if hasattr(solver_cfg, "__dict__") else dict(solver_cfg)
+        # atmodeller 1.x names: multistart is now max_starts; multistart_perturbation was removed
+        if "multistart" in solver_items:
+            if "max_starts" in solver_items:
+                raise ValueError("atmodeller.solver: give max_starts or its old name multistart, not both.")
+            solver_items["max_starts"] = solver_items.pop("multistart")
+        if solver_items.pop("multistart_perturbation", None) is not None:
+            print("[warn] atmodeller.solver.multistart_perturbation is not used by atmodeller 2; ignored.")
+        unknown = sorted(set(solver_items) - set(ATMODELLER_SOLVER_KEYS))
+        if unknown:
+            raise ValueError(
+                f"Unknown atmodeller.solver setting(s) {unknown}; allowed: {list(ATMODELLER_SOLVER_KEYS)}."
+            )
+        solver_kwargs = {k: v for k, v in solver_items.items() if v is not None}
 
     nlay = int(cfg.physics.nlay)
     print(f"[info] Building atmodeller EquilibriumModel with {len(species_list)} species, nlay={nlay}")
@@ -861,6 +888,76 @@ def init_quench_approx(cfg: Any, exp_dir: Path) -> None:
     load_quench_approx_cache(quench_species)
     _CACHE_KEYS["Quench-species"] = key
     print(f"[info] Quench species loaded: {list(quench_species)}")
+
+
+def init_chemulator(cfg: Any, exp_dir: Path) -> None:
+    """Initialise the Chemulator (neural-network FastChem emulator) backend.
+
+    Optional config block::
+
+        chemulator:
+          model: path/to/model.npz   # default: the model packaged with chemulator
+          s_to_o: 0.027              # used when no S_to_O parameter is given
+          n_to_o: 0.14               # used when no N_to_O parameter is given
+          clamp: true                # clamp inputs to the training domain
+          source: bundled            # bundled (emulators.chemulator) | installed (upstream package)
+
+    Composition parameters are Chemulator's own inputs only: ``M_to_H`` and ``C_to_O`` (required),
+    ``S_to_O`` and ``N_to_O`` (optional).
+    """
+    from emulators.chemulator.chem_chemulator import (
+        SOLAR_N_TO_O, SOLAR_S_TO_O, get_chemulator_cache_info, is_chemulator_cache_loaded,
+        load_chemulator_cache,
+    )
+
+    ch_cfg = getattr(cfg, "chemulator", None)
+    key = (_freeze(ch_cfg), tuple(infer_active_opacity_species(cfg) or ()), str(exp_dir))
+    if _reuse_cache("Chemulator", is_chemulator_cache_loaded(), key):
+        return
+
+    model_path = getattr(ch_cfg, "model", None) if ch_cfg is not None else None
+    if model_path not in (None, "None", "none", "default"):
+        mp = Path(str(model_path))
+        if not mp.is_absolute():
+            mp = ((Path(exp_dir) if exp_dir is not None else Path.cwd()) / mp).resolve()
+        model_path = str(mp)
+    else:
+        model_path = None
+    s_to_o = float(getattr(ch_cfg, "s_to_o", SOLAR_S_TO_O)) if ch_cfg is not None else SOLAR_S_TO_O
+    n_to_o = float(getattr(ch_cfg, "n_to_o", SOLAR_N_TO_O)) if ch_cfg is not None else SOLAR_N_TO_O
+    clamp = bool(getattr(ch_cfg, "clamp", True)) if ch_cfg is not None else True
+    source = str(getattr(ch_cfg, "source", "bundled")) if ch_cfg is not None else "bundled"
+
+    param_names = _cfg_param_base_names(cfg)
+    for required in ("M_to_H", "C_to_O"):
+        if required not in param_names:
+            raise ValueError(f"vert_chem: chemulator requires parameter '{required}' in cfg.params.")
+    other = sorted(n for n in param_names
+                   if re.fullmatch(r"[A-Z][a-z]?_to_(H|O)", n) and n not in ("M_to_H", "C_to_O", "S_to_O", "N_to_O"))
+    if other:
+        raise ValueError(
+            f"vert_chem: chemulator takes only its own composition inputs (M_to_H, C_to_O, S_to_O, N_to_O); "
+            f"remove {other} from cfg.params.")
+
+    species_out = infer_active_opacity_species(cfg)
+    if not species_out:
+        raise ValueError("Could not infer any active opacity species for vert_chem: chemulator.")
+
+    load_chemulator_cache(list(species_out), model_path=model_path, s_to_o=s_to_o, n_to_o=n_to_o, clamp=clamp,
+                          source=source)
+    info = get_chemulator_cache_info()
+    print("[info] Initializing CE scheme: chemulator (neural-network FastChem emulator, local condensation)")
+    print(f"[info]   Chemulator {info['version']} ({info['source']}), model: {info['model_path']}; "
+          f"clamp={info['clamp']}; layer padding to multiples of {info['pad_multiple']}")
+    print(f"[info]   S/O: {'S_to_O parameter' if 'S_to_O' in param_names else info['s_to_o']}, "
+          f"N/O: {'N_to_O parameter' if 'N_to_O' in param_names else info['n_to_o']}")
+    dom = info["domain"]
+    print(f"[info]   Domain: T={dom['temperature'][0]:.0f}-{dom['temperature'][1]:.0f} K, "
+          f"P={dom['pressure'][0]:.0e}-{dom['pressure'][1]:.0e} bar, [M/H]={dom['metallicity'][0]}-{dom['metallicity'][1]}, "
+          f"C/O={dom['c_to_o'][0]:.3f}-{dom['c_to_o'][1]:.2f}")
+    print(f"[info]   Species list: {list(info['species_out'])}")
+    if info["unmapped_species"]:
+        print(f"[warn]   Not in the Chemulator model (skipped): {list(info['unmapped_species'])}")
 
 
 def init_chemistry(cfg: Any, exp_dir: Path | None = None) -> None:

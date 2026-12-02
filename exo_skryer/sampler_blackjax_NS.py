@@ -23,69 +23,18 @@ from blackjax.ns.nss import init as ns_init, live_covariance_factor
 from anesthetic import NestedSamples
 import distrax
 from .build_common import bind_runtime, runtime_args_of
-from .limb_asymmetry import jitter_param_name, parse_offset_group_name
+from .limb_asymmetry import jitter_param_name
+from .likelihood import (OFFSET_VECTOR_KEY, extract_offset_params, is_sampled, make_data_loglike,
+                         marginal_specs)
 
 __all__ = [
     "build_joint_prior_distrax",
     "run_nested_blackjax",
 ]
 
-LOG_FLOOR = -1e300  # finite invalid logL for numerical stability
-OFFSET_VECTOR_KEY = "__offset_values__"
 
 
-def _extract_offset_params(cfg, obs: dict) -> Tuple[List[str], jnp.ndarray, bool]:
-    """
-    Extract offset parameters and build mapping to data points.
-
-    Returns
-    -------
-    offset_param_names : List[str]
-        Names of offset parameters in order (matching offset_group_names).
-    offset_group_idx : jnp.ndarray
-        Integer array mapping each data point to its offset parameter index.
-        Uses -1 for points with no offset applied.
-    has_offsets : bool
-        Whether any offset parameters are defined.
-    """
-    group_names = obs.get("offset_group_names", np.array(["__no_offset__"]))
-    group_idx = obs.get("offset_group_idx", np.zeros(len(obs["y"]), dtype=int))
-
-    # Find offset parameters by naming convention "offset_<group_name>"
-    param_map: Dict[str, str] = {}  # group_name -> param_name
-    for p in cfg.params:
-        name = p.name
-        group_name = parse_offset_group_name(name, getattr(getattr(cfg, "physics", None), "rt_scheme", None))
-        if group_name is not None:
-            param_map[group_name] = name
-
-    # Check if we have any real offset groups (not __no_offset__)
-    real_groups = [g for g in group_names if g != "__no_offset__"]
-    has_offsets = len(real_groups) > 0 and len(param_map) > 0
-
-    if has_offsets:
-        # Validate all groups have corresponding offset parameters
-        for g in real_groups:
-            if g not in param_map:
-                raise ValueError(
-                    f"Offset group '{g}' found in data but no 'offset_{g}' parameter defined in YAML"
-                )
-
-        # Build offset_param_names in same order as group_names
-        offset_param_names = [param_map[g] for g in group_names if g in param_map]
-
-        # Reindex: map group_idx to offset_param_names order (-1 => no offset)
-        name_to_idx = {param_map[g]: i for i, g in enumerate(group_names) if g in param_map}
-        reindexed = np.full_like(group_idx, fill_value=-1)
-        for i, g in enumerate(group_names):
-            if g in param_map:
-                reindexed[group_idx == i] = name_to_idx[param_map[g]]
-        offset_group_idx = jnp.asarray(reindexed, dtype=jnp.int32)
-    else:
-        offset_param_names = []
-        offset_group_idx = jnp.zeros(len(obs["y"]), dtype=jnp.int32)
-
-    return offset_param_names, offset_group_idx, has_offsets
+_extract_offset_params = extract_offset_params   # shared: exo_skryer.likelihood
 
 
 def _collect_delta_and_defaults(cfg) -> Tuple[Dict[str, float], Dict[str, float]]:
@@ -119,7 +68,7 @@ def build_joint_prior_distrax(cfg) -> Tuple[distrax.Distribution, List[str]]:
 
     for param in cfg.params:
         dist = str(getattr(param, "dist", "")).lower()
-        if dist == "delta":
+        if not is_sampled(param):
             continue
 
         name = param.name
@@ -275,45 +224,14 @@ def run_nested_blackjax(cfg, obs: dict, fm, exp_dir: Path) -> Tuple[Dict[str, np
             out[OFFSET_VECTOR_KEY] = jnp.stack([out[name] for name in offset_param_names])
         return out
 
-    # Observations
-    y_obs = jnp.asarray(obs["y"])
-    dy_obs = jnp.asarray(obs["dy"])
+    c_spec, o_spec = marginal_specs(cfg, obs)     # integrated out in the likelihood (None if nothing is)
+    data_loglike = make_data_loglike(obs, jitter_key=jitter_key, offset_group_idx=offset_group_idx,
+                                     has_offsets=has_offsets, c_spec=c_spec, o_spec=o_spec)
 
     def loglikelihood_fn_impl(particle: Dict[str, jnp.ndarray], runtime) -> jnp.ndarray:
         """Log-likelihood of one particle; BlackJAX vectorises over the live points."""
         params = with_fixed(particle)
-        mu = bind_runtime(fm, runtime)(params)
-        valid_mu = jnp.all(jnp.isfinite(mu))
-
-        def invalid_ll(_):
-            return jnp.asarray(LOG_FLOOR)
-
-        def valid_ll(_):
-            # Apply instrument offsets if defined (offset params are in ppm)
-            if has_offsets:
-                offset_values = params[OFFSET_VECTOR_KEY]
-                idx_safe = jnp.clip(offset_group_idx, 0, offset_values.shape[0] - 1)
-                mask = (offset_group_idx >= 0).astype(y_obs.dtype)
-                offset_vec = (offset_values[idx_safe] / 1e6) * mask  # ppm -> fractional
-                y_shifted = y_obs + offset_vec  # positive offset shifts data UP
-            else:
-                y_shifted = y_obs
-
-            r = y_shifted - mu
-
-            # c is always present via with_fixed (or sampled from the YAML)
-            c = params[jitter_key]
-            sig_jit2 = 10.0 ** (2.0 * c)
-
-            sig_eff = jnp.sqrt(dy_obs**2 + sig_jit2)
-            sig_eff = jnp.clip(sig_eff, 1e-300, jnp.inf)
-
-            logC = -jnp.log(sig_eff) - 0.5 * jnp.log(2.0 * jnp.pi)
-            ll = jnp.sum(logC - 0.5 * (r / sig_eff) ** 2)
-
-            return jnp.where(jnp.isfinite(ll), ll, jnp.asarray(LOG_FLOOR))
-
-        return jax.lax.cond(valid_mu, valid_ll, invalid_ll, operand=None)
+        return data_loglike(bind_runtime(fm, runtime)(params), params)
 
     def logprior_fn_impl(particle: Dict[str, jnp.ndarray]) -> jnp.ndarray:
         return prior.log_prob(particle)

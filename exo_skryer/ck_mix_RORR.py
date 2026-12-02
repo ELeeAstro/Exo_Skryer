@@ -20,8 +20,9 @@ def _rom_mix_band(
     """Mix multiple species at one (layer, wavelength) using RORR.
 
     Implements random overlap with resampling and reordering (RORR): sequentially add
-    species by forming the ROM matrix, sorting by k, and interpolating back to
-    the standard g-grid.
+    species by forming the ROM matrix, sorting by k, and rebinning (averaging k
+    over each g-bin) back onto the standard g-grid. Rebinning conserves the
+    band-mean k; ``g_points`` is unused but kept for the common signature.
 
     Parameters
     ----------
@@ -31,9 +32,11 @@ def _rom_mix_band(
     vmr_layer : `~jax.numpy.ndarray`
         Volume mixing ratios for each species at this layer, shape `(n_species,)`.
     g_points : `~jax.numpy.ndarray`
-        Standard g-points for interpolation, shape `(n_g,)`.
+        Standard g-points, shape `(n_g,)`; unused (the g-bins follow from the
+        quadrature weights), kept for the common mixing signature.
     base_weights : `~jax.numpy.ndarray`
-        Quadrature weights for each g-point, shape `(n_g,)`.
+        Quadrature weights for each g-point, shape `(n_g,)`; their cumulative sums
+        are the g-bin edges the mixture is averaged over.
     rom_weights : `~jax.numpy.ndarray`
         Pre-computed ROM weights (outer product of `base_weights`), shape `(n_g**2,)`.
 
@@ -57,6 +60,12 @@ def _rom_mix_band(
 
     # NOTE: rom_weights is pre-computed outside and passed in as parameter
 
+    # g-bin edges from the quadrature weights: the mixture is bin-averaged onto
+    # these bins (rebinning), which conserves the band-mean k exactly.
+    g_edges = jnp.concatenate([jnp.zeros(1, dtype=base_weights.dtype), jnp.cumsum(base_weights)])
+    g_edges = g_edges / g_edges[-1]
+    bin_widths = jnp.diff(g_edges)
+
     def body(carry, inputs):
         cs_mix_prev, vmr_tot_prev = carry
         sigma_spec, vmr_spec = inputs
@@ -79,19 +88,17 @@ def _rom_mix_band(
             # OPTIMIZATION: Sort pairs directly instead of argsort + fancy indexing
             k_rom_sorted, w_rom_sorted = lax.sort_key_val(k_rom_flat, rom_weights)
 
-            # Compute cumulative g with optimized normalization
+            # Rebin: average k over each g-bin using the cumulative weight and
+            # cumulative weight*k of the sorted pairs (piecewise-constant k).
             w_cumsum = jnp.cumsum(w_rom_sorted)
-            g_rom = w_cumsum / w_cumsum[-1]
-
-            # Log-linear interpolation onto g_points. Written out rather than
-            # jnp.interp so that only the bracketing k values need a log.
-            hi = jnp.clip(jnp.searchsorted(g_rom, g_points, method="scan_unrolled"), 1, g_rom.size - 1)
-            g_lo, g_hi = g_rom[hi - 1], g_rom[hi]
-            log_lo = jnp.log(jnp.maximum(k_rom_sorted[hi - 1], 1e-99))
-            log_hi = jnp.log(jnp.maximum(k_rom_sorted[hi], 1e-99))
-            frac = (g_points - g_lo) / jnp.maximum(g_hi - g_lo, 1e-300)
-            log_k = jnp.where(g_points <= g_rom[0], log_lo, log_lo + frac * (log_hi - log_lo))
-            cs_mix_new = vmr_tot * jnp.exp(log_k)
+            norm = w_cumsum[-1]
+            zero = jnp.zeros(1, dtype=w_cumsum.dtype)
+            c_w = jnp.concatenate([zero, w_cumsum]) / norm
+            c_wk = jnp.concatenate([zero, jnp.cumsum(w_rom_sorted * k_rom_sorted)]) / norm
+            idx = jnp.clip(jnp.searchsorted(c_w, g_edges, side="right", method="scan") - 1,
+                           0, k_rom_sorted.size - 1)
+            wk_edges = c_wk[idx] + (g_edges - c_w[idx]) * k_rom_sorted[idx]
+            cs_mix_new = vmr_tot * jnp.diff(wk_edges) / bin_widths
 
             return (cs_mix_new, vmr_tot), None
 
@@ -129,7 +136,8 @@ def mix_k_tables_rorr(
         Volume mixing ratios, shape `(n_species, n_layers)` or `(n_species,)`.
         If 1D, it is broadcast across layers.
     g_points : `~jax.numpy.ndarray`
-        Standard g-points for interpolation, shape `(n_g,)`.
+        Standard g-points, shape `(n_g,)`; unused (the g-bins follow from the
+        quadrature weights), kept for the common mixing signature.
     base_weights : `~jax.numpy.ndarray`
         Quadrature weights, shape `(n_g,)`.
 

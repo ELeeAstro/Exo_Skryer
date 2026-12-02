@@ -292,8 +292,7 @@ def loop_sectors(fn, n: int, loop: str = "vmap"):
     """Evaluate ``fn(j)`` for j = 0 .. n-1 and stack the outputs (any pytree).
 
     ``loop="vmap"`` runs all sectors at once; ``loop="map"`` runs them one after another
-    (``lax.map``, memory ~ one sector). On a 12-core CPU vmap is ~10% faster for a few
-    percent more XLA temp memory (3D Iceberg and TRIDENT benchmarks, Nov 2026).
+    (``lax.map``, memory ~ one sector).
     """
     idx = jnp.arange(n)
     if loop == "map":

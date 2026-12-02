@@ -165,8 +165,11 @@ def init_cut_master_wl(obs, lam_master: Optional[np.ndarray] = None, full_grid=F
     lam_array = np.asarray(lam_master, dtype=float)
     wl_obs = np.asarray(obs["wl"], dtype=float)
     dwl_obs = np.asarray(obs["dwl"], dtype=float)
-    left_edges = wl_obs - dwl_obs
-    right_edges = wl_obs + dwl_obs
+    # Response window of each bin: the bin itself, or wider for a Gaussian line-spread function
+    from .registry_bandpass import response_half_widths
+    half = response_half_widths(wl_obs, dwl_obs, obs.get("response_mode"))
+    left_edges = wl_obs - half
+    right_edges = wl_obs + half
 
     if full_grid:
         mask = np.ones_like(lam_array, dtype=bool)

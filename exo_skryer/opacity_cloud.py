@@ -7,7 +7,7 @@ from typing import Dict, Tuple, Optional
 import jax
 import jax.numpy as jnp
 
-from .aux_functions import opac_dtype, pchip_1d
+from .aux_functions import opac_dtype, pchip_1d, pchip_node_slopes, interp_table_axis, cloud_interp_scheme
 from .data_constants import bar
 from .mie_schemes import rayleigh, madt
 from .lxmie_mod import lxmie_jax
@@ -34,7 +34,7 @@ _LXMIE_CF_MAX_TERMS = 2000
 _LXMIE_CF_EPS = 1e-10
 _DIV_EPS = 1e-30
 _QC_EPS = 1e-30
-_LN10 = 2.302585092994046   # exp(_LN10 * x) is several times faster than 10.0 ** x
+_LN10 = 2.302585092994046   # exp(_LN10 * x) is faster than 10.0 ** x
 _Q_EXT_MAX = 2.0
 _LOGNORMAL_N_NODES = 41
 _LOGNORMAL_Z_MAX = 5.0
@@ -427,6 +427,7 @@ def compute_cloud_opacity(
         - `"none"` or `"zero"`: No cloud opacity (default)
         - `"grey_const"`: Wavelength-independent grey opacity in every layer
         - `"grey_profile"`: Wavelength-independent grey opacity masked by q_c_lay
+        - `"grey_qc"`: Grey opacity per gram of cloud times q_c_lay (decays with the profile)
         - `"direct_nk"`: Retrieved refractive index with Mie/MADT scattering
         - `"F18"`: Fisher & Heng (2018) empirical model
         - `"madt_rayleigh"`: Mie/MADT blend using cached n,k on master grid
@@ -454,6 +455,8 @@ def compute_cloud_opacity(
         return grey_const_cloud(state, params)
     elif scheme_lower in ("grey_profile", "grey_slab"):
         return grey_profile_cloud(state, params)
+    elif scheme_lower in ("grey_qc", "grey_decay"):
+        return grey_qc_cloud(state, params)
     elif scheme_lower in ("powerlaw", "power_law", "deck_and_powerlaw"):
         return deck_and_powerlaw(state, params)
     elif scheme_lower in ("direct_nk", "nk"):
@@ -466,7 +469,7 @@ def compute_cloud_opacity(
     elif scheme_lower not in ("f18", "fisher18", "fisher_heng"):
         raise ValueError(
             f"Unknown cloud opacity scheme: '{opacity_scheme}'. "
-            "Valid options: none, grey_const, grey_profile, powerlaw, direct_nk, f18, madt_rayleigh, lxmie"
+            "Valid options: none, grey_const, grey_profile, grey_qc, powerlaw, direct_nk, f18, madt_rayleigh, lxmie"
         )
 
     # ------------------------------------------------------------
@@ -587,16 +590,20 @@ def _cloud_log10_r_g(
     params: Dict[str, jnp.ndarray],
     sig: jnp.ndarray,
 ) -> jnp.ndarray:
-    """log10 median radius r_g [um] for the optics-grid lookup: scalar, or (nlay,) with a radius gradient.
+    """log10 median radius r_g [um] for the optics-grid lookup: scalar, or (nlay,) with ``cld_r_gamma``.
 
     The radius is given either as the median radius (``log_10_cld_r``) or as the
     effective radius <r^3>/<r^2> (``log_10_cld_r_eff``), converted with
     r_g = r_eff * exp(-2.5 ln^2 sigma_g) for a log-normal distribution.
 
-    With ``cld_r_alpha`` the radius varies with pressure above the cloud base:
-    r(P) = r_base * (P / P_base)**alpha for P < P_base (r_base below it), with
-    P_base from ``log_10_p_base``. alpha = 0 gives a constant radius.
+    With ``cld_r_gamma`` the radius follows the condensate profile of the vert_cloud scheme:
+    r = r_base * (q_c / q_c,base)**gamma with q_c,base = 10**log_10_q_c, above and below the base.
+    gamma = 0: constant radius; gamma = 1/3: constant number of particles per gas mass (mass per particle
+    proportional to q_c).
     """
+    if "cld_r_alpha" in params:
+        raise KeyError("cld_r_alpha (radius vs pressure) was removed; use cld_r_gamma (radius vs q_c) instead.")
+
     if "log_10_cld_r_eff" in params:
         log_r = jnp.asarray(params["log_10_cld_r_eff"])
         is_r_eff = True
@@ -604,12 +611,11 @@ def _cloud_log10_r_g(
         log_r = jnp.asarray(params["log_10_cld_r"])
         is_r_eff = False
 
-    if "cld_r_alpha" in params:
-        if "log_10_p_base" not in params:
-            raise KeyError("cld_r_alpha (radius gradient) needs log_10_p_base, the cloud-base pressure in bar.")
-        log_p = jnp.log10(state["p_lay"] / bar)
-        log_p_base = jnp.asarray(params["log_10_p_base"])
-        log_r = log_r + params["cld_r_alpha"] * jnp.minimum(log_p - log_p_base, 0.0)   # (nlay,)
+    if "cld_r_gamma" in params:
+        if "log_10_q_c" not in params:
+            raise KeyError("cld_r_gamma (radius vs q_c) needs log_10_q_c, the condensate mixing ratio at the base.")
+        lq = jnp.log10(jnp.maximum(state["q_c_lay"], 1e-300)) - params["log_10_q_c"]
+        log_r = log_r + params["cld_r_gamma"] * lq                                       # (nlay,)
 
     if is_r_eff:
         log_r = log_r - 2.5 * jnp.log(sig) ** 2 / jnp.log(10.0)
@@ -626,15 +632,19 @@ def optics_grid_cloud(
     HDF5 grid over median radius r_g, lognormal width sigma_g and wavelength,
     given in ``cfg.opac.cloud`` as a ``.h5`` path). Per call:
 
-    1. Bilinear interpolation in (log10 r_g, sigma_g) on the coarse table, once
-       (constant radius) or once per layer (radius gradient); the cost does not
-       depend on the model wavelength grid.
-    2. Linear interpolation in log wavelength onto the model grid with the
-       indices and weights precomputed at load time.
+    1. Interpolation in log10 r_g, then sigma_g, on the coarse table, once (constant
+       radius) or once per layer (radius gradient); the cost does not depend on the
+       model wavelength grid.
+    2. Interpolation in log wavelength onto the model grid (indices and weights
+       precomputed at load time).
     3. Scale by the cloud mass per layer: k_ext = q_c * (C_ext/<V>) / rho_d.
 
-    C_ext/<V> and C_sca/<V> are interpolated in log10, g linearly. Radii and
-    sigma_g outside the table are clamped to its edges (zero gradient there).
+    ``opac.cloud_interp``: "pchip" (default) monotone piecewise-cubic Hermite on every axis
+    (SciPy ``PchipInterpolator`` slopes; C1, no overshoot; the same order and result as the
+    ``cloud_quad: grid`` forward-profile path in :mod:`exo_skryer.profile_io`), or "linear"
+    (bilinear in (log10 r_g, sigma_g), linear in log wavelength).
+    C_ext/<V> and C_sca/<V> are interpolated in log10, g directly. Radii and sigma_g outside
+    the table are clamped to its edges (zero gradient there).
 
     Parameters
     ----------
@@ -647,8 +657,8 @@ def optics_grid_cloud(
         - ``cld_rho`` : condensate bulk density [g cm^-3]
         - ``cld_sigma`` : geometric standard deviation; used when
           ``physics.cloud_dist: log_normal``, otherwise sigma_g = 1 (single size)
-        - ``cld_r_alpha`` (optional) : radius power-law index with pressure,
-          r(P) = r_base (P/P_base)**alpha above the base; needs ``log_10_p_base``
+        - ``cld_r_gamma`` (optional) : radius power-law index with condensate,
+          r = r_base (q_c / q_c,base)**gamma; needs ``log_10_q_c``
 
     Returns
     -------
@@ -663,25 +673,43 @@ def optics_grid_cloud(
     lognormal = jnp.asarray(params.get("cloud_dist", 1)) == 2
     sig = jnp.where(lognormal, jnp.asarray(params.get("cld_sigma", 1.0), dtype=table.dtype), 1.0)
     log_r = _cloud_log10_r_g(state, params, sig).astype(table.dtype)   # () or (nlay,)
+    lr_grid = state["cloud_optics_log10_r_g"]
+    log_r = jnp.clip(log_r, lr_grid[0], lr_grid[-1])                   # radius profiles can leave the grid
 
-    ir, wr = _bracket(state["cloud_optics_log10_r_g"], log_r)
-    js, ws = _bracket(state["cloud_optics_sigma_g"], sig)
-    wr = wr[..., None]
-    # Gathers give (3, nwl_tab) for a scalar radius, (3, nlay, nwl_tab) per layer.
-    tab = ((1.0 - wr) * ((1.0 - ws) * table[:, ir, js] + ws * table[:, ir, js + 1])
-           + wr * ((1.0 - ws) * table[:, ir + 1, js] + ws * table[:, ir + 1, js + 1]))
-
-    # Materialise the coarse (3, [nlay,] nwl_tab) interpolation once: otherwise XLA fuses it into the
-    # wavelength gather and redoes the 4-corner (r_g, sigma_g) lookup for every model wavelength.
-    tab = jax.lax.optimization_barrier(tab)
+    scheme = cloud_interp_scheme(state)
     idx = state["cloud_optics_wl_idx"]
-    w = state["cloud_optics_wl_w"]
     low = opac_dtype(state) == jnp.float32
-    if low:
-        # float32 RT: wavelength interpolation and exp in float32 (~1e-6 relative in k_ext; the
-        # (3, nlay, nwl) arrays of a radius gradient dominate the cloud cost).
-        tab, w = tab.astype(jnp.float32), w.astype(jnp.float32)
-    vals = (1.0 - w) * tab[..., idx] + w * tab[..., idx + 1]      # (3, nwl) or (3, nlay, nwl)
+    if scheme == "linear":
+        ir, wr = _bracket(state["cloud_optics_log10_r_g"], log_r)
+        js, ws = _bracket(state["cloud_optics_sigma_g"], sig)
+        wr = wr[..., None]
+        # Gathers give (3, nwl_tab) for a scalar radius, (3, nlay, nwl_tab) per layer.
+        tab = ((1.0 - wr) * ((1.0 - ws) * table[:, ir, js] + ws * table[:, ir, js + 1])
+               + wr * ((1.0 - ws) * table[:, ir + 1, js] + ws * table[:, ir + 1, js + 1]))
+        # Materialise the coarse (3, [nlay,] nwl_tab) interpolation once: otherwise XLA fuses it into the
+        # wavelength gather and redoes the 4-corner (r_g, sigma_g) lookup for every model wavelength.
+        tab = jax.lax.optimization_barrier(tab)
+        w = state["cloud_optics_wl_w"]
+        if low:
+            # float32 RT: wavelength interpolation and exp in float32.
+            tab, w = tab.astype(jnp.float32), w.astype(jnp.float32)
+        vals = (1.0 - w) * tab[..., idx] + w * tab[..., idx + 1]      # (3, nwl) or (3, nlay, nwl)
+    else:
+        # PCHIP along log10 r_g (4 nodes per layer) for each of the 4 sigma_g nodes around sigma_g,
+        # then along sigma_g: (nr, ns, 3, nwl_tab) gathers give ([nlay,] 3, nwl_tab).
+        t_rs = jnp.moveaxis(table, 0, 2)
+        lr_ax, s_ax = state["cloud_optics_log10_r_g"], state["cloud_optics_sigma_g"]
+        tab = interp_table_axis(
+            sig, s_ax, lambda j: interp_table_axis(log_r, lr_ax, lambda i: t_rs[i, j], "pchip"), "pchip")
+        tab = jnp.moveaxis(tab, -2, 0)                                # (3, [nlay,] nwl_tab)
+        # PCHIP in log wavelength: node slopes on the coarse table, then the cubic Hermite form with
+        # the basis weights precomputed at load time (4 gathers per model wavelength).
+        slope = pchip_node_slopes(state["cloud_optics_log10_wl"].astype(tab.dtype), tab)
+        tab, slope = jax.lax.optimization_barrier((tab, slope))
+        W = state["cloud_optics_wl_herm"]
+        if low:
+            tab, slope, W = tab.astype(jnp.float32), slope.astype(jnp.float32), W.astype(jnp.float32)
+        vals = W[0] * tab[..., idx] + W[1] * tab[..., idx + 1] + W[2] * slope[..., idx] + W[3] * slope[..., idx + 1]
 
     # exp(ln10 x) rather than 10 ** x: several times faster on these arrays.
     ext_per_mass = jnp.exp(_LN10 * vals[0]) / jnp.asarray(params["cld_rho"], vals.dtype)   # cm^2 per g condensate
@@ -811,6 +839,50 @@ def grey_profile_cloud(state: Dict[str, jnp.ndarray], params: Dict[str, jnp.ndar
     return k_cld, ssa, g
 
 
+def grey_qc_cloud(state: Dict[str, jnp.ndarray], params: Dict[str, jnp.ndarray]) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+    """Grey cloud whose opacity follows the cloud mass fraction profile.
+
+    ``k_cld(P) = 10**log_10_k_cld_grey * q_c_lay(P)``: a wavelength-independent
+    opacity per gram of cloud times the cloud mass fraction from ``vert_cloud``.
+    With ``vert_cloud: f_sed`` this is a grey cloud whose opacity decays above the
+    base, ``kappa * q_c * (P / P_base)^f_sed`` (zero below P_base), so f_sed sets
+    how fast the cloud thins with altitude. ``kappa`` and ``q_c`` are degenerate
+    (only their product enters); fix one of them. Unlike ``grey_profile`` (constant
+    opacity wherever the cloud is present), the profile shape matters here.
+
+    Parameters
+    ----------
+    state : dict[str, `~jax.numpy.ndarray`]
+        State dictionary containing ``nlay``, ``nwl`` and ``q_c_lay`` (nlay,),
+        the cloud mass fraction from the ``vert_cloud`` kernel.
+    params : dict[str, `~jax.numpy.ndarray`]
+        Parameter dictionary containing:
+
+        - ``log_10_k_cld_grey`` : float
+            Log10 grey cloud opacity in cm² per g of cloud.
+        - ``cld_ssa`` : float, optional
+            Single-scattering albedo, constant with wavelength (default 0).
+        - ``cld_g`` : float, optional
+            Asymmetry parameter, constant with wavelength (default 0).
+
+    Returns
+    -------
+    k_cld : `~jax.numpy.ndarray`, shape (nlay, nwl)
+        Cloud extinction coefficient in cm² per g of atmosphere.
+    ssa : `~jax.numpy.ndarray`, shape (nlay, nwl)
+        ``cld_ssa`` where ``q_c_lay > 0``, 0 elsewhere.
+    g : `~jax.numpy.ndarray`, shape (nlay, nwl)
+        ``cld_g`` where ``q_c_lay > 0``, 0 elsewhere.
+    """
+    shape = (state["nlay"], state["nwl"])
+    q_c_lay = state["q_c_lay"]
+    k_cld = (10.0 ** params["log_10_k_cld_grey"]) * q_c_lay[:, None] + jnp.zeros(shape)
+    inside = (q_c_lay > 0.0)[:, None]
+    ssa = jnp.where(inside, params.get("cld_ssa", 0.0), 0.0) + jnp.zeros(shape)
+    g = jnp.where(inside, params.get("cld_g", 0.0), 0.0) + jnp.zeros(shape)
+    return k_cld, ssa, g
+
+
 def deck_and_powerlaw(state: Dict[str, jnp.ndarray], params: Dict[str, jnp.ndarray]) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
 
     wl = state["wl"]
@@ -875,6 +947,36 @@ def _poseidon_haze_deck(state: Dict[str, jnp.ndarray], params: Dict[str, jnp.nda
         in_deck = state["p_lay"] > 10.0 ** params["log_10_p_deck"] * bar
         k_deck = jnp.where(in_deck, DECK_TAU_LAYER / (rho * state["dz"]), 0.0)
         k = k + k_deck[:, None]
+    zeros = jnp.zeros_like(k)
+    return k, zeros, zeros
+
+
+PRT_WL_0 = 0.35  # petitRADTRANS power-law reference wavelength [um]
+
+
+def prt_deck_powerlaw(state: Dict[str, jnp.ndarray], params: Dict[str, jnp.ndarray]) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+    """petitRADTRANS opaque cloud deck plus power-law scattering opacity [cm^2 g^-1].
+
+    As in petitRADTRANS (``Pcloud`` + ``kappa_zero`` / ``gamma``; e.g. Maguire et al. 2026,
+    HD 209458b 1D JWST + HST retrieval, their Eq. 5):
+
+    - Power law (every layer): kappa = kappa_0 (lambda / 0.35 um)^gamma in cm^2 per g of
+      atmosphere, kappa_0 = 10**log_10_kappa_0 (the opacity at 0.35 um), gamma = gamma_scat
+      (-4 is Rayleigh-like).
+    - Deck: opaque in every layer with P_lay > P_cloud = 10**log_10_p_cloud bar (layer-centre
+      switch, as petitRADTRANS). Each deck layer gets optical depth DECK_TAU_LAYER (finite, so the
+      float32 slant-tau contraction stays free of inf * 0); any ray through it is absorbed.
+
+    Pure extinction (ssa = g = 0): petitRADTRANS adds the power law to the scattering cross
+    section, which transmission treats as extinction. Both parts are cloud opacity, so with
+    ``f_cloud`` the clear column has neither (a patchy cloud fraction, the paper's phi).
+    """
+    wl = state["wl"]
+    rho = state["rho_lay"]
+    slope = (wl / PRT_WL_0) ** params["gamma_scat"]
+    k = (10.0 ** params["log_10_kappa_0"]) * slope[None, :] + jnp.zeros((state["nlay"], wl.shape[0]), dtype=rho.dtype)
+    in_deck = state["p_lay"] > 10.0 ** params["log_10_p_cloud"] * bar
+    k = k + jnp.where(in_deck, DECK_TAU_LAYER / (rho * state["dz"]), 0.0)[:, None]
     zeros = jnp.zeros_like(k)
     return k, zeros, zeros
 

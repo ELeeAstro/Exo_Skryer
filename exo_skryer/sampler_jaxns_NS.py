@@ -24,7 +24,9 @@ from jaxns.core import NestedSampler
 from jaxns.depth_condition import DepthCondition
 from jaxns.model import Model
 from jaxns.priors import Prior
-from .limb_asymmetry import jitter_param_name, parse_offset_group_name
+from .limb_asymmetry import jitter_param_name
+from .likelihood import (OFFSET_VECTOR_KEY, extract_offset_params, is_sampled, make_data_loglike,
+                         marginal_specs)
 
 tfpd = tfp.distributions
 
@@ -42,7 +44,6 @@ __all__ = [
     "run_nested_jaxns",
 ]
 
-LOG_FLOOR = -1e300  # finite invalid logL for numerical stability
 
 # jaxns pickles the model into its checkpoints, but the forward-model closure
 # cannot be pickled. Checkpoints store this module-level function by name, and
@@ -52,62 +53,9 @@ _active_prior_model = None
 
 def _prior_model() -> jnp.ndarray:
     return _active_prior_model()
-OFFSET_VECTOR_KEY = "__offset_values__"
 
 
-def _extract_offset_params(cfg, obs: dict) -> Tuple[list, jnp.ndarray, bool]:
-    """
-    Extract offset parameters and build mapping to data points.
-
-    Returns
-    -------
-    offset_param_names : list
-        Names of offset parameters in order (matching offset_group_names).
-    offset_group_idx : jnp.ndarray
-        Integer array mapping each data point to its offset parameter index.
-        Uses -1 for points with no offset applied.
-    has_offsets : bool
-        Whether any offset parameters are defined.
-    """
-    from typing import Dict
-    group_names = obs.get("offset_group_names", np.array(["__no_offset__"]))
-    group_idx = obs.get("offset_group_idx", np.zeros(len(obs["y"]), dtype=int))
-
-    # Find offset parameters by naming convention "offset_<group_name>"
-    param_map: Dict[str, str] = {}  # group_name -> param_name
-    for p in cfg.params:
-        name = p.name
-        group_name = parse_offset_group_name(name, getattr(getattr(cfg, "physics", None), "rt_scheme", None))
-        if group_name is not None:
-            param_map[group_name] = name
-
-    # Check if we have any real offset groups (not __no_offset__)
-    real_groups = [g for g in group_names if g != "__no_offset__"]
-    has_offsets = len(real_groups) > 0 and len(param_map) > 0
-
-    if has_offsets:
-        # Validate all groups have corresponding offset parameters
-        for g in real_groups:
-            if g not in param_map:
-                raise ValueError(
-                    f"Offset group '{g}' found in data but no 'offset_{g}' parameter defined in YAML"
-                )
-
-        # Build offset_param_names in same order as group_names
-        offset_param_names = [param_map[g] for g in group_names if g in param_map]
-
-        # Reindex: map group_idx to offset_param_names order (-1 => no offset)
-        name_to_idx = {param_map[g]: i for i, g in enumerate(group_names) if g in param_map}
-        reindexed = np.full_like(group_idx, fill_value=-1)
-        for i, g in enumerate(group_names):
-            if g in param_map:
-                reindexed[group_idx == i] = name_to_idx[param_map[g]]
-        offset_group_idx = jnp.asarray(reindexed, dtype=jnp.int32)
-    else:
-        offset_param_names = []
-        offset_group_idx = jnp.zeros(len(obs["y"]), dtype=jnp.int32)
-
-    return offset_param_names, offset_group_idx, has_offsets
+_extract_offset_params = extract_offset_params   # shared: exo_skryer.likelihood
 
 
 def _sigmoid(x):
@@ -129,8 +77,6 @@ def make_jaxns_model(cfg, obs: dict, fm) -> Model:
     """
 
     # --- observed data closed over in the likelihood ---
-    y_obs = jnp.asarray(obs["y"])
-    dy_obs = jnp.asarray(obs["dy"])
 
     # --- extract offset parameters ---
     offset_param_names, offset_group_idx, has_offsets = _extract_offset_params(cfg, obs)
@@ -150,7 +96,7 @@ def make_jaxns_model(cfg, obs: dict, fm) -> Model:
     # ----------------------------
     # Select sampled parameters
     # ----------------------------
-    params_cfg = [p for p in cfg.params if str(getattr(p, "dist", "")).lower() != "delta"]
+    params_cfg = [p for p in cfg.params if is_sampled(p)]
 
     # Silent defaults that only apply if the name is NOT present in YAML at all.
     jitter_key = jitter_param_name(getattr(getattr(cfg, "physics", None), "rt_scheme", None))
@@ -233,42 +179,13 @@ def make_jaxns_model(cfg, obs: dict, fm) -> Model:
         return params
 
     # ----- Gaussian (symmetric) log-likelihood with offset support -----
+    c_spec, o_spec = marginal_specs(cfg, obs)     # integrated out in the likelihood (None if nothing is)
+    data_loglike = make_data_loglike(obs, jitter_key=jitter_key, offset_group_idx=offset_group_idx,
+                                     has_offsets=has_offsets, c_spec=c_spec, o_spec=o_spec)
+
     @jax.jit
     def log_likelihood(theta_map: Dict[str, jnp.ndarray]) -> jnp.ndarray:
-        mu = fm(theta_map)  # (N,)
-        valid_mu = jnp.all(jnp.isfinite(mu))
-
-        def invalid_ll(_):
-            return jnp.asarray(LOG_FLOOR)
-
-        def valid_ll(_):
-            # Apply instrument offsets if defined (offset params are in ppm)
-            if has_offsets:
-                offset_values = theta_map[OFFSET_VECTOR_KEY]
-                idx_safe = jnp.clip(offset_group_idx, 0, offset_values.shape[0] - 1)
-                mask = (offset_group_idx >= 0).astype(y_obs.dtype)
-                offset_vec = (offset_values[idx_safe] / 1e6) * mask  # ppm -> fractional
-                y_shifted = y_obs + offset_vec  # positive offset shifts data UP
-            else:
-                y_shifted = y_obs
-
-            r = y_shifted - mu  # (N,)
-
-            # 'c' is guaranteed present: either in YAML (sampled/delta) or injected default
-            c = theta_map[jitter_key]  # log10(sigma_jit)
-
-            # sigma_jit^2 = 10^(2c)
-            sig_jit2 = 10.0 ** (2.0 * c)
-
-            sig_eff = jnp.sqrt(dy_obs**2 + sig_jit2)
-            sig_eff = jnp.clip(sig_eff, 1e-300, jnp.inf)
-
-            logC = -jnp.log(sig_eff) - 0.5 * jnp.log(2.0 * jnp.pi)
-            ll = jnp.sum(logC - 0.5 * (r / sig_eff) ** 2)
-
-            return jnp.where(jnp.isfinite(ll), ll, jnp.asarray(LOG_FLOOR))
-
-        return jax.lax.cond(valid_mu, valid_ll, invalid_ll, operand=None)
+        return data_loglike(fm(theta_map), theta_map)
 
     # jaxns 3: the prior model realises the priors and returns the log-likelihood.
     def prior_model() -> jnp.ndarray:
@@ -336,7 +253,7 @@ def run_nested_jaxns(
     model = make_jaxns_model(cfg, obs, fm)
 
     # Get parameter names for printing
-    param_names = [p.name for p in cfg.params if str(getattr(p, "dist", "")).lower() != "delta"]
+    param_names = [p.name for p in cfg.params if is_sampled(p)]
 
     # s = slices per dimension (jaxns default 5 per dimension)
     sampler = None
@@ -462,8 +379,8 @@ def run_nested_jaxns(
         dist_name = str(getattr(p, "dist", "")).lower()
         transform = str(getattr(p, "transform", "identity")).lower()
 
-        # Skip delta parameters (handled separately below)
-        if dist_name == "delta":
+        # Skip delta parameters (handled separately below) and integrated-out ones
+        if not is_sampled(p):
             continue
 
         # Handle logit-transformed uniform parameters

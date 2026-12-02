@@ -1,10 +1,9 @@
-# HD 209458b, JWST NIRCam F322W2 + F444W morning/evening limb spectra: transit_1_5d benchmark.
-# Follows the Exo Skryer 1.5D free-chemistry setup of arXiv:2609.16834 (HD 209458b asymmetric limbs):
-#   isothermal limbs with T_morn = T_eve + delta (delta <= 0), free constant VMRs (H2O, CO2, CH4, CO),
-#   ck R = 250, 99 layers 1e-8 - 1e2 bar, grey cloud above a base pressure, shared R_p / g / P_ref,
-#   F444W offset, dynesty 1500 live points.
-# Prior bounds marked [paper] are verbatim from the paper text; [appendix?] were only available from a
-# summary of the appendix tables and should be checked against the PDF.
+# Same model as 1p5D/retrieval_config.yaml (keep the two in step), with paths for this folder.
+# HD 209458b morning/evening limb spectra: JWST NIRCam F322W2 + F444W (Maguire et al. 2026, arXiv:2609.16834).
+# Follows the 1.5D free-chemistry retrieval of the paper (Table A3): isothermal limbs, T_morn = T_eve - dT; free H2O,
+#   CO2, CH4, CO per limb; shared R_p, log g and P_ref; F444W offset U(-200, 200) ppm; a grey cloud per limb decaying
+#   above its base (vert_cloud f_sed + opac_cloud grey_qc). ck R = 1000 (paper: R = 250); 99 layers 1e-8 - 1e2 bar.
+# Values marked [appendix?] are not given in the paper.
 data:
 
   # Limb spectra (Eureka!, harmonica, circular orbit) in the transit_1_5d convention (half-annulus
@@ -22,12 +21,12 @@ physics:
   vert_alt: p_ref
   vert_chem: constant_vmr
   vert_mu: dynamic
-  vert_cloud: f_sed
+  vert_cloud: f_sed             # q_c(P) = q_c (P / P_base)^f_sed above the base, 0 below, per limb
 
   opac_line: ck
   opac_ray: ck
   opac_cia: ck
-  opac_cloud: grey_profile
+  opac_cloud: grey_qc           # grey: k(P) = kappa_cld * q_c(P), decays above P_base (paper's grey cloud)
   opac_special: None
 
   rt_scheme: transit_1_5d   # transit_1d | transit_1_5d
@@ -36,16 +35,16 @@ physics:
 
 opac:
 
-  wl_master: ../../opac_data/ck/wl_ck_R250.txt
+  wl_master: ../../opac_data/ck/wl_ck_R1000.txt
   full_grid: False
   ck: True
   ck_mix: TRANS
 
   line:
-    - {species: H2O, path: ../../opac_data/ck/H2O_ck_R250.zarr.zip}
-    - {species: CO2, path: ../../opac_data/ck/CO2_ck_R250.zarr.zip}
-    - {species: CH4, path: ../../opac_data/ck/CH4_ck_R250.zarr.zip}
-    - {species: CO, path: ../../opac_data/ck/CO_ck_R250.zarr.zip}
+    - {species: H2O, path: ../../opac_data/ck/H2O_ck_R1000.zarr.zip}
+    - {species: CO2, path: ../../opac_data/ck/CO2_ck_R1000.zarr.zip}
+    - {species: CH4, path: ../../opac_data/ck/CH4_ck_R1000.zarr.zip}
+    - {species: CO, path: ../../opac_data/ck/CO_ck_R1000.zarr.zip}
   ray:
     - {species: H2}
     - {species: He}
@@ -62,17 +61,15 @@ params:
   # --- Shared: star, pressure grid, radius / gravity / reference pressure [paper: shared between limbs] ---
   - { name: R_s_joint,          dist: delta,   value: 1.2,    transform: identity, init: 1.2 }   # [paper, pRT section]
   - { name: p_bot_joint,        dist: delta,   value: 100.0,  transform: identity, init: 100.0 }  # [paper] 1e2 bar
-  - { name: p_top_joint,        dist: delta,   value: 1e-8,   transform: identity, init: 1e-8 }   # [paper]
+  - { name: p_top_joint,        dist: delta,   value: 1e-8,   transform: identity, init: 1e-8 }   # [bar] paper
   - { name: R_p_joint,          dist: uniform, low: 1.1, high: 1.7, transform: logit, init: 1.39 }  # [appendix?]
   - { name: log_10_g_joint,     dist: uniform, low: 2.5, high: 3.5, transform: logit, init: 2.97 }  # [appendix?]
-  - { name: log_10_p_ref_joint, dist: uniform, low: -2.0, high: 2.0, transform: logit, init: 1.0 }  # [appendix?]
+  - { name: log_10_p_ref_joint, dist: uniform, low: -2.0, high: 2.0, transform: logit, init: 1.0 }  # paper Table A3
 
   # --- Instrument offset (half-annulus depth units: the paper's +-200 ppm on (R/R_s)^2 -> +-100 ppm) ---
   - {name: offset_F322W2_joint, dist: delta,   value: 0.0,  transform: identity, init: 0.0}
-  - {name: offset_F444W_joint,  dist: uniform, low: -1.0e-4, high: 1.0e-4, transform: logit, init: 0.0}  # [appendix?]
+  - {name: offset_F444W_joint,  dist: uniform, low: -100.0, high: 100.0, transform: logit, init: 0.0, marginalise: true}  # [ppm; paper Table A3: U(-200, 200) on the full depth]
 
-  # --- Cloud: f_sed-type profile above P_base (exponent = alpha_cld), grey opacity kappa_cld ---
-  - {name: log_10_q_c_joint,    dist: delta,   value: -1.0, transform: identity, init: -1.0}  # [appendix?] fixed
 
   # --- Evening (east) limb ---
   - {name: T_iso_east,          dist: uniform, low: 500.0, high: 3000.0, transform: logit, init: 1900.0}  # [appendix?]
@@ -80,9 +77,10 @@ params:
   - {name: log_10_f_CO2_east,   dist: uniform, low: -12, high: -2, transform: logit, init: -6.0}
   - {name: log_10_f_CH4_east,   dist: uniform, low: -12, high: -2, transform: logit, init: -9.0}
   - {name: log_10_f_CO_east,    dist: uniform, low: -12, high: -2, transform: logit, init: -6.0}
-  - {name: log_10_p_base_east,  dist: uniform, low: -6, high: 2, transform: logit, init: -3.0}  # [appendix?]
-  - {name: log_10_f_sed_east,   dist: uniform, low: -2, high: 2, transform: logit, init: 1.0}   # alpha_cld [appendix?]
-  - {name: log_10_k_cld_grey_east, dist: uniform, low: -6, high: 6, transform: logit, init: 0.0}  # kappa_cld [appendix?]
+  - {name: log_10_q_c_east,     dist: delta,   value: -1.0, transform: identity, init: -1.0}   # fixed (paper); only kappa * q_c enters
+  - {name: log_10_p_base_east,  dist: uniform, low: -6,  high: 2,  transform: logit, init: -3.86}   # cloud base [bar]
+  - {name: log_10_f_sed_east,   dist: uniform, low: -2,  high: 2,  transform: logit, init: 0.8}   # alpha_cld: opacity ~ (P/P_base)^alpha
+  - {name: log_10_k_cld_grey_east,dist: uniform, low: -6,  high: 6,  transform: logit, init: -0.4}  # kappa_cld [cm^2 per g of cloud]
 
   # --- Morning (west) limb: T_iso_west = T_iso_east + delta, delta in [-500, 0] K [paper] ---
   - {name: delta_T_iso_west,    dist: uniform, low: -500.0, high: 0.0, transform: logit, init: -50.0}
@@ -90,13 +88,14 @@ params:
   - {name: log_10_f_CO2_west,   dist: uniform, low: -12, high: -2, transform: logit, init: -6.0}
   - {name: log_10_f_CH4_west,   dist: uniform, low: -12, high: -2, transform: logit, init: -9.0}
   - {name: log_10_f_CO_west,    dist: uniform, low: -12, high: -2, transform: logit, init: -6.0}
-  - {name: log_10_p_base_west,  dist: uniform, low: -6, high: 2, transform: logit, init: -2.5}
-  - {name: log_10_f_sed_west,   dist: uniform, low: -2, high: 2, transform: logit, init: 0.7}
-  - {name: log_10_k_cld_grey_west, dist: uniform, low: -6, high: 6, transform: logit, init: 0.0}
+  - {name: log_10_q_c_west,     dist: delta,   value: -1.0, transform: identity, init: -1.0}   # fixed (paper); only kappa * q_c enters
+  - {name: log_10_p_base_west,  dist: uniform, low: -6,  high: 2,  transform: logit, init: -2.51}   # cloud base [bar]
+  - {name: log_10_f_sed_west,   dist: uniform, low: -2,  high: 2,  transform: logit, init: 0.8}   # alpha_cld: opacity ~ (P/P_base)^alpha
+  - {name: log_10_k_cld_grey_west,dist: uniform, low: -6,  high: 6,  transform: logit, init: -0.4}  # kappa_cld [cm^2 per g of cloud]
 
 sampling:
 
-  engine: dynesty
+  engine: nautilus             # checkpoints to nautilus_checkpoint.hdf5; resubmit to resume
 
   # NUTS / HMC settings
   nuts:
@@ -177,11 +176,11 @@ sampling:
     n_like_new_bound: null
     seed: 42
     filepath: nautilus_checkpoint.hdf5
-    resume: false
+    resume: true            # continue from the checkpoint if one exists (resubmit after the 24 h limit)
 
-    f_live: 0.01
+    f_live: 0.0952          # = dynesty dlogz 0.1 (1 - exp(-0.1))
     n_shell: 1
-    n_eff: null
+    n_eff: 10000
     n_like_max: null
     discard_exploration: false
     timeout: null
@@ -245,6 +244,8 @@ sampling:
     progress: false                  # tqdm bar; keep false for batch jobs
 
 runtime:
-  platform: cuda
-  cuda_visible_devices: 1
+  platform: rocm
+  rocm_visible_devices: "0"
+  preallocate: false
+  mem_fraction: 1.0
   threads: 1

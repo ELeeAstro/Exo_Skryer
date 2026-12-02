@@ -1,0 +1,244 @@
+# HD 209458b full-terminator spectrum: JWST NIRCam F322W2 + F444W (Maguire et al. 2026, arXiv:2609.16834) and
+#   HST STIS G430L/G750L + WFC3 G141 (Sing et al. 2016); data in ../HD209b_HST_NIRCam_1D.txt (../prepare_1d_hst_obs.py).
+# Follows the 1D petitRADTRANS retrieval of Maguire et al. (Sec. IV.2.2, Table A5): isothermal; equilibrium chemistry
+#   ([M/H], C/O; FastChem grid) with H2O, CO2, CO, CH4, HCN, H2S, C2H2, Na, K; opaque deck plus power-law opacity with
+#   cloud fraction f_cloud; mass and radius priors; P_ref = 0.1 bar; R_s = 1.2 R_sun; ck R = 1000.
+# Offsets: F322W2 is the reference; F444W U(-200, 200), STIS and WFC3 U(-500, 500) ppm (paper Table A5).
+data:
+  obs: ../HD209b_HST_NIRCam_1D.txt
+  obs_east: None
+  obs_west: None
+  stellar: None
+
+physics:
+  nlay: 100
+  vert_Tp: isothermal
+  vert_alt: p_ref
+  vert_chem: fastchem_grid_jax  # equilibrium: FastChem grid in (T, P, [M/H], C/O)
+  vert_mu: dynamic
+  vert_cloud: None
+  opac_line: ck
+  opac_ray: ck
+  opac_cia: ck
+  opac_cloud: prt_deck_powerlaw # pRT opaque deck (P_cloud) + kappa_0 (lambda/0.35 um)^gamma
+  opac_special: None
+  rt_scheme: transit_1d
+  contri_func: False
+  refraction: None
+
+opac:
+  wl_master: ../../../opac_data/ck/wl_ck_R1000.txt
+  full_grid: False
+  ck: True
+  ck_mix: TRANS
+  line:
+    - {species: H2O, path: ../../../opac_data/ck/H2O_ck_R1000.zarr.zip}
+    - {species: CO2, path: ../../../opac_data/ck/CO2_ck_R1000.zarr.zip}
+    - {species: CO, path: ../../../opac_data/ck/CO_ck_R1000.zarr.zip}
+    - {species: CH4, path: ../../../opac_data/ck/CH4_ck_R1000.zarr.zip}
+    - {species: HCN, path: ../../../opac_data/ck/HCN_ck_R1000.zarr.zip}
+    - {species: H2S, path: ../../../opac_data/ck/H2S_ck_R1000.zarr.zip}
+    - {species: C2H2, path: ../../../opac_data/ck/C2H2_ck_R1000.zarr.zip}
+    - {species: Na, path: ../../../opac_data/ck/Na_ck_R1000.zarr.zip}
+    - {species: K, path: ../../../opac_data/ck/K_ck_R1000.zarr.zip}
+  ray:
+    - {species: H2}
+    - {species: He}
+  cia:
+    - {species: H2-H2, path: ../../../opac_data/cia/H2-H2_2011.zarr.zip}
+    - {species: H2-He, path: ../../../opac_data/cia/H2-He_2011.zarr.zip}
+  special: None
+  cloud: None
+
+params:
+  # --- Star, pressure grid, planet (paper Table A5: mass +-5%, radius +-20% of literature) ---
+  - { name: R_s,          dist: delta,   value: 1.2,    transform: identity, init: 1.2 }    # [R_sun] paper
+  - { name: p_bot,        dist: delta,   value: 100.0,  transform: identity, init: 100.0 }  # [bar]
+  - { name: p_top,        dist: delta,   value: 1e-8,   transform: identity, init: 1e-8 }   # [bar]
+  - { name: log_10_p_ref, dist: delta,   value: -1.0,   transform: identity, init: -1.0 }   # P_ref = 0.1 bar (paper)
+  - { name: M_p,          dist: uniform, low: 0.6935, high: 0.7665, transform: logit, init: 0.73 }  # [M_J]; g = G M_p / R_p^2
+  - { name: R_p,          dist: uniform, low: 1.112,  high: 1.668,  transform: logit, init: 1.37 }  # [R_J] at P_ref
+
+  # --- Offsets [ppm on the full depth]: F322W2 is the reference ---
+  - {name: offset_F322W2,     dist: delta,   value: 0.0, transform: identity, init: 0.0}
+  - {name: offset_F444W,      dist: uniform, low: -200.0, high: 200.0, transform: logit, init: 0.0, marginalise: true}
+  - {name: offset_STIS_G430L, dist: uniform, low: -500.0, high: 500.0, transform: logit, init: 0.0, marginalise: true}
+  - {name: offset_STIS_G750L, dist: uniform, low: -500.0, high: 500.0, transform: logit, init: 0.0, marginalise: true}
+  - {name: offset_WFC3_G141,  dist: uniform, low: -500.0, high: 500.0, transform: logit, init: 0.0, marginalise: true}
+
+  # --- Temperature and equilibrium chemistry ---
+  - {name: T_iso,  dist: uniform, low: 500.0, high: 3000.0, transform: logit, init: 1200.0}
+  - {name: M_to_H, dist: uniform, low: -1.0,  high: 2.0,    transform: logit, init: 0.25}   # [M/H] [dex]
+  - {name: C_to_O, dist: uniform, low: 0.1,   high: 1.5,    transform: logit, init: 0.3}    # linear
+
+  # --- Clouds (paper Eq. 5): opaque deck, power-law opacity, cloud fraction ---
+  - {name: log_10_p_cloud,  dist: uniform, low: -8.0,  high: 2.0, transform: logit, init: -1.5}  # [bar]
+  - {name: log_10_kappa_0,  dist: uniform, low: -20.0, high: 2.0, transform: logit, init: -2.0}  # [cm^2/g] at 0.35 um
+  - {name: gamma_scat,      dist: uniform, low: -20.0, high: 2.0, transform: logit, init: -2.0}  # -4 = Rayleigh-like
+  - {name: f_cloud,         dist: uniform, low: 0.0,   high: 1.0, transform: logit, init: 0.7}   # phi: cloudy fraction
+
+fastchem_grid_jax:
+  grid_path: ../../../FastChem/fastchem_grid_MH_CO_gas_AG26_log10.zarr.zip
+  solver:
+    mode: vmap
+  bounds:
+    mode: clip
+  species_map:
+    HCN: C1H1N1_hcn       # the grid also holds HNC under the same formula
+
+sampling:
+
+  engine: nautilus             # checkpoints to nautilus_checkpoint.hdf5; resubmit to resume
+
+  # NUTS / HMC settings
+  nuts:
+    backend: numpyro
+    warmup: 100
+    draws: 100
+    seed: 42
+    chains: 1
+
+  # JAXNS settings
+  jaxns:
+    max_samples: 100000
+    num_live_points: 1000
+    s: 4
+    k: 0
+    c: null
+    allocation_target: uniform   # uniform, evidence_improving, posterior_improving
+    replacement_width: null      # parallel chains; null = 10 * free parameters
+    checkpoint_dir: null         # e.g. jaxns_checkpoint; resumes automatically if a checkpoint exists
+    checkpoint_cadence: 3600     # minimum seconds between saves, made at the end of a pass
+    verbose: true
+
+    termination:
+      ess: 10000
+      evidence_uncert: null
+      dlogZ: 0.1
+      max_samples: 100000
+      max_num_likelihood_evaluations: null
+      rtol: null
+      atol: null
+
+    posterior_samples: 10000
+    seed: 42
+
+  # BlackJAX nested sampling settings
+  blackjax_ns:
+    num_live_points: 500
+    num_inner_steps: 45
+    num_delete: 250
+    batch_size: 32                   # Particles evaluated together; sets peak memory, not the result. 0 = all at once
+    dlogz_stop: 0.1
+    seed: 42
+    posterior_samples: 10000
+
+  # Dynesty settings
+  dynesty:
+    nlive: 1500
+    bound: multi
+    sample: auto
+    dlogz: 0.1
+    maxiter: null
+    maxcall: null
+    bootstrap: 0
+    enlarge: null
+    update_interval: null
+    dynamic: false
+    print_progress: true
+    seed: 42
+
+  # UltraNest settings
+  ultranest:
+    num_live_points: 1000
+    min_num_live_points: 1000
+    dlogz: 0.1
+    max_iters: 0
+    verbose: true
+    show_status: true
+    log_dir: ultranest_run
+    resume: false
+
+  # Nautilus settings
+  nautilus:
+    n_live: 1000
+    n_update: null
+    split_threshold: 100
+    n_networks: 4
+    n_batch: null
+    n_like_new_bound: null
+    seed: 42
+    filepath: nautilus_checkpoint.hdf5
+    resume: true            # continue from the checkpoint if one exists (resubmit after the 24 h limit)
+
+    f_live: 0.0952          # = dynesty dlogz 0.1 (1 - exp(-0.1))
+    n_shell: 1
+    n_eff: 10000
+    n_like_max: null
+    discard_exploration: false
+    timeout: null
+    equal_weight: true
+    verbose: true
+
+  # PyMultiNest settings
+  pymultinest:
+    n_live_points: 1000
+    evidence_tolerance: 0.1
+    sampling_efficiency: 0.3
+    n_iter_before_update: 100
+    null_log_evidence: -1.0e99
+    max_modes: 100
+    mode_tolerance: -1.0e99
+    seed: -1
+    verbose: true
+    outputfiles_basename: pymultinest_
+    resume: false
+    importance_nested_sampling: false
+    multimodal: true
+    const_efficiency_mode: false
+
+  # nessai settings (normalising-flow proposals; needs the nessai extra)
+  nessai:
+    nlive: 2000                      # Number of live points
+    stopping: 0.1                    # dlogZ stopping criterion
+    seed: 42
+    output: nessai_run               # Output/checkpoint directory, relative to this file
+    resume: false                    # Continue from the checkpoint in output
+    checkpoint_interval: 600         # Seconds between checkpoints
+    pytorch_threads: 1               # CPU threads for flow training
+    plot: false                      # Write nessai's diagnostic plots to output
+
+  # BlackJAX persistent-sampling SMC settings
+  blackjax_smc:
+    num_particles: 1000              # Particles per temperature
+    num_mcmc_steps: 25               # Random-walk steps per particle per temperature
+    target_ess: 3.0                  # ESS target over all kept particles, as a multiple of num_particles
+    max_iterations: 200              # Upper limit on temperature steps; sets the stored array size
+    batch_size: 32                   # Particles per batch; lower it if memory runs out, 0 = all at once
+    posterior_samples: 5000
+    seed: 42
+    resume: false                    # Continue from checkpoint
+    checkpoint: blackjax_smc_checkpoint.npz
+    checkpoint_interval: 600         # Seconds between checkpoints
+
+  # pocoMC settings (normalising-flow preconditioning; needs the pixi pocomc environment)
+  pocomc:
+    n_effective: 512                 # Effective sample size per temperature
+    n_active: 256                    # Particles moved per iteration
+    n_total: 4096                    # Effective samples to collect at the end
+    n_evidence: 4096                 # Importance samples for logZ
+    batch_size: 32                   # Likelihood batch; lower it if memory runs out, null = n_active
+    posterior_samples: 5000
+    seed: 42
+    output: pocomc_run               # State directory, relative to this file
+    resume: false                    # Continue from the newest state in output
+    save_every: 5                    # Iterations between state files
+    pytorch_threads: 1               # CPU threads for flow training
+    progress: false                  # tqdm bar; keep false for batch jobs
+
+runtime:
+  platform: rocm
+  rocm_visible_devices: "0"
+  preallocate: false
+  mem_fraction: 1.0
+  threads: 1

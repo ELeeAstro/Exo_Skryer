@@ -65,7 +65,7 @@ params:
   - { name: log_10_g,  dist: uniform, low: 4.0,   high: 6.0,  transform: logit, init: 5.0}
   - { name: log_10_f_p, dist: uniform, low: -2.0,  high: 1,  transform: logit, init: 0.0}
   - { name: M_p, dist: uniform, low: 1.0,   high: 80.0,  transform: logit, init: 1.0}
-  - { name: c, dist: uniform, low: -15.63,   high: -6.66,  transform: logit, init: -11.0}
+  - { name: c, dist: uniform, low: -15.63,   high: -6.66,  transform: logit, init: -11.0, marginalise: true}
 
   - { name: T_ratio, dist: uniform, low: 0.01,   high: 1.0, transform: logit, init: 0.5 }
   - { name: T_int, dist: uniform, low: 500.0,   high: 1500.0, transform: logit, init: 1000.0 }
@@ -90,7 +90,7 @@ params:
 # FastChem 5D Grid (CE backend for quench_approx)
 # ----------------------------------------------------------------------------------
 fastchem_grid_jax:
-  grid_path: ../../FastChem/fastchem_grid_5d_log10.zarr.zip
+  grid_path: ../../FastChem/fastchem_grid_MH_CO_gas_AG26_log10.zarr.zip
   solver:
     mode: vmap   # vmap | scan
   bounds:

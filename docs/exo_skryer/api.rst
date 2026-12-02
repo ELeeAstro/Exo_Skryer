@@ -43,6 +43,9 @@ Reference/API
 .. automodapi:: exo_skryer.help_print
     :no-inheritance-diagram:
 
+.. automodapi:: exo_skryer.help_compile_log
+    :no-inheritance-diagram:
+
 .. automodapi:: exo_skryer.help_runtime
     :no-inheritance-diagram:
 
@@ -50,6 +53,12 @@ Reference/API
     :no-inheritance-diagram:
 
 .. automodapi:: exo_skryer.kernel_registry
+    :no-inheritance-diagram:
+
+.. automodapi:: exo_skryer.likelihood
+    :no-inheritance-diagram:
+
+.. automodapi:: exo_skryer.likelihood_marginalise
     :no-inheritance-diagram:
 
 .. automodapi:: exo_skryer.kk_schemes
@@ -161,4 +170,10 @@ Reference/API
     :no-inheritance-diagram:
 
 .. automodapi:: exo_skryer.vert_Tp
+    :no-inheritance-diagram:
+
+Emulators
+=========
+
+.. automodapi:: emulators.chemulator.chem_chemulator
     :no-inheritance-diagram:

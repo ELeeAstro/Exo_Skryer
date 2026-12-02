@@ -40,7 +40,8 @@ def _pras_mix_band(
 
     cs_sorted = jnp.sort(cs_tot)
     g_mid = (jnp.arange(n_samples, dtype=jnp.float64) + 0.5) / jnp.asarray(n_samples, dtype=jnp.float64)
-    return jnp.interp(g_points, g_mid, cs_sorted)
+    # Monotone cubic (PCHIP) onto the g points; the sorted k are monotone, so no overshoot
+    return pchip_1d(g_points, g_mid, cs_sorted)
 
 
 def mix_k_tables_pras(

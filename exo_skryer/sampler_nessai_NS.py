@@ -3,7 +3,7 @@ sampler_nessai_NS.py
 ====================
 
 nessai nested sampler driver (normalising-flow proposals) with JAX forward-model
-integration. nessai needs PyTorch; install with ``pip install "exo_skryer[nessai]"``.
+integration. nessai (and the PyTorch it needs) is a required dependency of Exo Skryer.
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ from scipy.special import logsumexp
 
 from .limb_asymmetry import jitter_param_name
 from .sampler_nautilus_NS import build_loglikelihood_nautilus
+from .likelihood import is_sampled
 from .retrieval_target import _prior_and_bounds
 
 try:
@@ -64,7 +65,7 @@ def build_model_nessai(cfg, obs: dict, fm: Callable) -> Tuple[_RetrievalModel, L
     priors: Dict[str, Any] = {}
     bounds: Dict[str, Tuple[float, float]] = {}
     for p in cfg.params:
-        if str(getattr(p, "dist", "")).lower() == "delta":
+        if not is_sampled(p):
             continue
         priors[p.name], bounds[p.name] = _prior_and_bounds(p)
 
@@ -83,7 +84,8 @@ def run_nested_nessai(
     Run nessai nested sampling and return (samples_dict, evidence_info).
     """
     if not NESSAI_AVAILABLE:
-        raise ImportError('nessai is not installed. Install with: pip install "exo_skryer[nessai]"')
+        raise ImportError('nessai is not installed, but it is a required dependency: reinstall Exo Skryer '
+                          '(pixi install, or python -m pip install -e .)')
 
     ncfg = getattr(cfg.sampling, "nessai", None)
     if ncfg is None:

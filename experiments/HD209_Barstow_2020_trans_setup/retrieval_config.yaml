@@ -151,12 +151,11 @@ atmodeller:
     - Na_g
     - K_g
 
-  # Solver tuning — all fields optional, atmodeller defaults shown.
-  # Reducing multistart and loosening tolerances gives the largest GPU speedup.
-  # CPU default:  multistart: 10, atol: 1.0e-6, rtol: 1.0e-6, max_steps: 256
-  # GPU suggested: multistart: 3,  atol: 1.0e-4, rtol: 1.0e-4, max_steps: 128
+  # Solver tuning (atmodeller 2.x) — all fields optional, atmodeller defaults shown.
+  # Layers usually converge on the first attempt from atmodeller's element-potential guess,
+  # so max_starts only matters for hard layers. Unsolved layers are returned as NaN.
   solver:
-    multistart: 10           # restart attempts per layer (reduce for GPU)
+    max_starts: 10           # attempts per layer: the first plus retries (old name: multistart)
     atol: 1.0e-6             # absolute Newton tolerance (loosen for GPU)
     rtol: 1.0e-6             # relative Newton tolerance (loosen for GPU)
     max_steps: 256           # max Newton iterations per attempt
@@ -219,9 +218,9 @@ easychem_jax:
 # FastChem 5D Grid Interpolation Chemistry
 # ----------------------------------------------------------------------------------
 fastchem_grid_jax:
-  # Required path to NPZ produced by FastChem/Generate_FastChem_grid.py
+  # Required path to a grid made by FastChem/Generate_FastChem_grids_v2.py
   # Relative paths are resolved against the experiment directory first.
-  grid_path: ../../FastChem/fastchem_grid_5d_log10.zarr.zip
+  grid_path: ../../FastChem/fastchem_grid_MH_CO_gas_AG26_log10.zarr.zip
   solver:
     mode: vmap   # vmap | scan
   bounds:
@@ -236,7 +235,7 @@ fastchem_grid_jax:
 sampling:
   # Active engine: dynesty | jaxns | nuts | blackjax_ns | ultranest | nautilus | pymultinest | nessai | blackjax_smc | pocomc
   # Only the section matching 'engine' below is used at runtime.
-  engine: nautilus
+  engine: dynesty
 
   # NUTS / HMC settings
   nuts:
@@ -282,10 +281,10 @@ sampling:
 
   # Dynesty settings
   dynesty:
-    nlive: 100
+    nlive: 1000
     bound: multi
     sample: auto
-    dlogz: 1.0
+    dlogz: 0.1
     maxiter: null
     maxcall: null
     bootstrap: 0
@@ -385,8 +384,12 @@ sampling:
 
 # ----------------------------------------------------------------------------------
 # Runtime Section
-# ----------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------------i
+#
+#
 runtime:
-  platform: cpu           # cpu | cuda | rocm
-  cuda_visible_devices: 0  # or "0,1"
+  platform: rocm
+  rocm_visible_devices: "0"
+  preallocate: false
+  mem_fraction: 1.0
   threads: 1

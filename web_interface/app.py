@@ -98,8 +98,10 @@ SECTOR_LOOP_OPTIONS = ["vmap", "map"]
 # Passed to get_emission_solver() in RT_em_solvers.py
 # - eaa / alpha_eaa: extended absorption approximation (fastest, approximate scattering)
 # - toon89 / toon89_picaso: Toon et al. (1989) two-stream method
-# - dda / 4dda: four-stream discrete ordinates adding (most accurate for scattering)
-EM_SCHEMES = ["eaa", "alpha_eaa", "toon89", "toon89_picaso", "dda", "4dda"]
+# - dda / 4dda: four-stream discrete ordinates adding
+# - sh4: four-stream spherical harmonics with source-function fluxes (Rooney et al. 2024)
+# - adding_doubling / ad: adding-doubling (matrix operator), 8 streams
+EM_SCHEMES = ["eaa", "alpha_eaa", "toon89", "toon89_picaso", "dda", "4dda", "sh4", "adding_doubling", "ad"]
 
 # Temperature-Pressure profile parameterizations
 # See: kernel_registry.VERT_TP
@@ -126,6 +128,20 @@ VERT_TP_OPTIONS = [
     "trident",
 ]
 
+# Parameters each T-P profile needs (docs: yaml_configuration.rst, physics.vert_Tp)
+VERT_TP_PARAMS = {
+    "isothermal": "T_iso",
+    "guillot": "T_int, T_eq, log_10_k_ir, log_10_gam_v, log_10_g, f_hem",
+    "modified_guillot": "as guillot, plus the modification parameters (see the vert_Tp docs)",
+    "barstow": "T_strat",
+    "line": "T_int, T_eq, f_hem, log_10_k_ir, log_10_g, log_10_gam_v1, log_10_gam_v2, alpha",
+    "milne": "T_int, log_10_k_ir, log_10_g",
+    "modified_milne": "T_int, log_10_k_ir, log_10_g, T_ratio, log_10_p_t, beta",
+    "picket_fence": "T_int, T_eq, log_10_k_ir, log_10_gam_v, log_10_R, Beta, log_10_g, f_hem",
+    "mands": "a1, a2, log_10_P1, log_10_P2, log_10_P3, T_ref",
+    "trident": "see the TRIDENT note under Radiative Transfer",
+}
+
 # How altitude/height is calculated in the atmosphere model
 # See: kernel_registry.VERT_ALT
 # - hypsometric: Constant gravity (aliases: constant, constant_g, fixed)
@@ -141,12 +157,14 @@ VERT_ALT_OPTIONS = ["p_ref", "variable_g", "hypsometric"]
 # - easychem_jax: EasyChem-style gas-phase equilibrium backend
 # - atmodeller: Atmodeller equilibrium backend
 # - quench_approx: Quenched chemistry approximation
+# - chemulator: bundled neural-network emulator of FastChem equilibrium chemistry
 # - trident: TRIDENT abundances (with vert_Tp: trident)
 VERT_CHEM_OPTIONS = [
     "constant_vmr",
     "constant_vmr_clr",
     "ce",
     "fastchem_grid_jax",
+    "chemulator",
     "rate_ce",
     "easychem_jax",
     "quench_approx",
@@ -192,6 +210,8 @@ OPAC_CIA_OPTIONS = ["ck", "os", "None"]
 # - None: No cloud opacity
 # - grey_const: Grey opacity in every layer
 # - grey_profile: Grey opacity masked by selected vertical cloud profile
+# - grey_qc: Grey opacity per gram of cloud times the cloud mass fraction (follows the profile shape)
+# - prt_deck_powerlaw: petitRADTRANS opaque deck plus power-law opacity in every layer
 # - deck_and_powerlaw: Cloud deck with power-law wavelength dependence
 # - f18: Fisher & Heng (2018) analytical continuum (Q0, Q1, a, r, rho)
 # - f18_skew: F18 continuum + skew-normal spectral feature + Rayleigh size window
@@ -201,7 +221,7 @@ OPAC_CIA_OPTIONS = ["ck", "os", "None"]
 # - lxmie: Full Mie calculation (LX-MIE) using cached n,k file
 # - deck_haze / haze / deck: POSEIDON cloud models (log_10_a_haze, gamma_haze, log_10_p_deck)
 OPAC_CLOUD_OPTIONS = [
-    "None", "grey_const", "grey_profile", "powerlaw",
+    "None", "grey_const", "grey_profile", "grey_qc", "powerlaw", "prt_deck_powerlaw",
     "f18", "f18_skew",
     "direct_nk", "nk_f18_blend",
     "madt_rayleigh", "lxmie",
@@ -210,7 +230,7 @@ OPAC_CLOUD_OPTIONS = [
 
 # Schemes that retrieve n,k as free parameters — no cached n,k file needed
 _OPAC_CLOUD_NO_FILE = {"direct_nk", "nk_f18_blend", "f18", "f18_skew",
-                        "grey_const", "grey_profile", "powerlaw", "None", "none",
+                        "grey_const", "grey_profile", "grey_qc", "powerlaw", "prt_deck_powerlaw", "None", "none",
                         "deck_haze", "haze", "deck"}
 
 # Special opacity sources (like H- bound-free, free-free)
@@ -352,7 +372,7 @@ def init_session_state():
 
 
 def add_parameter(name: str, dist: str, value: float = None, low: float = None,
-                  high: float = None, transform: str = "identity", init: float = None):
+                  high: float = None, transform: str = "identity", init: float = None, **extra):
     """
     Add a retrieval parameter to the session state's params list.
 
@@ -368,6 +388,7 @@ def add_parameter(name: str, dist: str, value: float = None, low: float = None,
         high: Upper bound (only used if dist="uniform")
         transform: "identity" or "logit" - how to transform for sampling
         init: Optional initial guess for the sampler
+        extra: Further YAML keys for this entry (e.g. marginalise, jitter_model)
     """
     param = {"name": name, "dist": dist, "transform": transform}
     if dist == "delta":
@@ -379,6 +400,7 @@ def add_parameter(name: str, dist: str, value: float = None, low: float = None,
         param["high"] = high
         if init is not None:
             param["init"] = init
+    param.update({k: v for k, v in extra.items() if v is not None})
     # Append to the persistent list in session_state
     st.session_state.params.append(param)
 
@@ -566,6 +588,9 @@ def build_config() -> dict:
         if ck_mix not in _ck_mix_options(st.session_state.get('rt_scheme')):
             ck_mix = 'RORR'
         config['opac']['ck_mix'] = ck_mix
+    # Opacity temperature interpolation: pchip is the default, so only linear is written
+    if st.session_state.get('T_interp', 'pchip') == 'linear':
+        config['opac']['T_interp'] = 'linear'
 
     # Line opacity species (the main absorbers like H2O, CO, etc.)
     # Use FlowStyleDict for compact single-line YAML output
@@ -638,6 +663,7 @@ def build_config() -> dict:
             'grid_path': grid_path,
             'solver': {
                 'mode': st.session_state.get('fastchem_grid_solver_mode', 'vmap'),
+                'interp': st.session_state.get('fastchem_grid_solver_interp', 'pchip'),
             },
             'bounds': {
                 'mode': st.session_state.get('fastchem_grid_bounds_mode', 'clip'),
@@ -647,6 +673,17 @@ def build_config() -> dict:
         if species_map:
             fc_block['species_map'] = species_map
         config['fastchem_grid_jax'] = fc_block
+
+    elif vert_chem == 'chemulator':
+        ch_block = {
+            'source': st.session_state.get('chemulator_source', 'bundled'),
+            's_to_o': float(st.session_state.get('chemulator_s_to_o', 0.027)),
+            'n_to_o': float(st.session_state.get('chemulator_n_to_o', 0.14)),
+            'clamp': bool(st.session_state.get('chemulator_clamp', True)),
+        }
+        if st.session_state.get('chemulator_model', '').strip():
+            ch_block['model'] = st.session_state.chemulator_model.strip()
+        config['chemulator'] = ch_block
 
     elif vert_chem == 'quench_approx':
         quench_species = _parse_text_list(st.session_state.get('quench_species', ''))
@@ -658,7 +695,7 @@ def build_config() -> dict:
         config['atmodeller'] = {
             'species_network': species_network,
             'solver': {
-                'multistart': int(st.session_state.get('atmodeller_solver_multistart', 10)),
+                'max_starts': int(st.session_state.get('atmodeller_solver_multistart', 10)),
                 'atol': float(st.session_state.get('atmodeller_solver_atol', 1.0e-6)),
                 'rtol': float(st.session_state.get('atmodeller_solver_rtol', 1.0e-6)),
                 'max_steps': int(st.session_state.get('atmodeller_solver_max_steps', 256)),
@@ -901,6 +938,9 @@ def build_config() -> dict:
         config['runtime']['rocm_visible_devices'] = st.session_state.rocm_devices
     if st.session_state.get('threads'):
         config['runtime']['threads'] = st.session_state.threads
+    # JIT-compilation progress lines are on by default; only the opt-out is written
+    if not st.session_state.get('log_compiles', True):
+        config['runtime']['log_compiles'] = False
 
     return config
 
@@ -1000,7 +1040,7 @@ def render_physics_section():
 
         if rt in TRANSIT_SCHEMES:
             st.selectbox("RT precision", RT_PRECISION_OPTIONS, key="rt_precision",
-                         help="float32 (default) is 1.5-3x faster; float64 for full double precision.")
+                         help="float32 (default) is faster; float64 for full double precision.")
             if rt in ("transit_1_5d", "transit_3d"):
                 st.selectbox("Sector loop", SECTOR_LOOP_OPTIONS, key="sector_loop",
                              help="vmap: all sectors at once (default); map: one at a time, less memory.")
@@ -1031,6 +1071,9 @@ def render_physics_section():
     with col2:
         st.subheader("Vertical Structure")
         st.selectbox("T-P Profile", VERT_TP_OPTIONS, key="vert_tp")
+        tp_hint = VERT_TP_PARAMS.get(st.session_state.vert_tp)
+        if tp_hint:
+            st.caption(f"Parameters: {tp_hint}")
         st.selectbox("Altitude Reference", VERT_ALT_OPTIONS, key="vert_alt")
         st.selectbox("Chemistry", VERT_CHEM_OPTIONS, key="vert_chem")
         st.selectbox("Mean Molecular Weight", VERT_MU_OPTIONS, key="vert_mu")
@@ -1071,6 +1114,8 @@ def render_opac_section():
         st.text_input("Wavelength master grid", key="wl_master",
                       placeholder="e.g., ../../opac_data/wl_R20000.txt")
         st.checkbox("Full wavelength grid", value=True, key="full_grid")
+        st.selectbox("Opacity T interpolation (T_interp)", ["pchip", "linear"], key="T_interp",
+                     help="pchip (default): monotone cubic in log T, smooth gradients. linear: linear in log T.")
     with col2:
         # Line opacity ck needs the ck tables, so the box is ticked (and locked) for it
         line_ck = st.session_state.get('opac_line', 'ck') == 'ck'
@@ -1200,11 +1245,13 @@ def render_chemistry_backend_section():
         st.text_input(
             "Grid path",
             key="fastchem_grid_path",
-            placeholder="e.g. ../../FastChem/fastchem_grid_5d_log10.npz",
+            placeholder="e.g. ../../FastChem/fastchem_grid_MH_CO_gas_AG26_log10.zarr.zip",
         )
         col1, col2 = st.columns(2)
         with col1:
             st.selectbox("Solver mode", ["vmap", "scan"], key="fastchem_grid_solver_mode")
+            st.selectbox("Interpolation", ["pchip", "linear"], key="fastchem_grid_solver_interp",
+                         help="pchip (default): monotone cubic, smooth gradients. linear: multilinear.")
         with col2:
             st.selectbox("Bounds mode", ["clip"], key="fastchem_grid_bounds_mode")
         st.text_area(
@@ -1213,6 +1260,22 @@ def render_chemistry_backend_section():
             height=120,
             placeholder="One mapping per line, e.g.\nCO: C1O1\nH2O: H2O1",
         )
+
+    elif vert_chem == "chemulator":
+        st.info("Bundled neural-network emulator of FastChem equilibrium chemistry (with condensation). "
+                "Requires retrieval parameters `M_to_H` and `C_to_O`; `S_to_O` and `N_to_O` are optional "
+                "(otherwise the values below). No other `*_to_O`/`*_to_H` parameters.")
+        st.subheader("chemulator")
+        col1, col2 = st.columns(2)
+        with col1:
+            st.selectbox("Source", ["bundled", "installed"], key="chemulator_source",
+                         help="bundled: the copy shipped with Exo Skryer. installed: an installed upstream chemulator package.")
+            st.text_input("Model file (optional)", key="chemulator_model",
+                          placeholder="default: the bundled model")
+            st.checkbox("Clamp inputs to the training domain", value=True, key="chemulator_clamp")
+        with col2:
+            st.number_input("S/O (if no S_to_O parameter)", value=0.027, format="%.4f", key="chemulator_s_to_o")
+            st.number_input("N/O (if no N_to_O parameter)", value=0.14, format="%.4f", key="chemulator_n_to_o")
 
     elif vert_chem == "ce":
         st.info("FastChem equilibrium backend. No extra top-level config block is required, but add retrieval parameters `M_to_H` and `C_to_O`.")
@@ -1241,7 +1304,7 @@ def render_chemistry_backend_section():
         )
         col1, col2 = st.columns(2)
         with col1:
-            st.number_input("Multistart", min_value=1, value=10, key="atmodeller_solver_multistart")
+            st.number_input("Max starts", min_value=1, value=10, key="atmodeller_solver_multistart")
             st.number_input("Absolute tolerance", value=1.0e-6, format="%.3e", key="atmodeller_solver_atol")
             st.number_input("Relative tolerance", value=1.0e-6, format="%.3e", key="atmodeller_solver_rtol")
         with col2:
@@ -1317,7 +1380,7 @@ def render_params_section():
     st.markdown("These parameters are retrieved with uniform priors.")
 
     chem_backend = st.session_state.get("vert_chem", "constant_vmr")
-    if chem_backend in {"ce", "rate_ce", "fastchem_grid_jax", "easychem_jax", "atmodeller", "quench_approx"}:
+    if chem_backend in {"ce", "rate_ce", "fastchem_grid_jax", "chemulator", "easychem_jax", "atmodeller", "quench_approx"}:
         st.markdown("**Chemistry helper**")
         col_a, col_b = st.columns(2)
         with col_a:
@@ -1412,6 +1475,93 @@ def render_params_section():
                 _add("cld_a",            "uniform", low=3.0,  high=7.0,  transform="logit", init=4.0)
                 st.rerun()
 
+    if opac_cloud_sel == "grey_qc":
+        st.markdown("**Cloud helper — grey_qc**: opacity = 10^log_10_k_cld_grey x q_c; the two are degenerate, "
+                    "so `log_10_k_cld_grey` is fixed (0) and `log_10_q_c` sets the opacity.")
+        if st.button("Add grey_qc params", key="add_grey_qc_params"):
+            existing = {p.get("name") for p in st.session_state.params}
+            def _add(name, dist, **kw):
+                param_name = _param_name_for_rt(name)
+                if param_name not in existing:
+                    add_parameter(param_name, dist, **kw)
+            _add_cloud_profile_params(_add)  # vertical profile params for the selected vert_cloud
+            _add("log_10_k_cld_grey", "delta", value=0.0, transform="identity")
+            st.rerun()
+
+    if opac_cloud_sel == "prt_deck_powerlaw":
+        st.markdown("**Cloud helper — prt_deck_powerlaw**: opaque deck below `log_10_p_cloud` [bar] plus "
+                    "`10**log_10_kappa_0 (lambda / 0.35 um)**gamma_scat` [cm^2/g] in every layer (no vert_cloud needed).")
+        if st.button("Add prt_deck_powerlaw params", key="add_prt_cloud_params"):
+            existing = {p.get("name") for p in st.session_state.params}
+            def _add(name, dist, **kw):
+                param_name = _param_name_for_rt(name)
+                if param_name not in existing:
+                    add_parameter(param_name, dist, **kw)
+            _add("log_10_p_cloud",  "uniform", low=-6, high=2, transform="logit", init=-1)
+            _add("log_10_kappa_0",  "uniform", low=-6, high=4, transform="logit", init=-1)
+            _add("gamma_scat",      "uniform", low=-6, high=1, transform="logit", init=-2)
+            st.rerun()
+
+    # -------------------------------------------------------------------------
+    # Noise (jitter) and instrument offsets: sampled or integrated out (marginalised)
+    # -------------------------------------------------------------------------
+    st.markdown("**Noise and offset helper**")
+    st.caption("Integrated-out (marginalised) parameters are not sampled: the likelihood is integrated over their "
+               "prior on a grid (c) or analytically (offsets), and their values are recovered for every posterior "
+               "sample afterwards. Works with every engine; the evidence is unchanged. Recommended (the default "
+               "here); a reference instrument's offset is best fixed with Add Fixed (value 0).")
+    col_j1, col_j2, col_j3, col_j4, col_j5 = st.columns([1.4, 1.4, 1, 1, 1])
+    with col_j1:
+        st.selectbox("Jitter c", ["marginalised", "sampled"], key="jitter_mode",
+                     help="c = log10 of the error inflation.")
+    with col_j2:
+        jm_opts = ["additive", "multiplicative"] if st.session_state.get("jitter_mode") == "marginalised" else ["additive"]
+        st.selectbox("Noise model", jm_opts, key="jitter_model",
+                     help="additive: dy^2 + 10^(2c) (Line et al. 2015). multiplicative: (10^c dy)^2 "
+                          "(error bars scaled by 10^c; marginalised only).")
+    # Separate range widgets per noise model: c is log10(sigma_jit) (additive) or log10(scale) (multiplicative)
+    jmodel = st.session_state.get("jitter_model", "additive")
+    c_lo0, c_hi0 = (-1.0, 1.5) if jmodel == "multiplicative" else (-10.0, -2.0)
+    with col_j3:
+        st.number_input("c low", value=c_lo0, format="%g", key=f"jitter_low_{jmodel}")
+    with col_j4:
+        st.number_input("c high", value=c_hi0, format="%g", key=f"jitter_high_{jmodel}")
+    with col_j5:
+        st.write("")
+        if st.button("Add c", key="add_jitter_btn"):
+            existing = {p.get("name") for p in st.session_state.params}
+            name = _param_name_for_rt("c")
+            if name not in existing:
+                marg = st.session_state.get("jitter_mode") == "marginalised"
+                model = st.session_state.get("jitter_model", "additive")
+                lo = float(st.session_state.get(f"jitter_low_{model}", -10.0))
+                hi = float(st.session_state.get(f"jitter_high_{model}", -2.0))
+                add_parameter(name, "uniform", low=lo, high=hi, transform="logit", init=0.5 * (lo + hi),
+                              marginalise=True if marg else None,
+                              jitter_model=model if model != "additive" else None)
+            st.rerun()
+    col_o1, col_o2, col_o3, col_o4, col_o5 = st.columns([1.4, 1.4, 1, 1, 1])
+    with col_o1:
+        st.text_input("Offset group", key="offset_group", placeholder="label in the obs file, e.g. NRS1")
+    with col_o2:
+        st.checkbox("Integrate out (analytic)", value=True, key="offset_marginalise",
+                    help="Recommended. Untick to sample the offset instead.")
+    with col_o3:
+        st.number_input("Offset low [ppm]", value=-500.0, format="%g", key="offset_low")
+    with col_o4:
+        st.number_input("Offset high [ppm]", value=500.0, format="%g", key="offset_high")
+    with col_o5:
+        st.write("")
+        if st.button("Add offset", key="add_offset_btn"):
+            group = st.session_state.get("offset_group", "").strip()
+            if group:
+                name = _param_name_for_rt(f"offset_{group}")
+                if name not in {p.get("name") for p in st.session_state.params}:
+                    lo, hi = float(st.session_state.offset_low), float(st.session_state.offset_high)
+                    add_parameter(name, "uniform", low=lo, high=hi, transform="logit", init=0.5 * (lo + hi),
+                                  marginalise=True if st.session_state.get("offset_marginalise") else None)
+                st.rerun()
+
     # Quick-add helpers for common parameter bundles
     if st.session_state.get("special_hminus_enabled", False):
         st.markdown("**H- helper**: H- free-free uses `log_10_ne_over_ntot` (log10 of n_e/n_tot) and `log_10_H_over_H2` (log10 of H/H2).")
@@ -1471,7 +1621,9 @@ def render_params_section():
                 continue
             col1, col2, col3, col4, col5 = st.columns([2, 1.5, 1.5, 1.5, 1])
             with col1:
-                st.text(param['name'])
+                tags = [t for t in ("marginalised" if param.get("marginalise") else None,
+                                    param.get("jitter_model")) if t]
+                st.text(param['name'] + (f"  ({', '.join(tags)})" if tags else ""))
             with col2:
                 st.text(f"{param.get('low', 'N/A')}")
             with col3:
@@ -1803,6 +1955,8 @@ def render_runtime_section():
             st.text_input("CUDA visible devices", key="cuda_devices", placeholder="e.g., 0,1")
     with col3:
         st.number_input("CPU threads", min_value=1, value=1, key="threads")
+    st.checkbox("Log JIT compilations (log_compiles)", value=True, key="log_compiles",
+                help="One line per compilation with its duration, and a total after sampling.")
 
 
 def render_yaml_preview():

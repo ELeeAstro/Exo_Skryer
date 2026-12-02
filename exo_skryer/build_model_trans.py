@@ -296,12 +296,11 @@ def build_forward_model_trans(
     has_limb_obs = (geometry in ("1_5d", "3d") or trident) and bool(obs.get("has_limb_observations", False))
     mode = "os" if not spec.ck else ("ck_trans" if spec.ck_mix is CkMix.TRANS else "ck")
     want_contrib = spec.contri_func
-    # Sectors in parallel (vmap, default: ~10% faster on CPU) or one at a time (map, less memory).
+    # Sectors in parallel (vmap, default) or one at a time (map, less memory).
     sector_loop = str(getattr(cfg.physics, "sector_loop", "vmap")).strip().lower()
     if sector_loop not in SECTOR_LOOPS:
         raise ValueError(f"physics.sector_loop must be one of {SECTOR_LOOPS}, got {sector_loop!r}.")
-    # Precision of the opacity sums and the RT (float32 default; ~1e-5 ppm from float64, 1.5-3x faster
-    # on CPU, far more on GPUs). physics.rt_precision: float64 restores full double precision.
+    # Precision of the opacity sums and the RT: float32 (default) or float64 (physics.rt_precision).
     raw_precision = str(getattr(cfg.physics, "rt_precision", "float32")).strip().lower()
     rt_precision = _PRECISION_ALIASES.get(raw_precision, raw_precision)
     if rt_precision not in RT_PRECISIONS:

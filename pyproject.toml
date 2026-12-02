@@ -2,7 +2,7 @@
 name = "Exo_Skryer"
 description = "A JAX accelerated sub-stellar atmosphere retrieval code"
 readme = "README.md"
-requires-python = ">=3.12,<3.15"
+requires-python = ">=3.14,<3.15"
 license = { file = "LICENSE" }
 authors = [
   { name = "Elspeth K. H. Lee", email = "elspeth.lee@unibe.ch" },
@@ -26,6 +26,7 @@ dependencies = [
   "nautilus-sampler",
   "pocomc",
   "pymultinest",
+  "nessai",
   "matplotlib",
   "h5py",
   "netCDF4",
@@ -44,18 +45,18 @@ gpu = [
     "jax[cuda13]",
 ]
 rocm = [
-    # Use the system ROCm installation. JAX constrains jaxlib, the ROCm plugin,
-    # and PJRT to mutually compatible versions through this extra.
-    "jax[rocm7-local]",
+    # AMD GPUs with a system ROCm 10.2: AMD's jax-rocm10 plugin built for exactly ROCm 10.2.0, with
+    # the matching jax / jaxlib. The plugin and PJRT wheels are on AMD's index, so pip needs
+    #   --extra-index-url https://stable.repo.amd.com/rocm/whl-next/
+    # (pixi and environment_rocm.yml add it themselves).
+    "jax==0.11.2",
+    "jaxlib==0.11.2",
+    "jax-rocm10-plugin==0.11.2+rocm10.2.0",
+    "jax-rocm10-pjrt==0.11.2+rocm10.2.0",
 ]
 atmodeller = [
-    "atmodeller",
-]
-nessai = [
-    "nessai",
-]
-all-samplers = [
-    "nessai",
+    # 2.x API, used by vert_chem.load_atmodeller_cache
+    "atmodeller>=2.1,<3",
 ]
 test = [
     "pytest-doctestplus",
@@ -93,7 +94,7 @@ platforms = ["osx-arm64", "linux-64"]
 # PyPI via the project dependencies so the latest JAX releases are used and no
 # conda-forge jax is pulled in alongside the PyPI one.
 [tool.pixi.dependencies]
-python = ">=3.12,<3.15"
+python = "3.14.*"
 numpy = "*"
 scipy = "*"
 matplotlib = "*"
@@ -109,9 +110,10 @@ ultranest = "*"
 nautilus-sampler = "*"
 # The compiled library PyMultiNest loads at runtime; pip cannot provide it.
 multinest = "*"
-# pocoMC needs PyTorch: take it from conda-forge rather than the PyPI wheels so it
-# shares the OpenMP runtime with NumPy.
+# pocoMC and nessai need PyTorch: take it (and nessai) from conda-forge rather than the
+# PyPI wheels so it shares the OpenMP runtime with NumPy.
 pytorch = "*"
+nessai = "*"
 
 [tool.pixi.pypi-dependencies]
 exo_skryer = { path = ".", editable = true }
@@ -120,55 +122,43 @@ exo_skryer = { path = ".", editable = true }
 [tool.pixi.feature.gpu]
 platforms = ["linux-64"]
 
-# AMD: jax[rocm7-local] uses the system ROCm installation.
+# AMD: the rocm extra (AMD's jax-rocm10 plugin for a system ROCm 10.2), from AMD's wheel index.
 [tool.pixi.feature.rocm]
 platforms = ["linux-64"]
 activation = { env = { LLVM_PATH = "/opt/rocm/llvm" } }
 
-[tool.pixi.feature.py312.dependencies]
-python = "3.12.*"
-[tool.pixi.feature.py313.dependencies]
-python = "3.13.*"
-[tool.pixi.feature.py314.dependencies]
-python = "3.14.*"
+[tool.pixi.feature.rocm.pypi-options]
+extra-index-urls = ["https://stable.repo.amd.com/rocm/whl-next/"]
 
-# conda-forge's nessai brings a PyTorch that shares the OpenMP runtime with NumPy.
-[tool.pixi.feature.nessai.dependencies]
-nessai = "*"
-
-[tool.pixi.feature.harmonic.dependencies]
-python = ">=3.12,<3.14"
-scikit-learn = "*"
-
-[tool.pixi.feature.harmonic.pypi-dependencies]
-harmonic = ">=1.3"
-
-# harmonic's build-tool pins are listed as runtime requirements and clash with conda-forge.
-[tool.pixi.feature.harmonic.pypi-options.dependency-overrides]
-setuptools = ">=68"
-wheel = ">=0.41"
-
+# Every environment uses Python 3.14 (set in [tool.pixi.dependencies]); the test tools are part of default.
 [tool.pixi.environments]
-default = ["atmodeller"]
+default = ["atmodeller", "test"]
 cuda = ["gpu", "atmodeller"]
 rocm = ["rocm", "atmodeller"]
-test = ["test", "all-samplers", "nessai"]
-nessai = ["nessai", "atmodeller"]
-evidence = ["harmonic", "atmodeller"]
-docs = { features = ["docs"] }
-py312 = ["py312"]
-py313 = ["py313"]
-py314 = ["py314"]
+docs = ["docs"]
 
 [tool.pixi.tasks]
-devices = "python -c 'import jax; print(jax.__version__, jax.devices())'"
-test = "pytest --pyargs exo_skryer docs"
+devices = { cmd = "python -c 'import jax; print(jax.__version__, jax.devices())'", description = "JAX version and the devices it sees (add -e cuda / -e rocm)" }
+retrieval = { cmd = "exo-skryer --config", description = "Run a retrieval: pixi run retrieval experiments/<setup>/retrieval_config.yaml" }
+
+[tool.pixi.feature.test.tasks]
+test = { cmd = "pytest --pyargs exo_skryer docs", description = "Run the test suite" }
+
+[tool.pixi.feature.docs.tasks]
+docs = { cmd = "sphinx-build -b html docs docs/_build/html", description = "Build the HTML docs into docs/_build/html" }
 
 [tool.setuptools]
 zip-safe = false
 include-package-data = true
 
 [tool.setuptools.packages.find]
+# Only the code packages: without this every top-level directory (experiments/, opac_data/, ...) becomes a
+# namespace package and is copied into the wheel.
+include = ["exo_skryer*", "emulators*"]
+
+# Data shipped inside the package (bundled emulator weights and their licence).
+[tool.setuptools.package-data]
+"emulators.chemulator" = ["models/*.npz", "LICENSE", "README.md"]
 
 [tool.setuptools_scm]
 write_to = "exo_skryer/version.py"

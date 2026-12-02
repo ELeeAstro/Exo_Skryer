@@ -644,8 +644,7 @@ Design Notes
 **16-point Gauss-Legendre quadrature split at g = 0.9**
   Eight nodes are placed below g = 0.9 (the mostly transparent region,
   where fewer quadrature points are needed) and eight above (the opaque
-  tail, where the integrand varies rapidly).  This split improves flux
-  accuracy compared to a uniform 16-point scheme at the same cost.
+  tail, where the integrand varies rapidly).
 
 **log₁₀ storage**
   All cross-sections are stored as log₁₀(σ) with a minimum floor of

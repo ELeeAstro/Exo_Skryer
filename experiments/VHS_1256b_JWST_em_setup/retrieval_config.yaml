@@ -92,7 +92,7 @@ params:
 
   # Flux scaling and calibration
   - {name: log_10_f_p, dist: uniform, low: -1.0,   high: 0.7,   transform: logit, init: 0.0}
-  - {name: c,   dist: uniform, low: -15.63, high: -6.66, transform: logit, init: -10.0}
+  - {name: c,   dist: uniform, low: -15.63, high: -6.66, transform: logit, init: -10.0, marginalise: true}
 
   # Planetary parameters
   - {name: log_10_g, dist: uniform, low: 4.0, high: 5.5, transform: logit, init: 4.7}
@@ -268,7 +268,7 @@ runtime:
 # FastChem 5D Grid (CE backend for quench_approx)
 # ----------------------------------------------------------------------------------
 fastchem_grid_jax:
-  grid_path: ../../FastChem/fastchem_grid_5d_log10.zarr.zip
+  grid_path: ../../FastChem/fastchem_grid_MH_CO_gas_AG26_log10.zarr.zip
   solver:
     mode: vmap   # vmap | scan
   bounds:

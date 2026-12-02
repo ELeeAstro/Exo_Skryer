@@ -1,6 +1,18 @@
 """
-instru_bandpass.py
-==================
+registry_bandpass.py
+====================
+
+Per-bin instrument response functions, precomputed as linear coefficients on the cut
+high-resolution grid. Response modes (the obs file's response column):
+
+- ``boxcar``: uniform average over the bin, ``F = int F dl / int dl``.
+- ``gauss:<f>`` (alias ``gaussian:<f>``): Gaussian line-spread function centred on the bin,
+  FWHM = ``f`` pixels, where one pixel is the bin width ``2 dwl``; e.g. ``gauss:2.2`` for
+  NIRSpec PRISM. ``gauss_R:<R>`` (alias ``gaussian_R:<R>``) sets FWHM = lambda / R instead.
+  The window extends ``GAUSS_NSIGMA`` sigma either side, beyond the bin edges, and is
+  normalised like the boxcar: ``F = int F w dl / int w dl``.
+- a filter name in ``_MODE_TO_FILE`` (e.g. ``S36``): photon-weighted throughput curve,
+  ``F = int F T l dl / int T l dl``.
 """
 
 from __future__ import annotations
@@ -29,6 +41,8 @@ __all__ = [
     "bandpass_norms",
     "bandpass_valid_lengths",
     "bandpass_is_boxcar",
+    "gaussian_sigma",
+    "response_half_widths",
 ]
 
 # --- Dataclass and global registries ---
@@ -67,6 +81,47 @@ _MODE_TO_FILE = {
     "S45": "Spitzer_irac2_bandpass.dat",
     "MIRI_4A": "JWST_MIRI_F1800W.dat",
 }
+
+
+# Half-width of a Gaussian response window, in sigma (the weight at the edge is 3e-4 of the peak).
+GAUSS_NSIGMA = 4.0
+_FWHM_TO_SIGMA = 1.0 / (2.0 * np.sqrt(2.0 * np.log(2.0)))
+
+
+def gaussian_sigma(mode, center: float, half_width: float) -> float | None:
+    """Gaussian LSF sigma [um] for a ``gauss:<fwhm_px>`` / ``gauss_R:<R>`` mode, None otherwise."""
+    m = str(mode).strip().lower()
+    if ":" not in m:
+        return None
+    kind, _, value = m.partition(":")
+    if kind not in ("gauss", "gaussian", "gauss_r", "gaussian_r"):
+        return None
+    try:
+        v = float(value)
+    except ValueError:
+        raise ValueError(f"Response mode {mode!r}: expected a number after ':' (e.g. gauss:2.2, gauss_R:100)")
+    if not v > 0.0:
+        raise ValueError(f"Response mode {mode!r}: the FWHM (pixels) or R must be positive")
+    fwhm = center / v if kind.endswith("_r") else v * 2.0 * half_width
+    return fwhm * _FWHM_TO_SIGMA
+
+
+def response_half_widths(wl_obs, dwl_obs, response_modes) -> np.ndarray:
+    """Half-width [um] of each bin's response window: dwl, or GAUSS_NSIGMA sigma for a Gaussian."""
+    wl_obs = np.asarray(wl_obs, dtype=float)
+    dwl_obs = np.asarray(dwl_obs, dtype=float)
+    modes = np.asarray(response_modes) if response_modes is not None else np.array([])
+    out = dwl_obs.copy()
+    for i in range(wl_obs.size):
+        sig = gaussian_sigma(modes[i], wl_obs[i], dwl_obs[i]) if modes.size else None
+        if sig is not None:
+            out[i] = max(dwl_obs[i], GAUSS_NSIGMA * sig)
+    return out
+
+
+def _is_energy_average(method: str) -> bool:
+    """Boxcar and Gaussian LSF average F directly; filter curves are photon-weighted (T lambda)."""
+    return method.lower() == "boxcar" or gaussian_sigma(method, 1.0, 1.0) is not None
 
 
 # --- Internal helpers ---
@@ -179,7 +234,7 @@ def load_bandpass_registry(
             - 'wl' : observed central wavelengths (1D array)
             - 'dwl': half-widths of each bin (1D array)
             - 'response_mode': array of strings / identifiers for each bin
-              (e.g. "boxcar", "S36", "S45").
+              (e.g. "boxcar", "gauss:2.2", "gauss_R:100", "S36", "S45").
     full_grid : `~numpy.ndarray`
         Full high-resolution wavelength grid (currently unused but kept for API stability).
     cut_grid : `~numpy.ndarray`
@@ -205,20 +260,22 @@ def load_bandpass_registry(
 
         final_method = "boxcar" if (not mode or mode.lower() == "boxcar") else mode
 
-        # Pre-load filter data if needed. A missing filter stops the run: a boxcar
-        # stand-in would silently change the binned spectrum.
-        filter_wl = filter_throughput = None
-        if final_method.lower() != "boxcar":
-            filter_wl, filter_throughput = get_filter_data(final_method)
-
         # Bin edges
         center = wl_obs[idx]
         half_width = dwl_obs[idx]
         low, high = center - half_width, center + half_width
+        sigma = gaussian_sigma(final_method, center, half_width)
 
-        # Index range in high-res grid
-        start_idx = np.searchsorted(wl_hi, low, side="left")
-        end_idx = np.searchsorted(wl_hi, high, side="right")
+        # Pre-load filter data if needed. A missing filter stops the run: a boxcar
+        # stand-in would silently change the binned spectrum.
+        filter_wl = filter_throughput = None
+        if final_method.lower() != "boxcar" and sigma is None:
+            filter_wl, filter_throughput = get_filter_data(final_method)
+
+        # Index range in high-res grid (a Gaussian window extends beyond the bin edges)
+        win_lo, win_hi = (low, high) if sigma is None else (center - GAUSS_NSIGMA * sigma, center + GAUSS_NSIGMA * sigma)
+        start_idx = np.searchsorted(wl_hi, win_lo, side="left")
+        end_idx = np.searchsorted(wl_hi, win_hi, side="right")
 
         # Fallback: if the bin is empty or completely outside the grid, use nearest point
         if start_idx >= end_idx:
@@ -238,17 +295,22 @@ def load_bandpass_registry(
         # Weights
         if final_method.lower() == "boxcar":
             weights_slice = np.ones_like(wl_slice)
+        elif sigma is not None:
+            weights_slice = np.exp(-0.5 * ((wl_slice - center) / sigma) ** 2)
+            in_sigma = np.count_nonzero(np.abs(wl_slice - center) <= sigma)
+            if in_sigma < 3:
+                print(f"[warn] Bin {idx} ({center:.4f} um, {final_method}): only {in_sigma} model points within "
+                      "1 sigma of the line-spread function; the model grid under-resolves it.")
         else:
             weights_slice = np.interp(
                 wl_slice, filter_wl, filter_throughput, left=0.0, right=0.0
             )
 
         # Norm calculation depends on filter type:
-        # - Boxcar: ∫ dλ (simple width, already handled by integration)
-        # - Non-boxcar: ∫ T(λ) λ dλ (photon-weighted for energy-counting detectors)
+        # - Boxcar / Gaussian LSF: ∫ w(λ) dλ (average of F)
+        # - Filter curves: ∫ T(λ) λ dλ (photon-weighted for energy-counting detectors)
         if wl_slice.size > 1:
-            if final_method.lower() == "boxcar":
-                # Boxcar: simple integration ∫ w(λ) dλ = ∫ 1 dλ
+            if _is_energy_average(final_method):
                 norm = simpson(weights_slice, x=wl_slice)
             else:
                 # Non-boxcar filters: photon-weighted ∫ T(λ) λ dλ
@@ -314,7 +376,7 @@ def load_bandpass_registry(
             trap_weights[-1] = 0.5 * (wl[-1] - wl[-2])
             if length > 2:
                 trap_weights[1:-1] = 0.5 * (wl[2:] - wl[:-2])
-            lambda_weight = 1.0 if e.method.lower() == "boxcar" else wl
+            lambda_weight = 1.0 if _is_energy_average(e.method) else wl
             padded_coeff[i, :length] = trap_weights * w * lambda_weight / max(float(e.norm), 1e-99)
 
         # Pad tail: copy last wavelength, set weights=0, repeat last index

@@ -18,8 +18,8 @@ import jax.numpy as jnp
 
 from .build_common import runtime_args_of
 from .limb_asymmetry import jitter_param_name
+from .likelihood import LOG_FLOOR
 from .sampler_blackjax_MCMC import (
-    LOG_FLOOR,
     _build_bijector,
     _build_loglik_u,
     _build_logprior_u,
@@ -105,6 +105,8 @@ def build_target(cfg, obs: dict, fm: Callable) -> RetrievalTarget:
     names = [p.name for p in sampled_params]
     offset_names, offset_idx, has_offsets = _extract_offset_params(cfg, obs)
 
+    from .likelihood import marginal_specs
+    c_spec, o_spec = marginal_specs(cfg, obs)
     jitter_key = jitter_param_name(getattr(getattr(cfg, "physics", None), "rt_scheme", None))
     defaults = {} if jitter_key in {p.name for p in cfg.params} else {jitter_key: -99.0}
 
@@ -117,7 +119,8 @@ def build_target(cfg, obs: dict, fm: Callable) -> RetrievalTarget:
         bijectors=bijectors,
         priors=[_prior_and_bounds(p)[0] for p in sampled_params],
         loglik_u=_build_loglik_u(names, bijectors, delta_dict, defaults, obs, fm,
-                                 offset_names, offset_idx, has_offsets, jitter_key),
+                                 offset_names, offset_idx, has_offsets, jitter_key,
+                                 c_spec=c_spec, o_spec=o_spec),
         logprior_u=_build_logprior_u(sampled_params, bijectors, priors_tuple),
         fixed={**delta_dict, **defaults},
         runtime=runtime_args_of(fm),

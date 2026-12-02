@@ -15,7 +15,7 @@ from .ck_mix_RORR import mix_k_tables_rorr
 from .ck_mix_PRAS import mix_k_tables_pras
 from .aux_functions import interp_table_axis, opac_dtype, t_interp_scheme
 
-# exp(_LN10 * x) is several times faster than 10.0 ** x on these large arrays.
+# exp(_LN10 * x) is faster than 10.0 ** x on large arrays.
 _LN10 = 2.302585092994046
 
 __all__ = [
