@@ -113,7 +113,7 @@ data
 
 ``data.stellar``
   Optional stellar spectrum file used for planet emission contrast (only needed
-  when ``physics.rt_scheme: emission_1d`` and ``physics.emission_mode: planet``).
+  when ``physics.rt_scheme: emission_1d`` or ``emission_1_5d`` and ``physics.emission_mode: planet``).
 
   *Type*: string path or ``null``.
 
@@ -311,7 +311,27 @@ determines which retrieval parameters (in ``params``) you must provide.
   Radiative transfer mode.
 
   *Supported values*: ``transit_1d``, ``transit_1_5d``, ``transit_2d``, ``transit_3d``,
-  or ``emission_1d`` (``albedo_1d`` is planned).
+  ``emission_1d`` or ``emission_1_5d`` (``albedo_1d``, ``emission_2d`` and ``emission_3d`` are planned).
+
+  Notes for ``emission_1_5d`` (two emitting columns, e.g. hot / cold dayside regions or a
+  patchy brown dwarf; eclipse and brown-dwarf spectra):
+
+  * Two independent 1D columns ``c1`` and ``c2``, each run through the ``emission_1d``
+    model (same ``em_scheme``, ``emission_mode``, chemistry and clouds), mixed by area:
+    ``F = f_area F_c1 + (1 - f_area) F_c2``. No viewing geometry: each column is a
+    plane-parallel disc average, as in 1D.
+  * Every YAML parameter name must end in ``_joint``, ``_c1`` or ``_c2``; ``c2`` may be an
+    offset from ``c1`` with ``delta_<name>_c2``. ``f_area_joint`` (area fraction of
+    ``c1``, clipped to [0, 1]) is required. The jitter is ``c_joint`` and offsets
+    ``offset_<group>_joint``.
+  * Keep shared quantities (``R_p``, ``log_10_g``, ``R_s``, ``D``, ``F_star``, ...) as
+    ``_joint``. To avoid the c1/c2 label-switching degeneracy, order the columns with
+    a ``delta_<name>_c2`` prior of one sign (e.g. ``delta_T_int_c2`` < 0: c2 colder).
+  * ``f_cloud`` per column still works (each column can itself be partly cloudy).
+  * ``return_highres`` adds ``hires_c1``/``hires_c2`` (each column over the whole disc),
+    their ``_scaled`` area-weighted shares, the binned versions, and ``atm`` with a
+    leading column axis; ``contrib_func`` is the flux-weighted mix.
+  * Cost: two columns, about twice ``emission_1d``.
 
   All transmission geometries use one ray-tracing path (TRIDENT geometry; MacDonald &
   Lewis 2022): each column is a full 1D atmosphere, and rays use a grid shared by all
@@ -421,7 +441,7 @@ determines which retrieval parameters (in ``params``) you must provide.
     ``Precision.HIGHEST``, so GPUs do not drop to TF32.
 
 ``physics.emission_mode``
-  Only relevant for ``physics.rt_scheme: emission_1d``.
+  Only relevant for ``physics.rt_scheme: emission_1d`` / ``emission_1_5d``.
 
   *Supported values*:
 
@@ -429,7 +449,7 @@ determines which retrieval parameters (in ``params``) you must provide.
   * ``brown_dwarf`` (aliases: ``browndwarf``, ``bd``): no stellar flux required
 
 ``physics.em_scheme``
-  Only relevant for ``physics.rt_scheme: emission_1d``.
+  Only relevant for ``physics.rt_scheme: emission_1d`` / ``emission_1_5d``.
 
   *Supported values*:
 

@@ -104,7 +104,7 @@ class ModelState(TypedDict, total=False):
 @dataclass(frozen=True)
 class ModelSpec:
     """Schemes selected from ``cfg.physics`` / ``cfg.opac``."""
-    geometry: str                      # "1d" | "1_5d" | "2d" | "3d"
+    geometry: str                      # "1d" | "1_5d" | "2d" | "3d" (emission: "1d" | "1_5d")
     rt_scheme: str
     tp: Callable
     alt: Callable
@@ -199,9 +199,10 @@ def select_model(cfg, geometry: str = "1d") -> ModelSpec:
     rt_scheme = str(rt_raw).strip().lower()
     emission_mode = str(getattr(phys, "emission_mode", "planet")).lower().replace(" ", "_")
     if geometry in ("1_5d", "2d", "3d"):
-        if rt_scheme != f"transit_{geometry}":
-            raise ValueError(f"The {geometry} geometry requires physics.rt_scheme='transit_{geometry}'.")
-        if emission_mode not in ("planet", "none"):
+        if rt_scheme not in (f"transit_{geometry}", f"emission_{geometry}"):
+            raise ValueError(f"The {geometry} geometry requires physics.rt_scheme='transit_{geometry}' "
+                             f"or 'emission_{geometry}'.")
+        if rt_scheme.startswith("transit") and emission_mode not in ("planet", "none"):
             raise NotImplementedError(f"transit_{geometry} is only implemented for transit radiative transfer.")
 
     schemes = {
@@ -226,10 +227,18 @@ def select_model(cfg, geometry: str = "1d") -> ModelSpec:
     mode = "os" if not ck else ("ck_trans" if ck_mix is CkMix.TRANS else "ck")
     # Transmission builds every geometry from single columns (build_model_trans); spec.rt is
     # the single-column kernel, also usable directly.
-    rt_key = f"transit_1d/{mode}" if rt_scheme.startswith("transit") else f"{rt_scheme}/{mode}"
+    # Likewise emission: emission_1_5d runs the single-column emission kernel per column.
+    if rt_scheme.startswith("transit"):
+        rt_key = f"transit_1d/{mode}"
+    elif rt_scheme.startswith("emission"):
+        rt_key = f"emission_1d/{mode}"
+    else:
+        rt_key = f"{rt_scheme}/{mode}"
+    if rt_scheme.startswith("emission") and rt_scheme != f"emission_{geometry}":
+        raise ValueError(f"physics.rt_scheme='{rt_scheme}' does not match the {geometry} model builder.")
     rt_entry = KR.get("rt", rt_key, "physics.rt_scheme")
     rt = rt_entry.fn
-    if rt_scheme == "emission_1d":
+    if rt_scheme.startswith("emission"):
         rt = partial(rt, emission_solver=get_emission_solver(getattr(phys, "em_scheme", "eaa")))
     _check_no_cloud_radius(phys)
 
@@ -322,7 +331,15 @@ def validate_model(cfg, spec: ModelSpec, opac_cache: Mapping[str, jnp.ndarray]) 
             raise NotImplementedError("TRIDENT parameterisation: contri_func and ck_mix: PRAS are not supported.")
         return
 
-    if spec.geometry in ("1_5d", "2d", "3d"):
+    if spec.rt_scheme == "emission_1_5d":
+        from .limb_asymmetry import ANCHOR_TAGS, validate_limb_parameter_names
+        validate_limb_parameter_names(names, ANCHOR_TAGS["emission_1_5d"])
+        if "f_area_joint" not in names:
+            raise ValueError("emission_1_5d needs f_area_joint: the area fraction of column c1 "
+                             "(column c2 covers 1 - f_area_joint).")
+        return
+
+    if transit and spec.geometry in ("1_5d", "2d", "3d"):
         from .limb_asymmetry import ANCHOR_TAGS, validate_limb_parameter_names
         scheme = f"transit_{spec.geometry}"
         validate_limb_parameter_names(names, ANCHOR_TAGS[scheme])

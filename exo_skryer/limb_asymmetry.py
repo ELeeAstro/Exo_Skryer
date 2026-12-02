@@ -2,11 +2,12 @@
 limb_asymmetry.py
 =================
 
-Helpers for tagged multi-column transmission parameters: every YAML parameter ends
+Helpers for tagged multi-column parameters: every YAML parameter ends
 in ``_joint`` (shared by all columns) or an anchor tag. The anchors are ``_east`` /
 ``_west`` for ``transit_1_5d`` (evening / morning limbs), ``_day`` / ``_night``
-for ``transit_2d``, and ``_east_day`` / ``_west_day`` / ``_east_night`` /
-``_west_night`` for ``transit_3d``. ``delta_<name>_<anchor>`` gives one anchor as an offset from the
+for ``transit_2d``, ``_east_day`` / ``_west_day`` / ``_east_night`` /
+``_west_night`` for ``transit_3d``, and ``_c1`` / ``_c2`` for ``emission_1_5d``
+(two emitting columns, mixed by area). ``delta_<name>_<anchor>`` gives one anchor as an offset from the
 other: ``<name>_<anchor> = <name>_<other> + delta``.
 """
 
@@ -27,6 +28,8 @@ __all__ = [
     "WEST_DAY_TAG",
     "EAST_NIGHT_TAG",
     "WEST_NIGHT_TAG",
+    "C1_TAG",
+    "C2_TAG",
     "ANCHOR_TAGS",
     "OFFSET_VECTOR_KEY",
     "anchors_for",
@@ -35,6 +38,7 @@ __all__ = [
     "validate_limb_parameter_names",
     "split_limb_parameter_dict",
     "merge_limb_parameter_dict",
+    "stack_anchor_params",
     "get_limb_value",
     "jitter_param_name",
     "parse_offset_group_name",
@@ -49,11 +53,13 @@ LIMB_TAGS: tuple[str, str, str] = (JOINT_TAG, EAST_TAG, WEST_TAG)
 # Anchor tags of each tagged rt_scheme.
 EAST_DAY_TAG, WEST_DAY_TAG = "east_day", "west_day"
 EAST_NIGHT_TAG, WEST_NIGHT_TAG = "east_night", "west_night"
+C1_TAG, C2_TAG = "c1", "c2"
 # Anchor tags of each tagged rt_scheme (offsets are resolved in this order).
 ANCHOR_TAGS: Dict[str, tuple[str, ...]] = {
     "transit_1_5d": (EAST_TAG, WEST_TAG),
     "transit_2d": (DAY_TAG, NIGHT_TAG),
     "transit_3d": (EAST_DAY_TAG, WEST_DAY_TAG, EAST_NIGHT_TAG, WEST_NIGHT_TAG),
+    "emission_1_5d": (C1_TAG, C2_TAG),
 }
 # delta_<name>_<anchor> = <name>_<anchor> - <name>_<reference>. With two anchors the
 # reference is the other one; for 3D: west day from east day, each night from its day.
@@ -65,7 +71,7 @@ _DELTA_REFERENCE: Dict[str, tuple[str, ...]] = {
 }
 # Compound tags first so "_east_day" is not read as "_day".
 _ALL_TAGS = (EAST_DAY_TAG, WEST_DAY_TAG, EAST_NIGHT_TAG, WEST_NIGHT_TAG,
-             JOINT_TAG, EAST_TAG, WEST_TAG, DAY_TAG, NIGHT_TAG)
+             JOINT_TAG, EAST_TAG, WEST_TAG, DAY_TAG, NIGHT_TAG, C1_TAG, C2_TAG)
 OFFSET_VECTOR_KEY = "__offset_values__"
 
 
@@ -137,7 +143,7 @@ def validate_limb_parameter_names(names: Iterable[str], anchors: Sequence[str] =
 
     if untagged:
         raise ValueError(
-            f"Tagged transmission requires every YAML parameter to end in _joint or {label}. "
+            f"Tagged multi-column models require every YAML parameter to end in _joint or {label}. "
             f"Untagged parameter(s): {', '.join(sorted(untagged))}"
         )
     if foreign:
@@ -221,6 +227,21 @@ def merge_limb_parameter_dict(
     out = dict(joint)
     out.update(limb_specific)
     return out
+
+
+def stack_anchor_params(
+    params: Mapping[str, jnp.ndarray],
+    anchors: Sequence[str],
+) -> tuple[Dict[str, jnp.ndarray], Dict[str, jnp.ndarray]]:
+    """``(joint, columns)``: the joint parameters, and every anchor's full 1D parameter dict
+    (joint merged with its own) stacked on a leading column axis, in ``anchors`` order."""
+    joint, *per = split_limb_parameter_dict(params, anchors)
+    merged = [merge_limb_parameter_dict(joint, a) for a in per]
+    keys = set(merged[0])
+    if any(set(m) != keys for m in merged):
+        raise ValueError("All anchor columns must share identical parameter base names: "
+                         + "; ".join(str(sorted(set(m) ^ keys)) for m in merged))
+    return joint, {k: jnp.stack([jnp.asarray(m[k]) for m in merged]) for k in sorted(keys)}
 
 
 def get_limb_value(param_map: Mapping[str, object], base_name: str, limb: str) -> object:

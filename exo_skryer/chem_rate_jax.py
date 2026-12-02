@@ -287,8 +287,8 @@ class RateJAX:
     thermo : `~exo_skryer.chem_rate_jax.NASA9ThermoJAX`
         NASA-9 thermo evaluator created by `load_nasa9_cache`.
     C, N, O : float
-        Elemental abundances (number ratios relative to H₂, following the original
-        RATE conventions).
+        Elemental abundances (number ratios relative to H atoms, as RATE: the defaults are
+        about solar).
     fHe : float
         Helium fraction factor used to compute He from H-bearing species.
     """

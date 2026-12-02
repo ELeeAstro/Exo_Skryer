@@ -32,18 +32,40 @@ from .chem_fastchem_grid_jax import (
 from .vert_mu import _SPECIES_MASS, build_compute_mu
 
 
-# Solar reference abundances (relative to H) - Asplund et al. (2021)
-solar_H = 1.0
-solar_He = 10.0 ** (10.914 - 12.0)
-solar_N  = 10.0 ** (7.83  - 12.0)
-solar_C  = 10.0 ** (8.46  - 12.0)
-solar_O  = 10.0 ** (8.69  - 12.0)
-solar_Na  = 10.0 ** (6.22  - 12.0)
-solar_Si  = 10.0 ** (7.51  - 12.0)
-solar_S  = 10.0 ** (7.12  - 12.0)
-solar_Cl  = 10.0 ** (5.31  - 12.0)
-solar_K  = 10.0 ** (5.07  - 12.0)
-solar_Fe  = 10.0 ** (7.46  - 12.0)
+# Solar reference abundances - Amarsi & Grevesse (2026, arXiv:2608.23155), recommended present-day values,
+# exactly as FastChem/element_abundances/amarsi_grevesse_2026_full.dat (and so the FastChem grids).
+# log10 eps_X = log10(N_X / N_H) + 12, for every element in the table.
+SOLAR_LOG_EPS_AG26: dict[str, float] = {
+    "Al": 6.430, "Ar": 6.380, "C": 8.470, "Ca": 6.300, "Cl": 5.310, "Co": 4.940, "Cr": 5.650, "Cu": 4.180,
+    "F": 4.400, "Fe": 7.460, "Ge": 3.620, "H": 12.000, "He": 10.934, "K": 5.070, "Mg": 7.560, "Mn": 5.470,
+    "N": 7.840, "Na": 6.220, "Ne": 8.070, "Ni": 6.200, "O": 8.700, "P": 5.350, "S": 7.060, "Si": 7.550,
+    "Ti": 4.970, "V": 3.900, "Zn": 4.560, "Li": 0.960, "Be": 1.210, "B": 2.700, "Sc": 3.130, "Ga": 3.020,
+    "As": 2.290, "Se": 3.320, "Br": 2.550, "Kr": 3.190, "Rb": 2.340, "Sr": 2.840, "Y": 2.290, "Zr": 2.590,
+    "Nb": 1.470, "Mo": 1.880, "Ru": 1.750, "Rh": 1.060, "Pd": 1.570, "Ag": 1.150, "Cd": 1.660, "In": 0.800,
+    "Sn": 2.020, "Sb": 1.010, "Te": 2.140, "Xe": 2.260, "Cs": 1.030, "Ba": 2.270, "La": 1.120, "Ce": 1.580,
+    "Pr": 0.750, "Nd": 1.420, "Sm": 0.950, "Eu": 0.490, "Gd": 1.080, "Tb": 0.310, "Dy": 1.100, "Ho": 0.480,
+    "Er": 0.930, "Tm": 0.110, "Yb": 0.850, "Lu": 0.100, "Hf": 0.860, "Ta": -0.140, "W": 0.790, "Re": 0.290,
+    "Os": 1.310, "Ir": 1.320, "Pt": 1.600, "Au": 0.910, "Hg": 1.040, "Tl": 0.920, "Pb": 1.950, "Bi": 0.610,
+    "Th": 0.030, "U": -0.520,
+}
+# Number per H atom, by element.
+SOLAR_AG26: dict[str, float] = {e: 10.0 ** (v - 12.0) for e, v in SOLAR_LOG_EPS_AG26.items()}
+
+solar_H = SOLAR_AG26["H"]
+solar_He = SOLAR_AG26["He"]
+solar_N = SOLAR_AG26["N"]
+solar_C = SOLAR_AG26["C"]
+solar_O = SOLAR_AG26["O"]
+solar_Na = SOLAR_AG26["Na"]
+solar_Si = SOLAR_AG26["Si"]
+solar_S = SOLAR_AG26["S"]
+solar_Cl = SOLAR_AG26["Cl"]
+solar_K = SOLAR_AG26["K"]
+solar_Fe = SOLAR_AG26["Fe"]
+
+# H atoms per molecule of the RATE (CE_rate_jax) species.
+_RATE_H_ATOMS: dict[str, int] = {"H2O": 2, "CH4": 4, "CO": 0, "CO2": 0, "NH3": 3, "C2H2": 2, "C2H4": 4,
+                                 "HCN": 1, "N2": 0, "H2": 2, "H": 1, "He": 0}
 
 solar_H2 = solar_H/2.0
 solar_He_H2 = solar_He/solar_H2 
@@ -269,11 +291,8 @@ def _element_budgets_from_params(params: Dict[str, jnp.ndarray]) -> jnp.ndarray:
     return jnp.asarray(vals, dtype=jnp.float64)
 
 
-# Solar abundances (number relative to H) available to the atmodeller backend, by element.
-_ATMODELLER_SOLAR: dict[str, float] = {
-    "H": solar_H, "He": solar_He, "C": solar_C, "N": solar_N, "O": solar_O, "Na": solar_Na,
-    "Si": solar_Si, "S": solar_S, "Cl": solar_Cl, "K": solar_K, "Fe": solar_Fe,
-}
+# Solar abundances (number relative to H) available to the atmodeller backend: every AG26 element.
+_ATMODELLER_SOLAR: dict[str, float] = SOLAR_AG26
 
 # atmodeller solver settings that can be set from the YAML ``atmodeller.solver`` block.
 ATMODELLER_SOLVER_KEYS: tuple[str, ...] = ("atol", "rtol", "max_steps", "max_starts", "jac", "best_so_far")
@@ -694,12 +713,12 @@ def CE_rate_jax(
     # Solve chemical equilibrium profile
     vmr_lay = rate.solve_profile(T_lay, p_lay / bar)
 
-    # Scale Na and K by metallicity, add as constant profiles, then renormalise
-    vmr_Na = solar_Na * (10.0 ** metallicity)
-    vmr_K  = solar_K  * (10.0 ** metallicity)
-    n_lay = T_lay.shape[0]
-    vmr_lay['Na'] = jnp.full((n_lay,), vmr_Na)
-    vmr_lay['K']  = jnp.full((n_lay,), vmr_K)
+    # Na and K: solar times 10^M_to_H per H atom, converted to number fractions with the H atoms per molecule
+    # of the RATE solution (~1.7 in an H2/He gas), then everything renormalised.
+    h_per_molecule = sum(_RATE_H_ATOMS[sp] * v for sp, v in vmr_lay.items())  # (nlay,)
+    scale = 10.0 ** metallicity
+    vmr_lay['Na'] = solar_Na * scale * h_per_molecule
+    vmr_lay['K'] = solar_K * scale * h_per_molecule
     total = jnp.sum(jnp.stack(list(vmr_lay.values())), axis=0)  # (nlay,)
     vmr_lay = {sp: v / total for sp, v in vmr_lay.items()}
 

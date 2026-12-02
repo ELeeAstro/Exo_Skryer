@@ -14,7 +14,7 @@ Composition convention (Chemulator's, not the FastChem grid's):
 
 Parameters: only Chemulator's own inputs. ``M_to_H`` [dex] and ``C_to_O`` (absolute) are required;
 ``S_to_O`` and ``N_to_O`` (absolute) are taken from the parameters if present, otherwise from the
-``chemulator`` config block (default: the Asplund 2009 solar values 0.027 and 0.14 used by Chemulator).
+``chemulator`` config block (default: the Amarsi & Grevesse 2026 solar values 10^(7.06 - 8.70) and 10^(7.84 - 8.70)).
 
 The kernel is pure JAX: it can be jitted and differentiated (inputs outside the training domain are
 clamped to its edge when ``clamp`` is true, which zeroes the gradient there).
@@ -32,6 +32,7 @@ from typing import Dict
 import jax.numpy as jnp
 
 from exo_skryer.data_constants import bar
+from exo_skryer.vert_chem import solar_N, solar_O, solar_S
 
 __all__ = [
     "load_chemulator_cache",
@@ -40,8 +41,8 @@ __all__ = [
     "CE_chemulator",
 ]
 
-SOLAR_S_TO_O = 0.027   # Asplund et al. 2009, as quoted by Chemulator
-SOLAR_N_TO_O = 0.14
+SOLAR_S_TO_O = solar_S / solar_O  # Amarsi & Grevesse 2026: 10^(7.06 - 8.70) = 0.02291
+SOLAR_N_TO_O = solar_N / solar_O  # Amarsi & Grevesse 2026: 10^(7.84 - 8.70) = 0.1380
 
 
 @dataclass(frozen=True)

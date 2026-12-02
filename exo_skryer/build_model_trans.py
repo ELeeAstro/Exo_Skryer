@@ -63,7 +63,7 @@ from .build_common import (
 from .data_constants import bar
 from .instru_convolve import apply_response_functions_cached, get_bandpass_cache
 from .vert_mu import compute_mu
-from .limb_asymmetry import ANCHOR_TAGS, merge_limb_parameter_dict, split_limb_parameter_dict
+from .limb_asymmetry import ANCHOR_TAGS, stack_anchor_params
 from .RT_trans_core_ck import column_dtau_ck, column_dtau_ck_trans, sector_dR2_ro, _get_ck_weights
 from .RT_trans_core_os import RT_PRECISIONS, column_dtau_os, sector_dR2
 from .RT_trans_geometry import FULL_CHORD, SECTOR_LOOPS, azimuth_weights, day_night_slices, insert_zone_edge
@@ -87,13 +87,7 @@ def _anchor_params(geometry: str, params: Dict[str, jnp.ndarray]):
     """(joint params, parameters of every anchor column stacked on a leading axis)."""
     if geometry == "1d":
         return params, tree_util.tree_map(lambda x: jnp.asarray(x)[None], params)
-    joint, *anchors = split_limb_parameter_dict(params, ANCHOR_TAGS[f"transit_{geometry}"])
-    merged = [merge_limb_parameter_dict(joint, a) for a in anchors]
-    keys = set(merged[0])
-    if any(set(m) != keys for m in merged):
-        raise ValueError("All anchor columns must share identical parameter base names: "
-                         + "; ".join(str(sorted(set(m) ^ keys)) for m in merged))
-    return joint, {k: jnp.stack([jnp.asarray(m[k]) for m in merged]) for k in sorted(keys)}
+    return stack_anchor_params(params, ANCHOR_TAGS[f"transit_{geometry}"])
 
 
 def _interp_columns(anchor: Dict, w: jnp.ndarray, prof: Dict):

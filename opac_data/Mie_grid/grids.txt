@@ -1,0 +1,31 @@
+# Optics grids shipped with Exo_Skryer: one n,k table name per line (nk_data/<name>.txt).
+# Each becomes opac_data/cld/<name, lower case>_optics_grid.zarr.zip (make_grids.sh).
+# Where nk_data has two forms of a material both are made; the source is in each grid's attributes.
+
+# Silicates and oxides
+SiO2                # alpha-quartz (crystalline, 928 K): Zeidler et al. (2013), Palik (1985)
+SiO2_amorph         # amorphous, 300 K: Henning & Mutschke (1997)
+SiO                 # Philipp (1985) in Palik
+MgSiO3              # enstatite (glassy): Dorschner et al. (1995)
+MgSiO3_amorph       # amorphous (sol-gel): Jaeger et al. (2003)
+Mg2SiO4             # forsterite (crystalline, 295 K): Suto et al. (2006)
+Mg2SiO4_amorph      # amorphous (sol-gel): Jaeger et al. (2003)  [the Ringberg runs' grid]
+Al2O3               # amorphous: Begemann et al. (1997)
+CaTiO3              # Posch et al. (2003), Ueda et al.
+TiO2                # rutile (crystalline): Ribarsky (1985), Zeidler et al. (2011)
+TiO2_anatase        # anatase: Zeidler et al. (2011)
+
+# Metals
+Fe                  # Lynch & Hunter (1991) in Palik (conducting)
+
+# Salts and sulphides
+KCl                 # Palik (1985), Querry (1987)
+Na2S
+MnS
+ZnS                 # sphalerite: Palik (1985), Querry (1987)
+
+# Ices
+H2O
+NH3
+NH4SH               # NEMESIS refindex.f
+CH4                 # methane ice (90 K): Martonchik & Orton (1994)

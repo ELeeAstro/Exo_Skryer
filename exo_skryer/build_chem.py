@@ -897,8 +897,8 @@ def init_chemulator(cfg: Any, exp_dir: Path) -> None:
 
         chemulator:
           model: path/to/model.npz   # default: the model packaged with chemulator
-          s_to_o: 0.027              # used when no S_to_O parameter is given
-          n_to_o: 0.14               # used when no N_to_O parameter is given
+          s_to_o: 0.02291            # default AG26 10^(7.06-8.70); used when no S_to_O parameter
+          n_to_o: 0.13804            # default AG26 10^(7.84-8.70); used when no N_to_O parameter
           clamp: true                # clamp inputs to the training domain
           source: bundled            # bundled (emulators.chemulator) | installed (upstream package)
 

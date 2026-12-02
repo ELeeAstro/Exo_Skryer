@@ -38,11 +38,11 @@ ensuring :math:`\sum_i X_i = 1`:
    X_{\rm He} = X_{\rm H_2}\,\frac{X_{\rm He}}{X_{\rm H_2}},
 
 where the He to H\ :sub:`2` ratio is fixed at the solar value from
-`Asplund et al. (2021) <https://ui.adsabs.harvard.edu/abs/2021A%26A...653A.141A>`_:
+`Amarsi & Grevesse (2026) <https://arxiv.org/abs/2608.23155>`_:
 
 .. math::
 
-   \frac{X_{\rm He}}{X_{\rm H_2}} = 0.164.
+   \frac{X_{\rm He}}{X_{\rm H_2}} = 0.172.
 
 Atomic H and Free-Electron Fraction
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -61,11 +61,11 @@ with the background filler fraction
 
    X_{\rm bg} = 1 - \sum_{i,\,i \neq {\rm He,\,H_2,\,H}}^{n} X_i,
 
-and the solar He/H ratio from `Asplund et al. (2021) <https://ui.adsabs.harvard.edu/abs/2021A%26A...653A.141A>`_:
+and the solar He/H ratio from `Amarsi & Grevesse (2026) <https://arxiv.org/abs/2608.23155>`_:
 
 .. math::
 
-   \epsilon_{\rm He} = \frac{{\rm He}}{{\rm H}} = 0.082.
+   \epsilon_{\rm He} = \frac{{\rm He}}{{\rm H}} = 0.086.
 
 Defining :math:`N_{\rm H}` as the dimensionless abundance of hydrogen nuclei in the filler,
 
@@ -222,6 +222,9 @@ Chemical Equilibrium with rate JAX
 
 We can also use the semi-analytical chemical equilibrium scheme, Reliable Analytic Thermochemical Equilibrium (rate), from `Cubillos et al (2019) <https://ui.adsabs.harvard.edu/abs/2019ApJ...872..111C/abstract>`_.
 This was converted into JAX compatible python from the original python code found on `GitHub <https://github.com/pcubillos/rate>`_.
+O and N are solar (Amarsi & Grevesse 2026) times ``10**M_to_H`` and C is ``C_to_O`` times O; Na and K
+are added at solar times ``10**M_to_H`` per H atom (converted to volume mixing ratios with the H atoms
+per molecule of the solution).
 
 .. plot::
    :include-source:
@@ -347,8 +350,12 @@ explicit network of gas species.
 The chemistry key is ``atmodeller``.
 
 Element budgets: H and He are solar and fixed; every other element of the network is solar
-(Asplund et al. 2021) times ``10**M_to_H``, except carbon, which is ``C_to_O`` times that
-oxygen. Species are returned under their names without ``_g`` (``NH3``, ``HCN``). Each layer
+(Amarsi & Grevesse 2026) times ``10**M_to_H``, except carbon, which is ``C_to_O`` times that
+oxygen. Every element of the Amarsi & Grevesse (2026) table has a solar value
+(``exo_skryer.vert_chem.SOLAR_AG26``), so the network may use any gas species atmodeller has
+thermodynamic data for (e.g. ``SiO_g``, ``TiO_g``, ``Fe_g``, ``Mg_g``, ``H2S_g``, ``HCl_g``, ``Ne_g``,
+``Ar_g``; not VO, PH3, KCl or NaCl). The network is gas only: no condensation, so refractory
+species keep their full budget. Species are returned under their names without ``_g`` (``NH3``, ``HCN``). Each layer
 starts from atmodeller's element-potential guess; a layer that is not solved after
 ``max_starts`` attempts is returned as NaN, so the likelihood rejects that point.
 
@@ -442,8 +449,8 @@ are clamped to its edge when ``clamp`` is true.
 
    chemulator:            # optional
      model: default       # or a path to another Chemulator .npz model
-     s_to_o: 0.027        # used when there is no S_to_O parameter
-     n_to_o: 0.14         # used when there is no N_to_O parameter
+     s_to_o: 0.02291      # default (AG26 solar); used when there is no S_to_O parameter
+     n_to_o: 0.13804      # default (AG26 solar); used when there is no N_to_O parameter
      clamp: true
      source: bundled      # or installed: use an installed upstream chemulator package
 
