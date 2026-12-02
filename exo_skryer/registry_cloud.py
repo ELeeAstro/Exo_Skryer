@@ -332,6 +332,13 @@ def read_cloud_nk(path: str | Path, wl_master: np.ndarray) -> tuple[np.ndarray, 
         n = n[order]
         k = k[order]
 
+    # Average rows that share a wavelength (overlapping source datasets)
+    wl, inv = np.unique(wl, return_inverse=True)
+    if wl.size != n.size:
+        counts = np.bincount(inv)
+        n = np.bincount(inv, weights=n) / counts
+        k = np.bincount(inv, weights=k) / counts
+
     wl_master = np.asarray(wl_master, dtype=np.float64)
     if wl_master.ndim != 1 or not np.all(np.diff(wl_master) > 0):
         raise ValueError("wl_master must be a 1D strictly-increasing wavelength grid.")
