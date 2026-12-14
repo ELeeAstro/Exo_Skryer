@@ -118,7 +118,8 @@ def compute_cia_opacity(state: Dict[str, jnp.ndarray], opac: Dict[str, jnp.ndarr
     log_t_layers = jnp.log10(layer_temperatures)
     t_interp = t_interp_scheme(state)
 
-    weights_nd2_over_rho = (number_density**2 / density)  # (nlay,)
+    # n^2 / rho in log10: n^2 (~1e40 cm^-6 at depth) exceeds float32 range
+    log_nd2_over_rho = 2.0 * jnp.log10(number_density) - jnp.log10(density)   # (nlay,)
     low = opac_dtype(state) == jnp.float32          # float32 RT (physics.rt_precision)
     out = jnp.zeros((layer_count, wavelengths.shape[0]), dtype=jnp.float32 if low else jnp.float64)
 
@@ -142,17 +143,15 @@ def compute_cia_opacity(state: Dict[str, jnp.ndarray], opac: Dict[str, jnp.ndarr
         tiny = jnp.array(-199.0, dtype=s_interp.dtype)
         s_interp = jnp.where(below_min[:, None], tiny, s_interp)
 
+        # kappa = f_A f_B 10^(log10 sigma + log10(n^2 / rho)), in log10 (factors exceed float32 range)
+        # VMRs multiply linearly: kappa and gradient exact for zero VMR
         pair_weight = vmr_stack[pair_i[i]] * vmr_stack[pair_j[i]]  # (nlay,)
-        normalization = pair_weight * weights_nd2_over_rho  # (nlay,)
         if low:
-            # sigma (~1e-46 cm^5) is below the float32 range, kappa is not: fold the per-layer
-            # factor into the exponent (added in float64, then float32 exp). The floor keeps
-            # log10 and its gradient finite for a zero VMR (kappa is then 0).
-            log_norm = jnp.log10(jnp.maximum(normalization, 1e-300))
-            x = (s_interp.astype(jnp.float64) + log_norm[:, None]).astype(jnp.float32)
-            return acc + jnp.exp(_LN10 * x)
-        sigma_val = jnp.exp(_LN10 * s_interp.astype(jnp.float64))  # (nlay, nwl)
-        return acc + normalization[:, None] * sigma_val
+            # Exponent in state precision, exp in float32
+            x = (s_interp.astype(log_nd2_over_rho.dtype) + log_nd2_over_rho[:, None]).astype(jnp.float32)
+            return acc + pair_weight.astype(jnp.float32)[:, None] * jnp.exp(_LN10 * x)
+        x = s_interp.astype(log_nd2_over_rho.dtype) + log_nd2_over_rho[:, None]
+        return acc + pair_weight[:, None] * jnp.exp(_LN10 * x)
 
     # Unrolled at trace time (pair count is static); the barrier keeps pairs
     # sequential so only one (nlay, nwl) term is live at a time (see opacity_line).

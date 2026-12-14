@@ -296,12 +296,17 @@ def run_nested_nautilus(
         filepath=filepath_use,
         resume=resume,
     )
+    checkpoint_existed = Path(filepath_use).exists()
     try:
         sampler = Sampler(**sampler_kwargs)
     except TypeError:
         # Compatibility fallback for versions without pass_dict.
         sampler_kwargs.pop("pass_dict", None)
         sampler = Sampler(**sampler_kwargs)
+    # Calls in the loaded checkpoint (> 0 only if one was loaded)
+    n_like_resumed = int(getattr(sampler, "n_like", 0) or 0)
+    resumed = bool(resume and checkpoint_existed and n_like_resumed > 0)
+    print(f"[Nautilus] {'resumed from checkpoint at ' + format(n_like_resumed, ',') + ' calls' if resumed else 'fresh start'}")
 
     run_kwargs: Dict[str, Any] = dict(
         f_live=f_live,
@@ -369,7 +374,9 @@ def run_nested_nautilus(
         "f_live": f_live,
         "n_shell": n_shell,
         "checkpoint_file": filepath_use,
-        "resumed": resume,
+        "resume_requested": resume,
+        "resumed": resumed,                   # checkpoint loaded
+        "n_like_resumed": n_like_resumed,     # calls in checkpoint (included in n_like)
     }
 
     if verbose:

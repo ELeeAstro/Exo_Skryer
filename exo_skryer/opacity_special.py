@@ -11,6 +11,9 @@ import jax.numpy as jnp
 
 from .aux_functions import interp_table_axis, t_interp_scheme
 
+# exp(_LN10 * x): faster than 10.0 ** x on large arrays
+_LN10 = 2.302585092994046
+
 __all__ = [
     "zero_special_opacity",
     "compute_hminus_bf_opacity",
@@ -196,10 +199,10 @@ def compute_hminus_ff_opacity(state: Dict[str, jnp.ndarray], opac: Dict[str, jnp
     sigma_log = opac["hminus_ff_log10_sigma"]
     log_temperature_grid = opac["hminus_log10_temperature_grid"]
     temperature_grid = opac["hminus_temperature_grid"]
-    sigma_values = 10.0 ** _interpolate_logsigma_1d(
+    log_sigma = _interpolate_logsigma_1d(
         sigma_log, log_temperature_grid, temperature_grid, layer_temperatures,
         t_interp_scheme(state),
-    ).astype(jnp.float64)
+    )
 
     if "e-" in layer_vmr:
         vmr_e = jnp.broadcast_to(layer_vmr["e-"], (layer_count,))
@@ -213,8 +216,11 @@ def compute_hminus_ff_opacity(state: Dict[str, jnp.ndarray], opac: Dict[str, jnp
         vmr_e = jnp.broadcast_to(10.0 ** params["log_10_ne_over_ntot"], (layer_count,))
         vmr_e = jnp.clip(vmr_e, 0.0, 1.0)
     vmr_h = jnp.broadcast_to(layer_vmr["H"], (layer_count,))
-    normalization = (vmr_e * vmr_h) * ((number_density**2) / density)
-    return normalization[:, None] * sigma_values
+    # kappa = f_e f_H 10^(log10 sigma + log10(n^2 / rho)), in log10 as sigma and n^2 exceed float32 range
+    # VMRs multiply linearly: kappa and gradient exact for zero VMR
+    log_nd2_over_rho = 2.0 * jnp.log10(number_density) - jnp.log10(density)   # (nlay,)
+    x = log_sigma.astype(log_nd2_over_rho.dtype) + log_nd2_over_rho[:, None]
+    return (vmr_e * vmr_h)[:, None] * jnp.exp(_LN10 * x)
 
 
 def compute_special_opacity(state: Dict[str, jnp.ndarray], opac: Dict[str, jnp.ndarray], params: Dict[str, jnp.ndarray]) -> jnp.ndarray:

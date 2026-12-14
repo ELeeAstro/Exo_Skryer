@@ -69,6 +69,8 @@ params:
 sampling:
   engine: nautilus
   nautilus:
+    filepath: nautilus_checkpoint.hdf5   # checkpoint in this run folder
+    resume: true            # continue from the checkpoint if one exists (resubmit after the 24 h limit)
     n_live: 1000
     f_live: 0.0952        # = dynesty dlogz 0.1 (1 - exp(-0.1))
     n_shell: 1
@@ -79,6 +81,8 @@ sampling:
     seed: 42
 
 runtime:
-  platform: cpu
-  cuda_visible_devices: 0
-  threads: 12
+  platform: cpu                 # cpu | cuda | rocm (GPU: pixi run -e cuda / -e rocm)
+  rocm_visible_devices: "0"
+  preallocate: false
+  mem_fraction: 1.0
+  threads: 1

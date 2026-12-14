@@ -57,7 +57,7 @@ def _quantiles(samples: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--config", default="retrieval_config.yaml")
+    ap.add_argument("--config", default="retrieval_rcb_1p5D_agn.yaml")
     ap.add_argument("--posterior", default="posterior.nc")
     ap.add_argument("--output", default="bestfit_limb_spectra.png")
     ap.add_argument("--max-samples", type=int, default=500)
@@ -67,6 +67,8 @@ def main() -> None:
 
     config_path = Path(args.config).resolve()
     exp_dir = config_path.parent
+    # Run outputs: next to retrieval_config.yaml, or in <name>/ for retrieval_<name>.yaml
+    out_dir = exp_dir if config_path.stem == "retrieval_config" else exp_dir / config_path.stem.removeprefix("retrieval_")
     repo_root = (exp_dir / "../..").resolve()
     if str(repo_root) not in sys.path:
         sys.path.insert(0, str(repo_root))
@@ -83,7 +85,7 @@ def main() -> None:
     from exo_skryer.read_stellar import read_stellar_spectrum
 
     cfg = read_yaml(config_path)
-    posterior_path = exp_dir / args.posterior
+    posterior_path = out_dir / args.posterior
     posterior_ds = az.from_netcdf(posterior_path).posterior
     param_draws, n_total = _build_param_draws_from_posterior(posterior_ds, getattr(cfg, "params", []))
 
@@ -133,7 +135,7 @@ def main() -> None:
     west_hq16, west_hq50, west_hq84 = _quantiles(west_hires * 100.0)
 
     np.savez_compressed(
-        exp_dir / "bestfit_limb_spectra_quantiles.npz",
+        out_dir / "bestfit_limb_spectra_quantiles.npz",
         draw_idx=idx,
         lam_east=obs["wl_east"],
         lam_west=obs["wl_west"],
@@ -216,8 +218,8 @@ def main() -> None:
     axes[1].set_xlabel("Wavelength [µm]", fontsize=14)
     fig.tight_layout()
 
-    out_png = exp_dir / args.output
-    out_pdf = exp_dir / (Path(args.output).stem + ".pdf")
+    out_png = out_dir / args.output
+    out_pdf = out_dir / (Path(args.output).stem + ".pdf")
     fig.savefig(out_png, dpi=300)
     fig.savefig(out_pdf)
 

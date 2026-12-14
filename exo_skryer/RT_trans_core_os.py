@@ -17,7 +17,8 @@ Conventions
 - D = (R_base^2 + sum_i area_i (1 - T_i)) / R_s^2.
 
 Geometry is chosen in the YAML with ``physics.rt_scheme``: ``transit_1d`` or
-``transit_1_5d`` (``transit_2d``/``transit_3d`` are planned).
+``transit_1_5d``; ``transit_1_5d_map``, ``transit_2d`` and ``transit_3d`` use the sector functions
+below (``build_model_trans``).
 """
 
 from __future__ import annotations

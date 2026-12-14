@@ -222,7 +222,9 @@ Chemical Equilibrium with rate JAX
 
 We can also use the semi-analytical chemical equilibrium scheme, Reliable Analytic Thermochemical Equilibrium (rate), from `Cubillos et al (2019) <https://ui.adsabs.harvard.edu/abs/2019ApJ...872..111C/abstract>`_.
 This was converted into JAX compatible python from the original python code found on `GitHub <https://github.com/pcubillos/rate>`_.
-O and N are solar (Amarsi & Grevesse 2026) times ``10**M_to_H`` and C is ``C_to_O`` times O; Na and K
+N is solar (Amarsi & Grevesse 2026) times ``10**M_to_H``; C and O follow ``physics.co_convention``
+(default ``o_fixed``, as FastChem and VULCAN: O solar times ``10**M_to_H`` and C ``C_to_O`` times O;
+``co_total``: the scaled solar C + O total split by ``C_to_O``); Na and K
 are added at solar times ``10**M_to_H`` per H atom (converted to volume mixing ratios with the H atoms
 per molecule of the solution).
 
@@ -302,6 +304,11 @@ Interpolation is performed in log-space coordinates
 grids and log10 NPZ grids. VMR and MMW tables are interpolated in log10 space
 and converted back to linear values.
 
+The grid fixes the C/O convention: ``FastChem/Generate_FastChem_grids_v2.py --kind MH_CO``
+builds ``o_fixed`` grids (C = C/O times the scaled O; the default convention, as FastChem and
+VULCAN) and ``--kind MH_COtot`` ``co_total`` ones (the scaled C + O total split by C/O); ``--log-co-min -2`` extends the
+C/O axis down to 0.01. The grid's convention is checked against ``physics.co_convention``.
+
 The interpolation is tensor-product PCHIP (monotone piecewise-cubic Hermite) by
 default, set with ``fastchem_grid_jax.solver.interp``: ``pchip`` (default) or
 ``linear``. PCHIP does not overshoot and has continuous first derivatives (smooth
@@ -350,8 +357,9 @@ explicit network of gas species.
 The chemistry key is ``atmodeller``.
 
 Element budgets: H and He are solar and fixed; every other element of the network is solar
-(Amarsi & Grevesse 2026) times ``10**M_to_H``, except carbon, which is ``C_to_O`` times that
-oxygen. Every element of the Amarsi & Grevesse (2026) table has a solar value
+(Amarsi & Grevesse 2026) times ``10**M_to_H``; C and O then follow ``physics.co_convention``
+(default ``o_fixed``, as FastChem and VULCAN: carbon is ``C_to_O`` times that oxygen;
+``co_total``: the scaled C + O total split by ``C_to_O``). Every element of the Amarsi & Grevesse (2026) table has a solar value
 (``exo_skryer.vert_chem.SOLAR_AG26``), so the network may use any gas species atmodeller has
 thermodynamic data for (e.g. ``SiO_g``, ``TiO_g``, ``Fe_g``, ``Mg_g``, ``H2S_g``, ``HCl_g``, ``Ne_g``,
 ``Ar_g``; not VO, PH3, KCl or NaCl). The network is gas only: no condensation, so refractory

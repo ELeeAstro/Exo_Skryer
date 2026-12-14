@@ -21,13 +21,14 @@ __all__ = [
     "hopf_function",
     "isothermal",
     "Barstow",
+    "strat_rcb",
+    "STRAT_RCB_PARAMS",
     "Milne",
     "Modified_Milne",
     "Guillot",
     "Modified_Guillot",
     "MandS",
     "picket_fence",
-    "dry_convective_adjustment"
 ]
 
 
@@ -131,6 +132,40 @@ def Barstow(p_lev: jnp.ndarray, params: Dict[str, jnp.ndarray]) -> Tuple[jnp.nda
     T_adiabat = T_strat * (p_for_adiabat / p1) ** kappa
     T_deep = T_strat * (p2 / p1) ** kappa
     T_lev = jnp.where(p_lev <= p1, T_strat, jnp.where(p_lev <= p2, T_adiabat, T_deep))
+    T_lay = 0.5 * (T_lev[:-1] + T_lev[1:])
+    return T_lev, T_lay
+
+STRAT_RCB_PARAMS = ("T_strat", "T_deep", "log_10_p_strat", "log_10_p_rcb")
+
+
+def strat_rcb(p_lev: jnp.ndarray, params: Dict[str, jnp.ndarray]) -> Tuple[jnp.ndarray, jnp.ndarray]:
+    """Isothermal stratosphere joined to a deep adiabat at the radiative-convective boundary (RCB).
+
+    Barstow-like, anchored at the RCB so the deep atmosphere can be shared between columns
+    (multi-D: ``T_deep``, ``log_10_p_strat``, ``log_10_p_rcb`` with ``_joint``):
+
+    - p <= p_strat: isothermal ``T_strat``;
+    - p_strat < p < p_rcb: linear in log p, ``T_strat`` -> ``T_deep``;
+    - p >= p_rcb: dry adiabat ``T_deep (p / p_rcb)^kappa``.
+
+    Linear in (T_strat, T_deep) at fixed p, so mixing two columns (two-profile field scheme)
+    equals the profile of the mixed parameters.
+
+    Parameters
+    ----------
+    params : dict
+        ``T_strat`` [K], ``T_deep`` [K] (temperature at the RCB), ``log_10_p_strat`` [bar],
+        ``log_10_p_rcb`` [bar] (> log_10_p_strat); optional ``kappa_ad`` (R / c_p, default 2/7).
+    """
+    T_strat, T_deep = params["T_strat"], params["T_deep"]
+    lp1, lp2 = params["log_10_p_strat"], params["log_10_p_rcb"]
+    kappa = params.get("kappa_ad", 2.0 / 7.0)
+    lp = jnp.log10(jnp.maximum(p_lev / bar, 1e-300))
+    # Guard p_rcb <= p_strat: ramp becomes a step, avoids 0/0 (NaN gradients)
+    x = jnp.clip((lp - lp1) / jnp.maximum(lp2 - lp1, 1e-6), 0.0, 1.0)
+    T_ramp = T_strat + x * (T_deep - T_strat)
+    T_adiabat = T_deep * 10.0 ** (kappa * jnp.maximum(lp - lp2, 0.0))
+    T_lev = jnp.where(lp >= lp2, T_adiabat, T_ramp)
     T_lay = 0.5 * (T_lev[:-1] + T_lev[1:])
     return T_lev, T_lay
 
@@ -621,80 +656,3 @@ def _picket_fence_T_lev(p_lev: jnp.ndarray, params: Dict[str, jnp.ndarray], log_
     T_lev = (3.0 * T_int**4 / 4.0) * (tau_ir + A_pf + B_pf * jnp.exp(-tau_ir / tau_lim)) \
         + (3.0 * T_eq**4 / 4.0) * 4.0*f * (C_pf + D_pf * jnp.exp(-tau_ir / tau_lim) + E_pf * jnp.exp(-gv * tau_ir))
     return T_lev**0.25
-
-def dry_convective_adjustment(T_lay: jnp.ndarray, p_lay: jnp.ndarray, p_lev: jnp.ndarray, kappa: float, max_iter: int = 10, tol: float = 1e-6) -> jnp.ndarray:
-    """Apply dry convective adjustment to a temperature profile.
-
-    This function iteratively adjusts a temperature profile to ensure it is
-    convectively stable, preserving total enthalpy.
-
-    Parameters
-    ----------
-    T_lay : `~jax.numpy.ndarray`, shape (nlay,)
-        Initial layer temperatures in Kelvin.
-    p_lay : `~jax.numpy.ndarray`, shape (nlay,)
-        Layer pressures.
-    p_lev : `~jax.numpy.ndarray`, shape (nlay+1,)
-        Level pressures.
-    kappa : float
-        Adiabatic index (R/cp).
-    max_iter : int, optional
-        Maximum number of adjustment iterations.
-    tol : float, optional
-        Tolerance for the stability check.
-
-    Returns
-    -------
-    T_lay_adj : `~jax.numpy.ndarray`, shape (nlay,)
-        Convectively adjusted layer temperature profile in Kelvin.
-    """
-    nlay = T_lay.shape[0]
-
-    # Calculate pressure differences (layer thicknesses)
-    d_p = p_lev[1:] - p_lev[:-1]
-
-    def adjust_pair(T_work, i1, i2):
-        """Adjust a pair of layers if convectively unstable."""
-        pfact = (p_lay[i1] / p_lay[i2]) ** kappa
-
-        # Check convective stability: T(i) should be >= T(i+1) * pfact
-        is_unstable = T_work[i1] < (T_work[i2] * pfact - tol)
-
-        # Mass-weighted average temperature
-        Tbar = (d_p[i1] * T_work[i1] + d_p[i2] * T_work[i2]) / (d_p[i1] + d_p[i2])
-
-        # New temperatures after adjustment (conserves enthalpy)
-        T_new_i2 = (d_p[i1] + d_p[i2]) * Tbar / (d_p[i2] + pfact * d_p[i1])
-        T_new_i1 = T_new_i2 * pfact
-
-        # Update only if unstable
-        T_updated = jnp.where(
-            is_unstable,
-            T_work.at[i1].set(T_new_i1).at[i2].set(T_new_i2),
-            T_work
-        )
-
-        return T_updated
-
-    def single_iteration(T_curr, _):
-        """One full iteration: downward pass + upward pass."""
-
-        # Downward pass (from top to bottom: i=0 to nlay-2)
-        def downward_body(i, T_work):
-            return adjust_pair(T_work, i, i + 1)
-
-        T_after_down = jax.lax.fori_loop(0, nlay - 1, downward_body, T_curr)
-
-        # Upward pass (from bottom to top: i=nlay-2 to 0)
-        def upward_body(i, T_work):
-            idx = nlay - 2 - i
-            return adjust_pair(T_work, idx, idx + 1)
-
-        T_after_up = jax.lax.fori_loop(0, nlay - 1, upward_body, T_after_down)
-
-        return T_after_up, None
-
-    # Run max_iter iterations (no early exit in JAX scan)
-    T_adjusted, _ = jax.lax.scan(single_iteration, T_lay, None, length=max_iter)
-
-    return T_adjusted

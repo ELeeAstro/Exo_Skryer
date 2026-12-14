@@ -59,7 +59,7 @@ an activated shell:
 
 .. code-block:: bash
 
-   pixi run retrieval experiments/<experiment>/retrieval_config.yaml
+   pixi run retrieval experiments/<experiment>/retrieval_config.yaml   # or retrieval_<name>.yaml (outputs in <name>/)
    pixi shell                  # activated shell; leave with `exit`
 
 The environments defined in ``pyproject.toml`` (all Python 3.14) are:

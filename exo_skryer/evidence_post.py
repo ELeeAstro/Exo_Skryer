@@ -44,7 +44,7 @@ __all__ = [
     "pareto_k",
 ]
 
-_FLOORED = -1e250  # below this, the likelihood hit LOG_FLOOR
+_FLOORED = -1e29  # below this, ln L hit its floor (LOG_FLOOR, or -1e30 in float32)
 _PARETO_K_LIMIT = 0.7
 
 

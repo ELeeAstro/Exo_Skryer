@@ -86,6 +86,6 @@ params:
   - { name: cld_sigma,         dist: delta, value: 1.0,  transform: identity, init: 1.0 }
 
 runtime:
-  platform: cpu
+  platform: cpu                 # cpu | cuda | rocm (GPU: pixi run -e cuda / -e rocm)
   cuda_visible_devices: 0
   threads: 1

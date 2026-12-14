@@ -83,6 +83,6 @@ params:
   - { name: log_10_f_K,   dist: delta, value: -6.0, transform: identity, init: -6.0 }
 
 runtime:
-  platform: cpu
+  platform: cpu                 # cpu | cuda | rocm (GPU: pixi run -e cuda / -e rocm)
   cuda_visible_devices: 0
   threads: 1

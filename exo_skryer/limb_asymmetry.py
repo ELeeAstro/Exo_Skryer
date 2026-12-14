@@ -5,10 +5,11 @@ limb_asymmetry.py
 Helpers for tagged multi-column parameters: every YAML parameter ends
 in ``_joint`` (shared by all columns) or an anchor tag. The anchors are ``_east`` /
 ``_west`` for ``transit_1_5d`` (evening / morning limbs), ``_day`` / ``_night``
-for ``transit_2d``, ``_east_day`` / ``_west_day`` / ``_east_night`` /
-``_west_night`` for ``transit_3d``, and ``_c1`` / ``_c2`` for ``emission_1_5d``
+for ``transit_1_5d_map`` (and two-profile T_field references), ``_east_day`` / ``_west_day`` / ``_east_night`` /
+``_west_night`` for ``transit_2d`` / ``transit_3d``, and ``_c1`` / ``_c2`` for ``emission_1_5d``
 (two emitting columns, mixed by area). ``delta_<name>_<anchor>`` gives one anchor as an offset from the
-other: ``<name>_<anchor> = <name>_<other> + delta``.
+other: ``<name>_<anchor> = <name>_<other> + delta``; ``frac_<name>_<anchor>`` as a factor:
+``<name>_<anchor> = <name>_<other> * frac`` (e.g. ``frac_T_strat_night`` ~ U(0, 1): night cooler than day).
 """
 
 from __future__ import annotations
@@ -57,8 +58,9 @@ C1_TAG, C2_TAG = "c1", "c2"
 # Anchor tags of each tagged rt_scheme (offsets are resolved in this order).
 ANCHOR_TAGS: Dict[str, tuple[str, ...]] = {
     "transit_1_5d": (EAST_TAG, WEST_TAG),
-    "transit_2d": (DAY_TAG, NIGHT_TAG),
+    "transit_1_5d_map": (DAY_TAG, NIGHT_TAG),
     "transit_3d": (EAST_DAY_TAG, WEST_DAY_TAG, EAST_NIGHT_TAG, WEST_NIGHT_TAG),
+    "transit_2d": (EAST_DAY_TAG, WEST_DAY_TAG, EAST_NIGHT_TAG, WEST_NIGHT_TAG),   # orange slices, transit_3d anchors
     "emission_1_5d": (C1_TAG, C2_TAG),
 }
 # delta_<name>_<anchor> = <name>_<anchor> - <name>_<reference>. With two anchors the
@@ -95,6 +97,16 @@ def is_internal_parameter_name(name: str) -> bool:
 
 
 DELTA_PREFIX = "delta_"
+FRAC_PREFIX = "frac_"
+OFFSET_PREFIXES = (DELTA_PREFIX, FRAC_PREFIX)    # additive / multiplicative offsets from the reference anchor
+
+
+def _offset_split(base: str) -> tuple[str | None, str]:
+    """``(prefix, target)`` of an offset name (``delta_x`` -> ``("delta_", "x")``), else ``(None, base)``."""
+    for pre in OFFSET_PREFIXES:
+        if base.startswith(pre):
+            return pre, base[len(pre):]
+    return None, base
 
 
 def _references(tag: str, anchors: Sequence[str]) -> tuple[str, ...]:
@@ -119,8 +131,9 @@ def _resolve_order(given: set, deltas: set, anchors: Sequence[str]) -> list | No
 def validate_limb_parameter_names(names: Iterable[str], anchors: Sequence[str] = (EAST_TAG, WEST_TAG)) -> set[str]:
     """Validate explicit _joint/<anchor> tagging and return the bases given for every anchor.
 
-    An anchor may instead be given as an offset ``delta_<name>_<anchor>`` from its reference
-    anchor (the other one for two anchors; for 3D: west day <- east day, night <- same limb's day).
+    An anchor may instead be given as an offset ``delta_<name>_<anchor>`` (additive) or
+    ``frac_<name>_<anchor>`` (multiplicative) from its reference anchor (the other one for two
+    anchors; four anchors: west day <- east day, night <- same limb's day).
     """
     anchors = tuple(anchors)
     label = "/".join(f"_{t}" for t in anchors)
@@ -156,24 +169,27 @@ def validate_limb_parameter_names(names: Iterable[str], anchors: Sequence[str] =
             f"Parameters cannot mix _joint with {label} for the same base name: {', '.join(mixed_joint)}"
         )
 
-    targets = {b for b in tagged if not b.startswith(DELTA_PREFIX)}
+    targets = {b for b in tagged if _offset_split(b)[0] is None}
     bad_delta, missing = [], []
     for base, tags in tagged.items():
-        if base.startswith(DELTA_PREFIX):
-            target = base[len(DELTA_PREFIX):]
-            if target not in targets or JOINT_TAG in tagged.get(target, set()) or tags & tagged.get(target, set()):
+        pre, target = _offset_split(base)
+        if pre is not None:
+            others = set().union(*(tagged.get(p + target, set()) for p in OFFSET_PREFIXES if p != pre))
+            if (target not in targets or JOINT_TAG in tagged.get(target, set())
+                    or tags & tagged.get(target, set()) or tags & others):
                 bad_delta.append(base)
     for target in targets:
         tags = tagged[target]
         if JOINT_TAG in tags:
             continue
-        deltas = tagged.get(DELTA_PREFIX + target, set())
+        deltas = set().union(*(tagged.get(p + target, set()) for p in OFFSET_PREFIXES))
         if tags | deltas != set(anchors) or _resolve_order(tags, deltas, anchors) is None:
             missing.append(target)
     if bad_delta:
         raise ValueError(
-            "Offsets delta_<name>_<anchor> need <name> given (not joint, not for the same anchor) and "
-            f"resolvable from its reference anchor. Invalid: {', '.join(sorted(bad_delta))}"
+            "Offsets delta_<name>_<anchor> / frac_<name>_<anchor> need <name> given (not joint, not for the "
+            "same anchor, not both delta_ and frac_ for one anchor) and resolvable from its reference anchor. "
+            f"Invalid: {', '.join(sorted(bad_delta))}"
         )
     if missing:
         raise ValueError(
@@ -190,7 +206,8 @@ def split_limb_parameter_dict(
     """Split tagged params into ``(joint, <anchor 1>, <anchor 2>, ...)`` dictionaries.
 
     For transit_1_5d (default anchors) this is ``(joint, east, west)``. Offsets
-    ``delta_<name>_<anchor>`` are resolved to ``<name>`` for that anchor.
+    ``delta_<name>_<anchor>`` (added) and ``frac_<name>_<anchor>`` (multiplied) are resolved to
+    ``<name>`` for that anchor.
     """
     anchors = tuple(anchors)
     validate_limb_parameter_names(params.keys(), anchors)
@@ -209,12 +226,15 @@ def split_limb_parameter_dict(
         else:
             raise ValueError(f"Parameter '{name}' is missing an explicit _joint/{'/'.join('_' + t for t in anchors)} tag.")
 
-    targets = {k[len(DELTA_PREFIX):] for t in anchors for k in per[t] if k.startswith(DELTA_PREFIX)}
+    targets = {_offset_split(k)[1] for t in anchors for k in per[t] if _offset_split(k)[0] is not None}
     for target in targets:
         given = {t for t in anchors if target in per[t]}
-        deltas = {t for t in anchors if DELTA_PREFIX + target in per[t]}
+        deltas = {t for t in anchors if any(p + target in per[t] for p in OFFSET_PREFIXES)}
         for a, r in _resolve_order(given, deltas, anchors):
-            per[a][target] = per[r][target] + per[a].pop(DELTA_PREFIX + target)
+            if DELTA_PREFIX + target in per[a]:
+                per[a][target] = per[r][target] + per[a].pop(DELTA_PREFIX + target)
+            else:
+                per[a][target] = per[r][target] * per[a].pop(FRAC_PREFIX + target)
 
     return (joint, *(per[t] for t in anchors))
 

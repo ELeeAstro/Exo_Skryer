@@ -139,7 +139,7 @@ docs = ["docs"]
 
 [tool.pixi.tasks]
 devices = { cmd = "python -c 'import jax; print(jax.__version__, jax.devices())'", description = "JAX version and the devices it sees (add -e cuda / -e rocm)" }
-retrieval = { cmd = "exo-skryer --config", description = "Run a retrieval: pixi run retrieval experiments/<setup>/retrieval_config.yaml" }
+retrieval = { cmd = "exo-skryer --config", description = "Run a retrieval: pixi run retrieval experiments/<setup>/retrieval_config.yaml (or retrieval_<name>.yaml)" }
 
 [tool.pixi.feature.test.tasks]
 test = { cmd = "pytest --pyargs exo_skryer docs", description = "Run the test suite" }

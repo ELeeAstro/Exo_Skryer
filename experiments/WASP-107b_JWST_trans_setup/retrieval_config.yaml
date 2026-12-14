@@ -223,7 +223,7 @@ sampling:
     mode_tolerance: -1.0e99          # Mode separation tolerance
     seed: -1                         # Random seed (-1 = random, >=0 for reproducibility)
     verbose: true                    # Print progress
-    outputfiles_basename: pymultinest_ # Output/checkpoint prefix, relative to this file
+    outputfiles_basename: pymultinest_ # Output/checkpoint prefix, relative to the output folder
     resume: false                     # Resume from previous run if interrupted
     importance_nested_sampling: false # Use importance nested sampling
     multimodal: true                 # Enable multimodal mode detection
@@ -234,7 +234,7 @@ sampling:
     nlive: 2000                      # Number of live points
     stopping: 0.1                    # dlogZ stopping criterion
     seed: 42
-    output: nessai_run               # Output/checkpoint directory, relative to this file
+    output: nessai_run               # Output/checkpoint directory, relative to the output folder
     resume: false                    # Continue from the checkpoint in output
     checkpoint_interval: 600         # Seconds between checkpoints
     pytorch_threads: 1               # CPU threads for flow training
@@ -262,13 +262,13 @@ sampling:
     batch_size: 32                   # Likelihood batch; lower it if memory runs out, null = n_active
     posterior_samples: 5000
     seed: 42
-    output: pocomc_run               # State directory, relative to this file
+    output: pocomc_run               # State directory, relative to the output folder
     resume: false                    # Continue from the newest state in output
     save_every: 5                    # Iterations between state files
     pytorch_threads: 1               # CPU threads for flow training
     progress: false                  # tqdm bar; keep false for batch jobs
 
 runtime:
-  platform: cuda           # cpu | cuda | rocm
+  platform: cpu                 # cpu | cuda | rocm (GPU: pixi run -e cuda / -e rocm)
   cuda_visible_devices: 1  # or "0,1"
   threads: 1

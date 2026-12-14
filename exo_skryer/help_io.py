@@ -19,6 +19,17 @@ __all__ = [
 ]
 
 
+def run_output_dir(config_path) -> Path:
+    """Output folder of a run: retrieval_config.yaml writes next to itself,
+    retrieval_<name>.yaml to <config dir>/<name>/ (several configs per setup folder)."""
+    config_path = Path(config_path).resolve()
+    stem = config_path.stem
+    if stem == "retrieval_config":
+        return config_path.parent
+    name = stem[len("retrieval_"):] if stem.startswith("retrieval_") and len(stem) > 10 else stem
+    return config_path.parent / name
+
+
 def _to_chains_draws(arr: np.ndarray) -> np.ndarray:
     arr = np.asarray(arr)
     if arr.ndim == 2:

@@ -225,7 +225,9 @@ def postprocess_marginal_c(cfg, obs: dict, fm: Callable, samples: Dict[str, np.n
 
     sampled, delta = _extract_params(cfg)
     names = [p.name for p in sampled if p.name != spec.name]
-    y = jnp.asarray(obs["y"]); dy = np.asarray(obs["dy"], dtype=np.float64)
+    from .likelihood import noise_basis
+    y = jnp.asarray(obs["y"])
+    V, dy = noise_basis(obs)
     runtime = runtime_args_of(fm)
     shape = np.shape(samples[names[0]]) if names else (1,)
     theta = np.stack([np.asarray(samples[n], dtype=np.float64).reshape(-1) for n in names], axis=1)
@@ -246,6 +248,8 @@ def postprocess_marginal_c(cfg, obs: dict, fm: Callable, samples: Dict[str, np.n
         if m < bs:
             rows = np.concatenate([rows, np.repeat(rows[-1:], bs - m, axis=0)])
         r = np.asarray(f(jnp.asarray(rows), runtime), dtype=np.float64)[:m]
+        if V is not None:
+            r = r @ V
         r2 = r ** 2
         ll = np.stack([loglike_c_grid(ri, dy, c_grid, spec.model) for ri in r])           # (m, n_grid)
         lp = ll + spec.logprior[None, :]

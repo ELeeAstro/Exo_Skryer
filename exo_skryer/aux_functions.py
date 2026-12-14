@@ -13,9 +13,17 @@ from typing import Optional, Literal
 
 
 
-__all__ = ['safe_sqrt', 'pchip_1d', 'pchip_node_slopes', 'hermite_weights', 'interp_table_axis', 't_interp_scheme', 'cloud_interp_scheme', 'latin_hypercube', 'simpson', 'simpson_padded']
+__all__ = ['positive_floor', 'safe_sqrt', 'pchip_1d', 'pchip_node_slopes', 'hermite_weights', 'interp_table_axis', 't_interp_scheme', 'cloud_interp_scheme', 'latin_hypercube', 'simpson', 'simpson_padded']
 
 T_INTERP_SCHEMES = ("linear", "pchip")  # index = code stored in state["opac_T_interp"]
+
+
+def positive_floor(value: float, dtype) -> float:
+    """``value`` if normal in ``dtype``, else the smallest normal number of ``dtype``.
+
+    E.g. 1e-300 is 0 in float32, so ``log(maximum(x, 1e-300))`` gives -inf at x = 0.
+    """
+    return max(float(value), float(jnp.finfo(dtype).tiny))
 
 
 def opac_dtype(state):

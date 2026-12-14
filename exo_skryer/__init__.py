@@ -1,3 +1,10 @@
+import os as _os
+
+# No GPU preallocation by default; set on import, before any module initialises the JAX backend
+# Precedence: user-exported XLA_PYTHON_CLIENT_PREALLOCATE > runtime.preallocate > false
+PREALLOCATE_ENV_FROM_USER = "XLA_PYTHON_CLIENT_PREALLOCATE" in _os.environ
+_os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
+
 try:
     from .version import version as __version__
 except ImportError:

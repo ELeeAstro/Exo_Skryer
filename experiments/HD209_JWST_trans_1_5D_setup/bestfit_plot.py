@@ -189,15 +189,15 @@ def _apply_resolution_smoother(values: np.ndarray, segments: Sequence[SmoothingS
 # ---------------- observed data loading ----------------
 
 
-def _load_observed(exp_dir: Path, cfg):
+def _load_observed(exp_dir: Path, cfg, out_dir: Path | None = None):
     """
     Return lam, dlam, y, dy, response_mode.
 
     Priority:
-      1) observed_data.csv in exp_dir (from save_observed_data_csv)
+      1) observed_data.csv in the run's output folder (from save_observed_data_csv)
       2) cfg.data.obs (new) or legacy cfg.obs.path
     """
-    csv_path = exp_dir / "observed_data.csv"
+    csv_path = (out_dir or exp_dir) / "observed_data.csv"
     if csv_path.exists():
         arr = np.loadtxt(csv_path, delimiter=",", skiprows=1, dtype=str)
         if arr.ndim == 1:
@@ -467,6 +467,8 @@ def plot_model_band(
 ):
     cfg_path = Path(config_path).resolve()
     exp_dir = cfg_path.parent
+    # Run outputs: next to retrieval_config.yaml, or in <name>/ for retrieval_<name>.yaml
+    out_dir = exp_dir if cfg_path.stem == "retrieval_config" else exp_dir / cfg_path.stem.removeprefix("retrieval_")
 
     # Add repository root to sys.path so we can import exo_skryer package
     # (nearest parent that contains the exo_skryer package, so nested run folders work)
@@ -494,7 +496,7 @@ def plot_model_band(
     _bump_opacity_paths_one_level(cfg, exp_dir)
 
     # Load observed data
-    lam, dlam, y_obs, dy_obs, response_mode, offset_group = _load_observed(exp_dir, cfg)
+    lam, dlam, y_obs, dy_obs, response_mode, offset_group = _load_observed(exp_dir, cfg, out_dir)
     lam_arr = np.asarray(lam, dtype=float)
     dlam_arr = np.asarray(dlam, dtype=float)
     offset_group_arr = np.asarray(offset_group, dtype=object)
@@ -539,7 +541,7 @@ def plot_model_band(
         param_draws, N_total = _build_param_draws_from_csv(csv_file, params_cfg)
     else:
         # Load posterior from ArviZ NetCDF
-        posterior_path = exp_dir / "posterior.nc"
+        posterior_path = out_dir / "posterior.nc"
         if not posterior_path.exists():
             raise FileNotFoundError(f"Missing {posterior_path}. Run the retrieval and save InferenceData first.")
         print(f"[model_band] Loading samples from NetCDF: {posterior_path}")
@@ -592,7 +594,7 @@ def plot_model_band(
 
     # Save quantiles
     np.savez_compressed(
-        exp_dir / f"{outname}_quantiles.npz",
+        out_dir / f"{outname}_quantiles.npz",
         lam=lam_arr,
         dlam=dlam_arr,
         depth_p16=q16,
@@ -672,8 +674,8 @@ def plot_model_band(
     ax.legend()
     fig.tight_layout()
 
-    png = exp_dir / f"{outname}.png"
-    pdf = exp_dir / f"{outname}.pdf"
+    png = out_dir / f"{outname}.png"
+    pdf = out_dir / f"{outname}.pdf"
     fig.savefig(png, dpi=300)
     fig.savefig(pdf)
 
@@ -743,7 +745,7 @@ def plot_model_band(
     ax_zoom.tick_params(axis="y", labelsize=12)
     ax_zoom.legend()
     fig_zoom.tight_layout()
-    zoom_pdf = exp_dir / f"{outname}_zoom.pdf"
+    zoom_pdf = out_dir / f"{outname}_zoom.pdf"
     fig_zoom.savefig(zoom_pdf)
 
     print(f"[model_band] saved:\n  {png}\n  {pdf}\n  {zoom_pdf}")

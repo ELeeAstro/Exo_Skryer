@@ -52,9 +52,9 @@ opac:
     - {species: KCl,     path: ../../nk_data/KCl.txt,            rho: 1.98}
 
 profile:
-  tp_file: profiles/example_TpmuKzz.txt     # p_bar  T_K  mu_amu  Kzz_cm2s, one row per layer
-  vmr_file: profiles/example_vmr.txt        # p_bar  <species>..., one row per layer
-  cloud_file: profiles/example_clouds.txt   # p_bar  species  q_c  reff_um  sigma, one row per layer and species
+  tp_file: example_TpmuKzz.txt     # p_bar  T_K  mu_amu  Kzz_cm2s, one row per layer
+  vmr_file: example_vmr.txt        # p_bar  <species>..., one row per layer
+  cloud_file: example_clouds.txt   # p_bar  species  q_c  reff_um  sigma, one row per layer and species
   cloud_method: madt       # lxmie | madt | f18
   cloud_dist: lognormal    # lognormal | mono
   cloud_sigma: 2.0         # width where the cloud file has no sigma column
@@ -77,6 +77,6 @@ params:
   # T-p, mu, Kzz, VMRs and clouds come from the profile files (profile: section)
 
 runtime:
-  platform: cpu
+  platform: cpu                 # cpu | cuda | rocm (GPU: pixi run -e cuda / -e rocm)
   cuda_visible_devices: 0
   threads: 1

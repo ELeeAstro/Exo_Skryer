@@ -14,8 +14,10 @@ radius r = b / cos(theta), so slice k only sees the radius window
 [b / cos(theta_near), b / cos(theta_far)] of each half it covers.
 
 ``path_tensor`` returns P[i, k, l] = (chord length of ray i inside layer l of
-slice k) / dr_kl, so the slant optical depth is
+slice k) / dr_kl, so the slant optical depth is::
+
     tau_i = sum_kl P[i, k, l] * dtau_vert[k, l]       with dtau_vert = kappa * rho * dz
+
 (dz == dr for every altitude scheme). With one slice covering the whole chord
 (theta from -pi/2 to pi/2) this is the 1D path matrix (TRIDENT Eq. 19).
 """
@@ -43,7 +45,6 @@ __all__ = [
     "insert_zone_edge",
     "sector_geometry",
     "zoned_paths",
-    "day_night_slices",
 ]
 
 # One slice spanning the whole chord (dayside and nightside): the 1D case.
@@ -94,7 +95,7 @@ def path_tensor(
     """P[i, k, l]: chord length of ray i in layer l of slice k, divided by that layer's dr.
 
     A slice that straddles the terminator plane (theta = 0) contributes both halves of
-    its chord: [0, |theta_lo|] on the dayside and [0, theta_hi] on the nightside.
+    its chord: ``[0, |theta_lo|]`` on the dayside and [0, theta_hi] on the nightside.
     """
     b2 = b[:, None, None]                      # (nray, 1, 1)
     rl, ru = r_low[None], r_up[None]           # (1, nslice, nlay)
@@ -201,35 +202,6 @@ def zoned_paths(
     P_cld = P_ext if cloudy is None else P_ext * cloudy[None, :, None].astype(P_ext.dtype)
     return fold(P_ext), fold(P_cld), opaque
 
-
-def day_night_slices(n_zenith: int, beta: jnp.ndarray) -> Tuple[jnp.ndarray, jnp.ndarray]:
-    """Zenith slices and interpolation weights for a day-night (2D) terminator (TRIDENT).
-
-    Slice 0 is the dayside (theta from -pi/2 to -beta/2), the last slice the nightside
-    (beta/2 to pi/2), and the ``n_zenith - 2`` slices between share the transition region
-    |theta| < beta/2 equally. ``beta`` (radians, may be traced) is the opening angle.
-
-    Returns the slice edges (n_zenith + 1,) and the night weight of each slice (n_zenith,):
-    0 for the day slice, 1 for the night slice, and (theta_centre + beta/2) / beta for the
-    transition slices, i.e. linear in angle across the transition.
-    """
-    if n_zenith < 2:
-        raise ValueError("A day-night terminator needs n_zenith >= 2.")
-    half = 0.5 * jnp.pi
-    if n_zenith == 2:
-        return jnp.array([-half, 0.0, half]), jnp.array([0.0, 1.0])
-    n_tr = n_zenith - 2
-    inner = -0.5 * beta + beta * jnp.arange(n_tr + 1) / n_tr            # transition edges
-    edges = jnp.concatenate([jnp.array([-half]), inner, jnp.array([half])])
-    centres = 0.5 * (inner[:-1] + inner[1:])
-    w_tr = (centres + 0.5 * beta) / jnp.where(beta > 0, beta, 1.0)
-    w = jnp.concatenate([jnp.zeros(1), w_tr, jnp.ones(1)])
-    return edges, w
-
-
-# ---------------------------------------------------------------------------
-# Full-circle azimuthal weights and extra zone edges (limb split, Iceberg clouds)
-# ---------------------------------------------------------------------------
 
 def azimuth_weights(
     phi_edges: jnp.ndarray,   # (nsector + 1,) northern-hemisphere sector edges, -pi/2 .. pi/2

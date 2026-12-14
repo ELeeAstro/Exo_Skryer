@@ -636,8 +636,22 @@ def init_fastchem_grid(cfg: Any, exp_dir: Path) -> None:
         for key, val in items:
             species_map_override[str(key)] = str(val)
 
+    from .chem_fastchem_grid_jax import grid_co_convention
+    grid_conv = grid_co_convention(grid_path)
+    cfg_conv = getattr(getattr(cfg, "physics", None), "co_convention", None)
+    if grid_conv is not None and cfg_conv is not None and str(cfg_conv).strip().lower() != grid_conv:
+        raise ValueError(
+            f"physics.co_convention is {cfg_conv!r} but the FastChem grid {Path(grid_path).name} was built with "
+            f"{grid_conv!r}. Use a grid of that convention (MH_COtot = co_total, MH_CO = o_fixed) or change the key.")
+    if grid_conv == "co_total" and cfg_conv is None:
+        print("[warn]   FastChem grid uses the co_total C/O convention (scaled C + O split by C/O); the default is "
+              "o_fixed (C = C/O x O_sun 10^[M/H], as FastChem and VULCAN; MH_CO grids). "
+              "Set physics.co_convention: co_total to silence this.")
+
     print("[info] Initializing CE scheme: fastchem_grid_jax")
     print(f"[info]   Grid path: {grid_path}")
+    if grid_conv is not None:
+        print(f"[info]   C/O convention (from the grid): {grid_conv}")
     print(f"[info]   Output species source: active opacity species ({len(species_out)})")
     print(f"[info]   Solver: mode={solver_kwargs['mode']}, interp={solver_kwargs['interp']}")
     print(f"[info]   Bounds: mode=clip")
@@ -970,6 +984,13 @@ def init_chemistry(cfg: Any, exp_dir: Path | None = None) -> None:
     from . import kernel_registry as KR
 
     phys = getattr(cfg, "physics", None)
+    from .vert_chem import set_co_convention
+    conv_cfg = getattr(phys, "co_convention", None)
+    set_co_convention(conv_cfg)
+    if conv_cfg is not None and str(conv_cfg).strip().lower() == "o_fixed" and \
+            str(getattr(phys, "vert_chem", "")).strip().lower() in ("chemulator", "ce_chemulator"):
+        raise ValueError("vert_chem: chemulator always conserves the scaled C + N + O + S total (co_total); "
+                         "physics.co_convention: o_fixed is not available for it.")
     done = []
     for kind in ("vert_Tp", "vert_mu", "vert_chem", "vert_cloud", "opac_cloud"):
         name = getattr(phys, kind, None)

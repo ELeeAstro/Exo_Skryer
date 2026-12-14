@@ -74,19 +74,15 @@ CustomDumper.add_representer(type(None), represent_none)
 # See: build_model.py (dispatch) and build_model_trans.py (transit geometries)
 # - transit_1d: one column
 # - transit_1_5d: east (evening) / west (morning) half-annulus limbs
-# - transit_2d: day-night terminator (n_zenith slices along the line of sight)
-# - transit_3d: east/west limbs, each with day-night structure
+# (transit_1_5d_map / 2d / 3d use the T_field model, not offered here yet; see docs/exo_skryer/yaml_configuration.rst)
 # (albedo_1d is planned but not implemented, so it is not offered)
-RT_SCHEMES = ["emission_1d", "transit_1d", "transit_1_5d", "transit_2d", "transit_3d"]
-TRANSIT_SCHEMES = ("transit_1d", "transit_1_5d", "transit_2d", "transit_3d")
-MULTID_SCHEMES = ("transit_1_5d", "transit_2d", "transit_3d")
+RT_SCHEMES = ["emission_1d", "transit_1d", "transit_1_5d"]
+TRANSIT_SCHEMES = ("transit_1d", "transit_1_5d")
+MULTID_SCHEMES = ("transit_1_5d",)
 
-# Parameter-name tags each multi-D geometry needs (limb_asymmetry.ANCHOR_TAGS); every
-# parameter ends in _joint or one of these. TRIDENT configs use untagged names instead.
+# Parameter-name tags (limb_asymmetry.ANCHOR_TAGS); every parameter ends in _joint or one of these
 ANCHOR_TAGS = {
     "transit_1_5d": ("east", "west"),
-    "transit_2d": ("day", "night"),
-    "transit_3d": ("east_day", "west_day", "east_night", "west_night"),
 }
 
 # Transit RT precision (physics.rt_precision; build_model_trans): float32 is the default
@@ -113,19 +109,18 @@ EM_SCHEMES = ["eaa", "alpha_eaa", "toon89", "toon89_picaso", "dda", "4dda", "sh4
 # - Modified_Milne: Modified Milne profile
 # - picket_fence: Picket-fence approximation
 # - MandS: Madhusudhan & Seager profile
-# - trident: TRIDENT parameterisation (MacDonald & Lewis 2022); transit_1d/2d/3d only,
-#   together with vert_chem: trident
+# - strat_rcb: isothermal stratosphere, log-p ramp to T_deep at the RCB, adiabat below
 VERT_TP_OPTIONS = [
     "isothermal",
     "guillot",
     "modified_guillot",
     "barstow",
+    "strat_rcb",
     "line",
     "milne",
     "modified_milne",
     "picket_fence",
     "mands",
-    "trident",
 ]
 
 # Parameters each T-P profile needs (docs: yaml_configuration.rst, physics.vert_Tp)
@@ -134,12 +129,12 @@ VERT_TP_PARAMS = {
     "guillot": "T_int, T_eq, log_10_k_ir, log_10_gam_v, log_10_g, f_hem",
     "modified_guillot": "as guillot, plus the modification parameters (see the vert_Tp docs)",
     "barstow": "T_strat",
+    "strat_rcb": "T_strat, T_deep, log_10_p_strat, log_10_p_rcb (bar; p_rcb > p_strat), optional kappa_ad",
     "line": "T_int, T_eq, f_hem, log_10_k_ir, log_10_g, log_10_gam_v1, log_10_gam_v2, alpha",
     "milne": "T_int, log_10_k_ir, log_10_g",
     "modified_milne": "T_int, log_10_k_ir, log_10_g, T_ratio, log_10_p_t, beta",
     "picket_fence": "T_int, T_eq, log_10_k_ir, log_10_gam_v, log_10_R, Beta, log_10_g, f_hem",
     "mands": "a1, a2, log_10_P1, log_10_P2, log_10_P3, T_ref",
-    "trident": "see the TRIDENT note under Radiative Transfer",
 }
 
 # How altitude/height is calculated in the atmosphere model
@@ -158,7 +153,6 @@ VERT_ALT_OPTIONS = ["p_ref", "variable_g", "hypsometric"]
 # - atmodeller: Atmodeller equilibrium backend
 # - quench_approx: Quenched chemistry approximation
 # - chemulator: bundled neural-network emulator of FastChem equilibrium chemistry
-# - trident: TRIDENT abundances (with vert_Tp: trident)
 VERT_CHEM_OPTIONS = [
     "constant_vmr",
     "constant_vmr_clr",
@@ -169,8 +163,12 @@ VERT_CHEM_OPTIONS = [
     "easychem_jax",
     "quench_approx",
     "atmodeller",
-    "trident",
 ]
+
+# [M/H] + C/O backends that read physics.co_convention (vert_chem.CO_CONVENTIONS):
+# o_fixed (default): O = 10^[M/H] O_sun, C = C/O x O; co_total: C + O fixed, split by C/O
+CO_BACKENDS = ("ce", "rate_ce", "fastchem_grid_jax", "chemulator", "easychem_jax", "quench_approx", "atmodeller")
+CO_CONVENTIONS = ["o_fixed", "co_total"]
 
 # Mean molecular weight handling
 # See: kernel_registry.VERT_MU
@@ -257,19 +255,15 @@ EMISSION_MODES = ["planet", "brown_dwarf"]
 CK_MIX_OPTIONS = ["RORR", "PRAS", "TRANS"]
 # TRANS has no emission solver, so it is not offered for rt_scheme: emission_1d
 CK_MIX_OPTIONS_EMISSION = ["RORR", "PRAS"]
-# PRAS is not supported for the multi-D geometries or the TRIDENT parameterisation
+# PRAS is not supported for the multi-D geometries
 CK_MIX_OPTIONS_MULTID = ["RORR", "TRANS"]
 
 
-def _is_trident() -> bool:
-    return st.session_state.get("vert_tp") == "trident" or st.session_state.get("vert_chem") == "trident"
-
-
 def _ck_mix_options(rt_scheme) -> list:
-    """CK mixing rules valid for the given RT scheme (TRANS is transit-only; no PRAS for multi-D/TRIDENT)."""
+    """CK mixing rules valid for the given RT scheme (TRANS is transit-only; no PRAS for multi-D)."""
     if rt_scheme == "emission_1d":
         return CK_MIX_OPTIONS_EMISSION
-    if rt_scheme in MULTID_SCHEMES or _is_trident():
+    if rt_scheme in MULTID_SCHEMES:
         return CK_MIX_OPTIONS_MULTID
     return CK_MIX_OPTIONS
 
@@ -279,7 +273,7 @@ SAMPLING_ENGINES = ["jaxns", "dynesty", "blackjax_ns", "nuts", "ultranest", "nau
 
 # New configurations use an explicit backend. Existing ``gpu`` values remain
 # supported by the runner as a legacy CUDA alias.
-RUNTIME_PLATFORMS = ["cuda", "rocm", "cpu"]
+RUNTIME_PLATFORMS = ["cpu", "cuda", "rocm"]
 
 # Refraction modes (transit)
 # See: build_common.py _parse_refraction() / validate_model()
@@ -447,8 +441,8 @@ def _param_name_for_rt(base_name: str) -> str:
     """Return a valid parameter name for the selected RT scheme."""
     name = str(base_name)
     rt = st.session_state.get("rt_scheme")
-    # TRIDENT uses untagged names; the anchor-column geometries tag every parameter.
-    if rt in ANCHOR_TAGS and not _is_trident():
+    # Tagged geometries: every parameter ends in _joint or a limb tag
+    if rt in ANCHOR_TAGS:
         if name.endswith(tuple(f"_{t}" for t in ("joint",) + ANCHOR_TAGS[rt])):
             return name
         return f"{name}_joint"
@@ -512,6 +506,8 @@ def build_config() -> dict:
         config['data']['obs_east'] = st.session_state.obs_east_path
     if st.session_state.get('obs_west_path'):
         config['data']['obs_west'] = st.session_state.obs_west_path
+    if st.session_state.get('obs_cov_path'):
+        config['data']['obs_cov'] = st.session_state.obs_cov_path
     if st.session_state.get('stellar_path'):
         config['data']['stellar'] = st.session_state.stellar_path
     if st.session_state.get('nasa9_path'):
@@ -541,9 +537,9 @@ def build_config() -> dict:
         # Emission-specific settings (only include if doing emission spectrum)
         'em_scheme': st.session_state.get('em_scheme', 'eaa') if st.session_state.get('rt_scheme') == 'emission_1d' else None,
         'emission_mode': st.session_state.get('emission_mode', 'planet') if st.session_state.get('rt_scheme') == 'emission_1d' else None,
-        # Contribution functions are not supported for multi-D geometries or TRIDENT
+        # Contribution functions are not supported for multi-D geometries
         'contri_func': (st.session_state.get('contri_func', False)
-                        if st.session_state.get('rt_scheme') not in MULTID_SCHEMES and not _is_trident() else False),
+                        if st.session_state.get('rt_scheme') not in MULTID_SCHEMES else False),
         # Refraction (transit; only None until cutoff is re-enabled)
         'refraction': "None" if st.session_state.get('rt_scheme') in TRANSIT_SCHEMES else None,
     }
@@ -552,19 +548,12 @@ def build_config() -> dict:
         # Transit-only options (build_model_trans.py); written only when they differ from the defaults
         if st.session_state.get('rt_precision', 'float32') != 'float32':
             config['physics']['rt_precision'] = st.session_state.rt_precision
-        if rt in ('transit_1_5d', 'transit_3d') and st.session_state.get('sector_loop', 'vmap') != 'vmap':
+        if rt in MULTID_SCHEMES and st.session_state.get('sector_loop', 'vmap') != 'vmap':
             config['physics']['sector_loop'] = st.session_state.sector_loop
         if st.session_state.get('iceberg_cloud', False):
             config['physics']['iceberg_cloud'] = True
-        if _is_trident():
-            # TRIDENT slice counts (even integers, POSEIDON convention); None = single region
-            if rt == 'transit_3d':
-                config['physics']['n_slice_em'] = int(st.session_state.get('n_slice_em', 2))
-            if rt in ('transit_2d', 'transit_3d'):
-                config['physics']['n_slice_dn'] = int(st.session_state.get('n_slice_dn', 2))
-        elif rt in ('transit_2d', 'transit_3d'):
-            # Day-night slices along the line of sight (default 6)
-            config['physics']['n_zenith'] = int(st.session_state.get('n_zenith', 6))
+    if st.session_state.get('vert_chem') in CO_BACKENDS and st.session_state.get('co_convention', 'o_fixed') != 'o_fixed':
+        config['physics']['co_convention'] = st.session_state.co_convention
     # Remove None values from the dict (cleaner YAML output)
     config['physics'] = {k: v for k, v in config['physics'].items() if v is not None}
 
@@ -717,8 +706,8 @@ def build_config() -> dict:
         # JAXNS: JAX-accelerated nested sampling
         jaxns_config = {
             'max_samples': st.session_state.get('jaxns_max_samples', 100000),
-            'num_live_points': st.session_state.get('jaxns_num_live_points', 500),  # Posterior resolution
-            's': st.session_state.get('jaxns_s', 5),  # Slices per dimension
+            'num_live_points': st.session_state.get('jaxns_num_live_points', 1000),  # Posterior resolution
+            's': st.session_state.get('jaxns_s', 4),  # Slices per dimension
             'k': st.session_state.get('jaxns_k', 0),  # Phantom samples
             'c': st.session_state.get('jaxns_c') or None,  # Parallel chains (None = auto)
             'allocation_target': st.session_state.get('jaxns_allocation_target', 'uniform'),
@@ -726,14 +715,14 @@ def build_config() -> dict:
             'checkpoint_dir': st.session_state.get('jaxns_checkpoint_dir') or None,
             'checkpoint_cadence': st.session_state.get('jaxns_checkpoint_cadence', 3600),
             'verbose': st.session_state.get('jaxns_verbose', True),
-            'posterior_samples': st.session_state.get('jaxns_posterior_samples', 5000),
+            'posterior_samples': st.session_state.get('jaxns_posterior_samples', 10000),
             'seed': st.session_state.get('jaxns_seed', 42),  # For reproducibility
         }
 
         # Termination criteria - when to stop sampling
         termination = {
-            'ess': st.session_state.get('jaxns_ess', 500),  # Effective sample size target
-            'dlogZ': st.session_state.get('jaxns_dlogz', 0.01),  # Evidence precision
+            'ess': st.session_state.get('jaxns_ess', 10000),  # Effective sample size target
+            'dlogZ': st.session_state.get('jaxns_dlogz', 0.1),  # Evidence precision
             'max_samples': st.session_state.get('jaxns_term_max_samples', 100000),
         }
         # Optional termination criteria
@@ -751,10 +740,10 @@ def build_config() -> dict:
     elif engine == 'dynesty':
         # Dynesty: Dynamic nested sampling in pure Python
         dynesty_config = {
-            'nlive': st.session_state.get('dynesty_nlive', 500),
+            'nlive': st.session_state.get('dynesty_nlive', 1000),
             'bound': st.session_state.get('dynesty_bound', 'multi'),  # Bounding method
             'sample': st.session_state.get('dynesty_sample', 'auto'),  # Sampling method
-            'dlogz': st.session_state.get('dynesty_dlogz', 0.01),
+            'dlogz': st.session_state.get('dynesty_dlogz', 0.1),
             'dynamic': st.session_state.get('dynesty_dynamic', False),
             'print_progress': st.session_state.get('dynesty_print_progress', True),
             'seed': st.session_state.get('dynesty_seed', 42),
@@ -775,13 +764,13 @@ def build_config() -> dict:
     elif engine == 'blackjax_ns':
         # BlackJAX nested sampling: JAX-based
         config['sampling']['blackjax_ns'] = {
-            'num_live_points': st.session_state.get('blackjax_num_live_points', 500),
-            'num_inner_steps': st.session_state.get('blackjax_num_inner_steps', 100),
-            'num_delete': st.session_state.get('blackjax_num_delete', 1),
+            'num_live_points': st.session_state.get('blackjax_num_live_points', 1000),
+            'num_inner_steps': st.session_state.get('blackjax_num_inner_steps', 30),
+            'num_delete': st.session_state.get('blackjax_num_delete', 500),
             'batch_size': st.session_state.get('blackjax_batch_size', 32),
-            'dlogz_stop': st.session_state.get('blackjax_dlogz_stop', 0.01),
+            'dlogz_stop': st.session_state.get('blackjax_dlogz_stop', 0.1),
             'seed': st.session_state.get('blackjax_seed', 42),
-            'posterior_samples': st.session_state.get('blackjax_posterior_samples', 5000),
+            'posterior_samples': st.session_state.get('blackjax_posterior_samples', 10000),
             'jit': st.session_state.get('blackjax_jit', True),
         }
     elif engine == 'nessai':
@@ -837,17 +826,17 @@ def build_config() -> dict:
         # NUTS: No-U-Turn Sampler (Hamiltonian Monte Carlo variant)
         config['sampling']['nuts'] = {
             'backend': st.session_state.get('nuts_backend', 'numpyro'),
-            'warmup': st.session_state.get('nuts_warmup', 500),  # Burn-in steps
-            'draws': st.session_state.get('nuts_draws', 2000),  # Posterior samples
-            'chains': st.session_state.get('nuts_chains', 4),  # Parallel chains
+            'warmup': st.session_state.get('nuts_warmup', 1000),  # Burn-in steps
+            'draws': st.session_state.get('nuts_draws', 1000),  # Posterior samples
+            'chains': st.session_state.get('nuts_chains', 1),  # Parallel chains
             'seed': st.session_state.get('nuts_seed', 42),
         }
     elif engine == 'ultranest':
         # UltraNest: MLFriends nested sampling
         ultranest_config = {
-            'num_live_points': st.session_state.get('ultranest_num_live_points', 500),
-            'min_num_live_points': st.session_state.get('ultranest_min_live_points', 100),
-            'dlogz': st.session_state.get('ultranest_dlogz', 0.01),
+            'num_live_points': st.session_state.get('ultranest_num_live_points', 1000),
+            'min_num_live_points': st.session_state.get('ultranest_min_live_points', 1000),
+            'dlogz': st.session_state.get('ultranest_dlogz', 0.1),
             'verbose': st.session_state.get('ultranest_verbose', True),
             'log_dir': st.session_state.get('ultranest_log_dir', 'ultranest_run'),
             'resume': st.session_state.get('ultranest_resume', False),
@@ -868,8 +857,8 @@ def build_config() -> dict:
     elif engine == 'pymultinest':
         # PyMultiNest: Python wrapper for MultiNest
         pymultinest_config = {
-            'n_live_points': st.session_state.get('pymultinest_n_live_points', 500),
-            'evidence_tolerance': st.session_state.get('pymultinest_evidence_tolerance', 0.5),
+            'n_live_points': st.session_state.get('pymultinest_n_live_points', 1000),
+            'evidence_tolerance': st.session_state.get('pymultinest_evidence_tolerance', 0.1),
             'sampling_efficiency': st.session_state.get('pymultinest_sampling_efficiency', 0.3),
             'seed': st.session_state.get('pymultinest_seed', 42),
             'verbose': st.session_state.get('pymultinest_verbose', True),
@@ -929,7 +918,7 @@ def build_config() -> dict:
     # Compute platform and resource allocation
     # -------------------------------------------------------------------------
     config['runtime'] = {
-        'platform': st.session_state.get('platform', 'cuda'),
+        'platform': st.session_state.get('platform', 'cpu'),
     }
     # Device isolation uses backend-specific environment variables.
     if config['runtime']['platform'] in ('gpu', 'cuda') and st.session_state.get('cuda_devices'):
@@ -938,6 +927,9 @@ def build_config() -> dict:
         config['runtime']['rocm_visible_devices'] = st.session_state.rocm_devices
     if st.session_state.get('threads'):
         config['runtime']['threads'] = st.session_state.threads
+    # GPU memory (help_runtime): preallocate default false; mem_fraction used when preallocating
+    config['runtime']['preallocate'] = bool(st.session_state.get('preallocate', False))
+    config['runtime']['mem_fraction'] = float(st.session_state.get('mem_fraction', 0.75))
     # JIT-compilation progress lines are on by default; only the opt-out is written
     if not st.session_state.get('log_compiles', True):
         config['runtime']['log_compiles'] = False
@@ -995,9 +987,11 @@ def render_data_section():
         st.text_input("Observation file path", key="obs_path",
                       placeholder="e.g., ../data/spectrum.txt")
         st.text_input("East (evening) limb observation path", key="obs_east_path",
-                      placeholder="Limb spectra: transit_1_5d / transit_3d / TRIDENT")
+                      placeholder="Limb spectra: transit_1_5d")
         st.text_input("West (morning) limb observation path", key="obs_west_path",
-                      placeholder="Limb spectra: transit_1_5d / transit_3d / TRIDENT")
+                      placeholder="Limb spectra: transit_1_5d")
+        st.text_input("Limb covariance (obs_cov, .npy)", key="obs_cov_path",
+                      placeholder="Optional: joint east/west covariance, e.g. ../limb_cov.npy")
     with col2:
         st.text_input("Stellar spectrum path", key="stellar_path",
                       placeholder="e.g., ../data/stellar.txt")
@@ -1025,33 +1019,18 @@ def render_physics_section():
         # st.selectbox creates a dropdown menu
         st.selectbox("RT Scheme", RT_SCHEMES, key="rt_scheme")
         rt = st.session_state.rt_scheme
-        if rt in ANCHOR_TAGS and not _is_trident():
+        if rt in ANCHOR_TAGS:
             tags = ", ".join(f"`_{t}`" for t in ("joint",) + ANCHOR_TAGS[rt])
             st.info(f"{rt} YAML parameters must end in {tags}. Quick-add helpers use `_joint` by default. "
                     "All columns share `R_p` and `log_10_g` at `p_ref` (use `_joint`); one anchor can be an "
                     "offset of another with `delta_<name>_<tag>`.")
-        if rt in ("transit_2d", "transit_3d") and not _is_trident():
-            st.info("Needs `beta_dn_joint` (day-night opening angle, deg); `p_bot`/`p_top` and `f_cloud` "
-                    "only as `_joint`.")
-        if _is_trident():
-            st.info("TRIDENT: set both T-P Profile and Chemistry to `trident` (transit_1d/2d/3d). Untagged "
-                    "parameters: `T_bar_term`, `Delta_T_term`, `Delta_T_DN`, `T_deep`, `alpha_em`, `beta_dn`, "
-                    "`log_X_bar_term_<sp>` (+ optional `Delta_log_X_*`, `log_X_deep_<sp>`).")
 
         if rt in TRANSIT_SCHEMES:
             st.selectbox("RT precision", RT_PRECISION_OPTIONS, key="rt_precision",
                          help="float32 (default) is faster; float64 for full double precision.")
-            if rt in ("transit_1_5d", "transit_3d"):
+            if rt in MULTID_SCHEMES:
                 st.selectbox("Sector loop", SECTOR_LOOP_OPTIONS, key="sector_loop",
                              help="vmap: all sectors at once (default); map: one at a time, less memory.")
-            if _is_trident():
-                if rt == "transit_3d":
-                    st.number_input("TRIDENT n_slice_em (even)", min_value=0, max_value=20, value=2, step=2, key="n_slice_em")
-                if rt in ("transit_2d", "transit_3d"):
-                    st.number_input("TRIDENT n_slice_dn (even)", min_value=0, max_value=20, value=2, step=2, key="n_slice_dn")
-            elif rt in ("transit_2d", "transit_3d"):
-                st.number_input("Day-night slices (n_zenith)", min_value=2, max_value=40, value=6, key="n_zenith",
-                                help=">= 6 keeps the error below ~1e-3 relative.")
             st.checkbox("Iceberg clouds (iceberg_cloud)", key="iceberg_cloud",
                         help="Cloud in an azimuthal wedge: f_cld, phi_0_cld, theta_0_cld (_joint when tagged). "
                              "Needs vert_cloud/opac_cloud or the grey deck (log_10_k_cld, log_10_p_cld); not with f_cloud.")
@@ -1064,8 +1043,8 @@ def render_physics_section():
 
         # st.number_input creates a numeric input with optional bounds
         st.number_input("Number of layers", min_value=10, max_value=500, value=99, key="nlay")
-        # st.checkbox creates a toggle (contribution functions: 1D only, not TRIDENT)
-        if rt not in MULTID_SCHEMES and not _is_trident():
+        # st.checkbox creates a toggle (contribution functions: 1D only)
+        if rt not in MULTID_SCHEMES:
             st.checkbox("Calculate contribution function", key="contri_func")
 
     with col2:
@@ -1076,6 +1055,10 @@ def render_physics_section():
             st.caption(f"Parameters: {tp_hint}")
         st.selectbox("Altitude Reference", VERT_ALT_OPTIONS, key="vert_alt")
         st.selectbox("Chemistry", VERT_CHEM_OPTIONS, key="vert_chem")
+        if st.session_state.get("vert_chem") in CO_BACKENDS:
+            st.selectbox("C/O convention (co_convention)", CO_CONVENTIONS, key="co_convention",
+                         help="o_fixed (default): O scales with [M/H], C = C/O x O. co_total: C + O fixed, "
+                              "split by C/O. FastChem grids must match the convention they were built with.")
         st.selectbox("Mean Molecular Weight", VERT_MU_OPTIONS, key="vert_mu")
         st.selectbox("Cloud Profile", VERT_CLOUD_OPTIONS, key="vert_cloud")
 
@@ -1240,7 +1223,7 @@ def render_chemistry_backend_section():
             st.text_input("Reference element", key="easychem_e_ref")
 
     elif vert_chem == "fastchem_grid_jax":
-        st.info("Requires retrieval parameters `M_to_H` and `C_to_O`, plus a FastChem 5D NPZ grid file.")
+        st.info("Requires retrieval parameters `M_to_H` and `C_to_O`, plus a FastChem grid (.zarr.zip, e.g. FastChem/fastchem_grid_MH_CO_gas_AG26_log10.zarr.zip).")
         st.subheader("fastchem_grid_jax")
         st.text_input(
             "Grid path",
@@ -1955,6 +1938,10 @@ def render_runtime_section():
             st.text_input("CUDA visible devices", key="cuda_devices", placeholder="e.g., 0,1")
     with col3:
         st.number_input("CPU threads", min_value=1, value=1, key="threads")
+        st.checkbox("Preallocate GPU memory (preallocate)", value=False, key="preallocate",
+                    help="Default false: JAX allocates GPU memory on demand.")
+        st.number_input("GPU memory fraction (mem_fraction)", min_value=0.05, max_value=1.0, value=0.75,
+                        step=0.05, key="mem_fraction", help="XLA_PYTHON_CLIENT_MEM_FRACTION when preallocating.")
     st.checkbox("Log JIT compilations (log_compiles)", value=True, key="log_compiles",
                 help="One line per compilation with its duration, and a total after sampling.")
 

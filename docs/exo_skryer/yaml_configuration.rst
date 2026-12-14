@@ -34,6 +34,7 @@ Minimal skeleton
      obs: path/to/obs.txt
      obs_east: null
      obs_west: null
+     obs_cov: null
      stellar: null
      nasa9: null
 
@@ -111,6 +112,23 @@ data
 
   *Format*: same as ``data.obs``.
 
+``data.obs_cov``
+  Optional measured covariance matrix of the data, N x N in the order of the
+  data points (for limb spectra: the ``obs_east`` rows, then the ``obs_west``
+  rows), in the units of the data squared (half-annulus depths for
+  ``transit_1_5d``: scale a covariance of full limb depths by 1/4). The
+  likelihood becomes the multivariate normal with this covariance; the error
+  column of the data file is then only used for plots and is replaced by
+  ``sqrt(diag C)``. The jitter ``c`` is added to the diagonal (additive) or
+  scales the whole matrix (multiplicative). The matrix must not couple points
+  of two different integrated-out offset groups; sampled offsets have no such
+  restriction.
+
+  *Type*: string path or ``null``.
+
+  *Format*: ``.npy``, a FITS file with a square image extension, or a
+  whitespace text table.
+
 ``data.stellar``
   Optional stellar spectrum file used for planet emission contrast (only needed
   when ``physics.rt_scheme: emission_1d`` or ``emission_1_5d`` and ``physics.emission_mode: planet``).
@@ -145,6 +163,7 @@ determines which retrieval parameters (in ``params``) you must provide.
   * ``Guillot``
   * ``Line``
   * ``Barstow``
+  * ``strat_rcb`` (aliases: ``barstow_rcb``, ``rcb``)
   * ``Milne``
   * ``Modified_Milne`` (aliases: ``milne_2``, ``milne_modified``, ``modified_milne``)
   * ``picket_fence``
@@ -159,6 +178,14 @@ determines which retrieval parameters (in ``params``) you must provide.
   * ``Guillot``: ``T_int, T_eq, log_10_k_ir, log_10_gam_v, log_10_g, f_hem``
   * ``Line``: ``T_int, T_eq, f_hem, log_10_k_ir, log_10_g, log_10_gam_v1, log_10_gam_v2, alpha``
   * ``Barstow``: ``T_strat`` (plus other fixed constants in the implementation)
+  * ``strat_rcb``: ``T_strat, T_deep, log_10_p_strat, log_10_p_rcb`` (optional ``kappa_ad``, default 2/7).
+    Isothermal ``T_strat`` above ``p_strat`` [log10 bar], linear in log p to ``T_deep`` at the
+    radiative-convective boundary ``p_rcb``, a dry adiabat below. In multi-column models only
+    ``T_strat`` varies per column: ``T_deep``, the two pressures and ``kappa_ad`` describe the shared
+    interior and must be ``_joint``. Linear in (T_strat, T_deep), so two-profile mixing is exact and the
+    field map effectively sets T_strat(lat, lon). With ``cloud_condensate`` and a slab spanning the grid,
+    the condensation curve crossing of the ramp gives each column's cloud base (``T_deep`` must exceed
+    T_cond at p_rcb, 1786 K for Mg2SiO4 at 10 bar and solar [M/H]).
   * ``Milne``: ``T_int, log_10_k_ir, log_10_g``
   * ``Modified_Milne``: ``T_int, log_10_k_ir, log_10_g, T_ratio, log_10_p_t, beta``
   * ``picket_fence``: ``T_int, T_eq, log_10_k_ir, log_10_gam_v, log_10_R, Beta, log_10_g, f_hem``
@@ -227,6 +254,16 @@ determines which retrieval parameters (in ``params``) you must provide.
   * ``quench_approx`` uses the FastChem-grid backend plus quenching; requires at
     least ``M_to_H, C_to_O, log_10_Kzz, log_10_g`` plus the
     ``fastchem_grid_jax`` and ``quench_approx`` config blocks.
+  * ``physics.co_convention`` sets what ``M_to_H`` and ``C_to_O`` mean for every
+    [M/H] + C/O backend: ``o_fixed`` (default, the FastChem and VULCAN convention) scales
+    every metal by ``10**M_to_H``, keeps O = O_sun ``10**M_to_H`` and sets C = r O, so
+    C + O grows with C/O; ``co_total`` (opt-in, as Chemulator) instead splits the scaled
+    solar C + O total by the ratio, C = (C+O) r/(1+r), O = (C+O)/(1+r), so C/O leaves the
+    metal budget unchanged.
+    A FastChem grid carries its convention (``MH_CO`` and older grids = ``o_fixed``,
+    ``MH_COtot`` grids = ``co_total``); a mismatch with an explicit key is an error,
+    a ``co_total`` grid without the key prints a warning. Chemulator is always ``co_total``
+    (its total also includes N and S).
   * For ``physics.rt_scheme: transit_1_5d``, these required names may be supplied
     as explicit 1.5D variants such as ``M_to_H_joint`` or paired
     ``M_to_H_east``/``M_to_H_west``.
@@ -310,8 +347,8 @@ determines which retrieval parameters (in ``params``) you must provide.
 ``physics.rt_scheme``
   Radiative transfer mode.
 
-  *Supported values*: ``transit_1d``, ``transit_1_5d``, ``transit_2d``, ``transit_3d``,
-  ``emission_1d`` or ``emission_1_5d`` (``albedo_1d``, ``emission_2d`` and ``emission_3d`` are planned).
+  *Supported values*: ``transit_1d``, ``transit_1_5d``, ``transit_1_5d_map``, ``transit_2d``,
+  ``transit_3d``, ``emission_1d`` or ``emission_1_5d`` (``albedo_1d``, ``emission_2d`` and ``emission_3d`` are planned).
 
   Notes for ``emission_1_5d`` (two emitting columns, e.g. hot / cold dayside regions or a
   patchy brown dwarf; eclipse and brown-dwarf spectra):
@@ -351,41 +388,178 @@ determines which retrieval parameters (in ``params``) you must provide.
     ``log_10_g_east``/``log_10_g_west`` or a shared ``log_10_g_joint``.
   * ``physics.contri_func: true`` is not supported.
 
-  Notes for ``transit_2d`` (day-night terminator, TRIDENT):
+  Multi-D transmission geometries (renamed 2026-12-06; the old ``transit_2d`` is now
+  ``transit_1_5d_map``, and the old ``transit_3d`` with ``sw_n_phi: 2`` is now ``transit_2d``):
 
-  * One sector covering the whole annulus, cut into ``physics.n_zenith`` slices along
-    the line of sight (default 6; >= 6 keeps the error below ~1e-3 relative): a dayside
-    slice, a nightside slice and ``n_zenith - 2`` transition slices spanning the opening
-    angle ``beta_dn_joint`` [deg] around the terminator plane.
-  * Parameters end in ``_joint``, ``_day`` or ``_night`` (offsets with
-    ``delta_<name>_night`` as above). Day and night anchor columns get the full T-p and
-    chemistry; transition columns interpolate T(p), log VMR(p) and the other per-column
-    parameters linearly in angle.
-  * ``beta_dn_joint`` is required (it can be free). ``p_bot`` / ``p_top`` must be
-    ``_joint``; ``f_cloud`` only as ``f_cloud_joint``.
-  * Fits a single (whole-terminator) spectrum, ``data.obs``.
+  ==================== ============================================ =========================== ============================
+  ``rt_scheme``        columns                                      latitude bins per limb      along-ray (day-night) slices
+  ==================== ============================================ =========================== ============================
+  ``transit_1_5d``     two independent limb columns (``_east`` /    1                           none
+                       ``_west`` parameters)
+  ``transit_1_5d_map`` one column per limb, set by a horizontal     1 (``sw_n_phi`` sets only   none (field averaged over
+                       map averaged over the terminator band        the latitude averaging)     the terminator band)
+  ``transit_2d``       "orange slices": the limb cut along the ray  1 (``sw_n_phi: 2``)         ``n_slice_dn`` (default 8)
+                       into day / transition / night columns                                    over ``sw_beta_dn`` (80 deg)
+  ``transit_3d``       true 3D: pie sectors x along-ray slices      ``sw_n_phi`` / 2 (default   ``n_slice_dn`` (default 8)
+                                                                    ``sw_n_phi: 4`` = 2)        over ``sw_beta_dn`` (80 deg)
+  ==================== ============================================ =========================== ============================
+
+  ``transit_1d`` and ``transit_1_5d`` build one atmosphere per limb (``exo_skryer/trans_scheme_limb.py``).
+  ``transit_1_5d_map``, ``transit_2d`` and ``transit_3d`` always use the field model
+  (``exo_skryer/trans_scheme_field.py``): a horizontal temperature field, ``physics.T_field``
+  (default ``kelp``), sets every column. ``transit_2d`` and ``transit_3d`` share one code path
+  (``transit_2d`` is ``transit_3d`` with one latitude bin per limb). The 8 x 10 deg slicing default keeps the clear-sky shape error at a few ppm for
+  strong day-night contrasts (the older 4 x 10 deg slicing, still the default for ``transit_1_5d_map``'s
+  band average, gave ~85 ppm at C_11 = 0.5 in a kelp map test).
+
+  Notes for ``transit_1_5d_map`` (mapped limbs: east-west structure, no day-night structure):
+
+  * Azimuthal sectors around the terminator, each one column along the whole chord, set by the
+    field model (``physics.T_field``, below). For two independent limb columns use
+    ``transit_1_5d``. Day-night structure needs ``transit_2d`` / ``transit_3d``.
+  * Fits the evening / morning limb spectra (``data.obs_east`` / ``data.obs_west``, half-annulus
+    depths, optional ``obs_cov``) or the whole-terminator spectrum.
   * ``M_p``, ``physics.contri_func: true`` and ``ck_mix: PRAS`` are not supported.
 
-  TRIDENT parameterisation (``physics.vert_Tp: trident`` and ``physics.vert_chem: trident``;
-  MacDonald & Lewis 2022, as in POSEIDON):
+  Shallow-water temperature field (``physics.T_field: shallow_water``; ``exo_skryer/shallow_water.py``):
 
-  * Works with ``transit_1d`` (one column), ``transit_2d`` (1 sector x (2 + ``physics.n_slice_dn``)
-    zones) and ``transit_3d`` ((2 + ``physics.n_slice_em``) x (2 + ``n_slice_dn``)); slice counts
-    are even integers (or None for a single region), as in POSEIDON.
-  * Untagged parameters: ``T_bar_term``, ``Delta_T_term`` (evening - morning), ``Delta_T_DN``
-    (day - night), ``T_deep``, ``alpha_em`` and ``beta_dn`` (opening angles, degrees); per species
-    ``log_X_bar_term_<sp>``, ``Delta_log_X_term_<sp>``, ``Delta_log_X_DN_<sp>`` and optional
-    ``log_X_deep_<sp>`` (without it, constant with altitude). Missing Delta_* are 0. H2/He fill
-    the rest with He/H2 = ``He_fraction`` (default 0.17).
-  * Each column takes T(p) and X(p) at its sector/zone centre: linear in angle across the
-    transitions, linear in log P between 1e-5 and 10 bar, constant outside. Every column
-    computes its own hydrostatics and opacities.
-  * Fits the whole-terminator spectrum (``data.obs``) or, with limb observations, the evening and
-    morning half-annulus spectra (as in 1.5D: ``east`` = evening, ``west`` = morning). Outputs
-    ``hires_east`` / ``hires_west`` (full-circle equivalent) and ``*_scaled`` (halves summing to
-    the total).
-  * Iceberg clouds (Eq. 47): see ``physics.iceberg_cloud`` below (works with TRIDENT and with the
-    anchor-column geometries).
+  * For ``transit_1_5d_map``, ``transit_2d`` and ``transit_3d``. A terminator temperature field
+    T(lat, lon) is solved on a fixed grid (``physics.sw_nlat`` x ``sw_nlon``, default 61 x 64) and
+    averaged over the zones of ``physics.sw_n_phi`` northern sectors (even; evening and morning split
+    at the pole, mirrored south; ``sw_n_sub`` x ``sw_n_sub`` sub-samples per zone, default 3).
+  * ``transit_1_5d_map``: one full-chord column per limb, set by the field averaged over the
+    terminator band ``|theta| <= physics.sw_beta_dn / 2`` (default 40 deg). ``sw_n_phi`` (default 2)
+    sectors are averaged into each limb column (clear-sky test: 4 cuts the latitude-averaging error from ~4 to ~1 ppm).
+  * ``transit_2d`` (orange slices; ``sw_n_phi`` must be 2) and ``transit_3d`` (``sw_n_phi`` default 4
+    = 2 latitude bins per limb): per sector (2 + ``physics.n_slice_dn``) slices: a dayside slice,
+    ``n_slice_dn`` (default 8) slices across ``sw_beta_dn`` (default 80 deg) centred on the
+    terminator, a nightside slice. The spectrum sees only ``|theta| <~ 10 deg`` (~99% of the slant optical
+    depth for HD 209458b, ~90% for WASP-39b), so the evening / morning limb diagnostics
+    (``exo_skryer.limb_summary``) average only the slices inside ``physics.limb_band_deg`` (default
+    20 deg, capped at the scheme's band; ``None`` = the whole ``sw_beta_dn`` band). Diagnostics only:
+    the spectrum does not depend on it.
+  * ``T_field_mode: isothermal`` (default, ``vert_Tp: isothermal``): every column isothermal at its
+    zone's temperature, with the shared chemistry and clouds. ``two_profile``: see below. Note h is
+    normalised over the whole sphere (1 at the hottest point), so terminator columns usually sit at
+    small h.
+  * ``physics.sw_model: ca`` (default; Cowan & Agol 2011, linear in T): ``T_nightside`` [K],
+    ``dT_eq`` [K], ``log_10_eps`` (eps = tau_rad / tau_adv on the equator) free; ``Lam_jet`` [rad]
+    (Gaussian jet half-width) fixed.
+  * ``physics.sw_model: hp`` (Hammond & Pierrehumbert 2018, linear shallow water about a
+    geostrophic Gaussian jet, ``physics.sw_nmax`` zonal wavenumbers, default 6): ``T_nightside``,
+    ``dT_eq``, ``log_10_tau_rad`` [s] and ``U_over_c`` (jet speed / gravity-wave speed; keep its
+    prior within [0, 1], the regime of the linearisation) free. Fixed planet values (``dist:
+    delta``), which you must add to the YAML: ``P_rot`` [days], and the wave speed, either
+    ``c_wave`` [m s^-1] directly or ``T_eq`` [K] and ``mu_wave`` [g mol^-1], giving
+    c = N H = sqrt(``kappa_ad`` R T_eq / mu) (``kappa_ad`` optional, default 2/7). Optional:
+    ``Lam_jet`` [rad] (jet half-width in latitude; default the equatorial deformation radius
+    L_eq / a, e.g. ~31 deg for HD 209458b; fix it, e.g. from a GCM) and ``log_10_tau_drag`` [s]
+    (default tau_rad). The planet radius is ``R_p``. Example::
+
+      - {name: P_rot,   dist: delta, value: 3.5247, transform: identity, init: 3.5247}
+      - {name: T_eq,    dist: delta, value: 1450,   transform: identity, init: 1450}
+      - {name: mu_wave, dist: delta, value: 2.3,    transform: identity, init: 2.3}
+
+  * In both, T = ``T_nightside`` + ``dT_eq`` x h, with h the response to the dayside forcing
+    max(cos lat cos lon, 0); the hotspot moves east (to the evening limb) with eps, tau_rad and
+    U_over_c. In ``hp`` the evening-morning contrast is not monotonic in tau_rad (it peaks near
+    1e5 s for HD 209458b), and dT_eq, tau_rad and U_over_c are degenerate in transmission.
+  * Physics parameters are untagged (no ``_joint``); offsets and the jitter keep their multi-D
+    names (``offset_<group>_joint``, ``c_joint``). No ``T_iso`` parameter. Spectra and limb
+    observations as in 1.5D (``data.obs`` or ``obs_east`` / ``obs_west``). The high-res output
+    holds the field (``sw_T_grid``, ``sw_lat``, ``sw_lon``) and the zone temperatures (``sw_T_zone``).
+  * Not combinable with ``contri_func``.
+
+  Two-profile mode (``physics.T_field_mode: two_profile``; default ``isothermal`` as above), for
+  either field type:
+
+  * The field gives only the horizontal shape: h(lat, lon) = the field normalised to [0, 1] by its
+    minimum and maximum on the sphere, averaged per zone. Every column mixes two full 1D reference
+    atmospheres tagged ``_day`` (h = 1, the hottest point of the map) and ``_night`` (h = 0, the
+    coldest): T(p) linear in h, log VMR log-linear, other per-column parameters linear
+    (``trans_schemes.interp_columns``).
+  * Any ``vert_Tp`` (``strat_rcb`` recommended: shared deep interior); parameters tagged ``_day`` /
+    ``_night`` / ``_joint`` (or ``delta_<name>_night`` = night - day), in transit_1_5d_map, transit_2d and transit_3d. The shape parameters take
+    ``_joint`` and lose the amplitudes: ``ca``: ``log_10_eps_joint``, ``Lam_jet_joint``; ``hp``:
+    ``log_10_tau_rad_joint``, ``U_over_c_joint``, ``P_rot_joint``, ``R_p_joint`` and the wave
+    speed (``c_wave_joint`` or ``T_eq_joint`` + ``mu_wave_joint``); ``spherical_harmonic``:
+    optional ``dT_EW_joint``, ``dT_pole_joint``, ``dT_DNa_joint``, ``dT_xx_joint`` as ratios to
+    dT_DN = 1 (no ``T_term`` / ``dT_DN``; no floor). The high-res output's ``sw_T_grid`` /
+    ``sw_T_zone`` then hold h.
+  * Example (isothermal references, shared chemistry and cloud)::
+
+      - {name: log_10_eps_joint,  dist: uniform, low: -2, high: 1, transform: logit, init: -0.7}
+      - {name: Lam_jet_joint,     dist: delta, value: 0.5, transform: identity, init: 0.5}
+      - {name: T_iso_day,         dist: uniform, low: 500, high: 3000, transform: logit, init: 1900}
+      - {name: delta_T_iso_night, dist: uniform, low: -1500, high: 0, transform: logit, init: -400}
+
+  Weight maps (``physics.maps``, two-profile mode only): each mixed quantity can have its own smooth
+  map w(lat, lon) in [0, 1] (1 = the ``_day`` reference, 0 = ``_night``), zone-averaged:
+
+  * Keys: ``T`` (temperature profile), a species (its VMR profile, e.g. ``H2O``), a per-column
+    parameter base name (e.g. ``log_10_p_top_slab``), ``default`` (everything else; default ``h``)
+    and ``cloud``: the cloud amount, multiplying each column's cloud opacity (0 clear, 1 the full
+    cloud of that column). Not combinable with ``iceberg_cloud``. Mixed VMRs are renormalised to
+    sum to 1.
+  * Map forms: ``h`` (the T_field shape); a number in [0, 1] (constant); ``{type: step, of: <map>,
+    threshold: <name or number>, width: 0.05, side: below | above}`` = sigmoid((threshold - m) /
+    width), the threshold a ``_joint`` parameter named without ``_joint``; ``{type: field, model:
+    ca | hp | sh, prefix: <p>}`` = an independent normalised shape with its own ``_joint``
+    parameters ``<p><name>`` (unprefixed ones as fallback); ``{type: one_minus, of: <map>}``.
+  * Quenched chemistry: give the abundances ``_joint`` (no map needed). Example: clouds where the
+    atmosphere is colder than a retrieved level of h::
+
+      physics:
+        T_field: shallow_water
+        sw_model: hp
+        T_field_mode: two_profile
+        maps:
+          cloud: {type: step, of: h, threshold: h_c, width: 0.05}
+      params:
+        - {name: h_c_joint, dist: uniform, low: 0, high: 1, transform: logit, init: 0.3}
+
+  Spherical-harmonic temperature field (``physics.T_field: spherical_harmonic``; same module, zone
+  grid and restrictions as the shallow-water field):
+
+  * The north-south symmetric real harmonics up to l = 2, in a terminator-aligned Cartesian basis
+    (x to the substellar point, y east = evening, z north; same space as the usual real Y_lm)::
+
+      T = T_term + (dT_EW / 2) y - dT_pole (z^2 - 1/2) + (dT_DN / 2) x + (dT_DNa / 2) x y + dT_xx x^2
+
+  * Parameters, all in K, untagged: ``T_term`` (ring-mean terminator T, required), ``dT_EW``
+    (evening - morning at the equator), ``dT_pole`` (equator - pole on the terminator), ``dT_DN``
+    (substellar - antistellar), ``dT_DNa`` (evening-minus-morning day-night gradient), ``dT_xx``
+    (along-ray curvature); missing ones are 0. Transmission constrains ``T_term`` and ``dT_EW``
+    best; the day-night terms enter only through the day / night slices (weak; fix ``dT_xx``).
+    Use a symmetric ``dT_EW`` prior (e.g. U(-1000, 1000)) so as not to favour a hot evening.
+  * Nesting: only ``T_term`` = 1D; + ``dT_EW`` = smooth 1.5D; + ``dT_pole`` = limb latitude
+    structure (needs transit_3d, sw_n_phi >= 4); + ``dT_DN`` (``dT_DNa``) = 3D.
+  * ``transit_1_5d_map`` (terminator band only): ``dT_EW`` and ``dT_pole`` are measured; the
+    day-night terms enter only through the band average (weak).
+  * Positivity: smooth floor T -> T_floor + s softplus((T - T_floor) / s) with
+    ``physics.sh_T_floor`` (default 300 K; ``off`` to disable) and ``physics.sh_floor_softness``
+    s (default 20 K). Where it is active the parameters lose their meaning (flat likelihood), so
+    keep ``T_term`` - ``dT_DN`` / 2 etc. above the floor through the priors.
+  * Evaluated exactly at the zone sub-samples (no grid). Helpers in ``exo_skryer/shallow_water.py``:
+    ``sh_derived`` (limb, pole, sub- and antistellar T), ``sh_to_ylm`` (orthonormal real Y_lm) and
+    ``sh_project_map`` (fit any T(lat, lon) map, e.g. CA, HP or a GCM, to the parameters).
+
+  Condensation-limited clouds (``physics.cloud_condensate``, any rt_scheme with a ``vert_cloud`` /
+  ``opac_cloud``):
+
+  * ``physics.cloud_condensate: Mg2SiO4`` multiplies every column's cloud profile (``q_c`` and the
+    cloud cover, so any vertical cloud and grey or Mie opacity) layer by layer by the stability
+    sigmoid((T_cond(p) - T(p)) / ``physics.cond_width``) (default 20 K): the cloud survives only
+    where the column is colder than the condensation curve. In multi-D this couples the cloud to
+    each column's temperature (e.g. clouds vanish from a hot evening limb or dayside) with no
+    extra free parameters.
+  * Mg2SiO4: Visscher, Lodders & Fegley (2010), the virga expression and abundance:
+    log10 p_vap [bar] = 14.88 - 32488 / T - 0.2 log10 p - 1.4 [M/H], vapour abundance
+    3.063e-5 x 10^[M/H], so T_cond = 32488 / (19.394 - 1.2 log10 p[bar] - 2.4 [M/H]) (1675 K at
+    1 bar, 1413 K at 1 mbar, solar). Identical to virga's ``condensation_t``.
+  * Needs ``cond_MH`` (dex), the metallicity of the curve (``cond_MH_joint`` in multi-column
+    models), e.g. ``{name: cond_MH, dist: delta, value: 0.0, transform: identity, init: 0.0}``.
+  * Other species: add their coefficients to ``vert_cloud.CONDENSATES``.
 
   Iceberg clouds (``physics.iceberg_cloud: True``, any transit geometry):
 
@@ -404,18 +578,54 @@ determines which retrieval parameters (in ``params``) you must provide.
     cloud term is added for the cloudy one. The theta_0 zone edge is folded into the path tensors,
     so the gas contraction runs over the columns only. Not combinable with ``f_cloud`` or ``contri_func``.
 
-  Notes for ``transit_3d`` (east/west limbs, each with day-night structure):
+  Physical-unit field options (``exo_skryer/shallow_water.py``; ``T_field_mode: isothermal`` only, where
+  every parameter is untagged, as in the example below):
 
-  * Two half-annulus sectors (east = evening, west = morning), each cut into
-    ``physics.n_zenith`` day-night slices with the shared ``beta_dn_joint`` (as in 2D).
-  * Parameters end in ``_joint``, ``_east_day``, ``_west_day``, ``_east_night`` or
-    ``_west_night``. Offsets: ``delta_<name>_west_day`` (from east day) and
-    ``delta_<name>_<limb>_night`` (from that limb's day); e.g. a fixed
-    ``delta_log_10_f_H2O_east_night: 0`` shares the day abundance with the night.
-  * Each limb's transition columns interpolate between its day and night anchors.
-  * Fits limb-resolved spectra (``data.obs_east`` / ``data.obs_west``, half-annulus
-    depths) or the whole-terminator spectrum, as in 1.5D. The same restrictions as 2D
-    apply. A smooth azimuthal transition between the limbs is planned.
+  * ``physics.T_field: kelp`` (alias ``hml``): the Morris et al. (kelp) / Heng & Workman (2014) h_11 map,
+    T = ``T_eq_irr`` (1 - ``A_B``)^(1/4) (1 + h_11). Parameters ``T_eq_irr`` [K] (fixed, or sampled with
+    ``A_B`` left out), ``C_11``, ``hotspot_offset`` [deg, east > 0]; optional ``A_B`` (default 0),
+    ``alpha_fluid`` (0.6) and ``omega_drag`` (4.5). Used by the canonical multi-D runs.
+  * ``physics.T_field: sh_positive``: the l <= 1 SH dipole T = ``T_term`` + A cos(lat) cos(lon - ``hotspot_offset``),
+    A = ``A_frac`` (``T_term`` - ``T_min``), positive by construction (``T_min`` default 300 K, no floor).
+  * ``physics.sw_anchor`` (``ca`` / ``hp``, isothermal mode): ``nightside`` (default; ``T_nightside``,
+    ``dT_eq``), ``terminator`` (``T_term`` + ``dT_eq`` (shape - its terminator-ring mean); no night floor
+    needed) or ``irradiation`` (``T_eq_irr`` (1 - ``A_B``)^(1/4) [1 + ``C_sw`` (shape - its area mean)]).
+  * ``physics.T_field_target``: the ``vert_Tp`` parameter the field sets per column: ``T_iso``
+    (default; ``vert_Tp: isothermal``) or ``T_strat`` (``vert_Tp: strat_rcb``, with ``T_deep``,
+    ``log_10_p_strat`` and ``log_10_p_rcb`` shared, so every column keeps the same deep adiabat).
+  * ``physics.T_field_cloud: cold`` (default ``none``; both modes): cloud where the field T is below the cold-trap
+    temperature ``T_c`` [K] (``T_c_joint`` in two_profile mode), a smooth step of width ``physics.T_field_cloud_width`` (default 25 K).
+    Needs ``vert_cloud`` / ``opac_cloud``; not combinable with ``f_cloud``, ``physics.maps.cloud`` or
+    ``physics.iceberg_cloud``.
+  * ``physics.sh_fields``: per-column parameters given as SH fields in physical units, e.g.
+    ``{log_10_p_top_slab: {prefix: cld_}, log_10_dp_slab: {prefix: dp_}, log_10_k_cld_grey: {prefix: kc_}}``.
+    Each field takes the coefficients ``<prefix>term`` (required, the terminator mean),
+    ``<prefix>dEW``, ``<prefix>dpole``, ``<prefix>dDN``, ``<prefix>dDNa``, ``<prefix>dxx`` (missing = 0;
+    same basis as ``spherical_harmonic``), and every column takes the field's zone mean. Remove the
+    parameter's own entries from ``params``. ``f_cloud`` as an SH field needs ``transit_1_5d_map``.
+
+  Multiplicative anchor offsets (all tagged geometries): besides ``delta_<name>_<anchor>``
+  (``<name>_<anchor> = <name>_<other> + delta``), ``frac_<name>_<anchor>`` gives
+  ``<name>_<anchor> = <name>_<other> * frac``, e.g. ``frac_T_strat_night`` U(0, 1) keeps the night
+  positive and cooler than the day.
+
+  Example (canonical HD 209458b 3D run)::
+
+      physics:
+        vert_Tp: strat_rcb
+        vert_cloud: slab
+        opac_cloud: grey_profile
+        rt_scheme: transit_3d
+        T_field: kelp
+        T_field_mode: isothermal
+        T_field_target: T_strat
+        sh_fields:
+          log_10_p_top_slab: {prefix: cld_}
+          log_10_dp_slab: {prefix: dp_}
+          log_10_k_cld_grey: {prefix: kc_}
+        sw_n_phi: 4
+        sw_beta_dn: 80
+        n_slice_dn: 8
 
   ``physics.sector_loop`` (multi-sector transit geometries): ``vmap`` (default) computes all
   sectors at once; ``map`` computes them one after another, using less memory.
@@ -1020,6 +1230,10 @@ runtime
   Optional accelerator memory controls. Preallocation defaults to ``false`` and
   the memory fraction defaults to ``0.75`` for CUDA and ROCm. A lower fraction
   can be useful on an APU because system memory is shared with the CPU.
+  The ``false`` default is set as soon as ``exo_skryer`` is imported, so it also
+  holds for scripts that import Exo Skryer modules before the runtime is
+  configured (otherwise JAX would reserve 75% of the GPU up front). An exported
+  ``XLA_PYTHON_CLIENT_PREALLOCATE`` takes precedence over the YAML value.
 
 ``runtime.threads``
   Only used when ``runtime.platform: cpu``. Restricts the process to this many CPU

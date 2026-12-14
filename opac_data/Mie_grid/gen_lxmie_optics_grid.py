@@ -364,7 +364,7 @@ def main():
     ap.add_argument("--r-min", type=float, default=1e-3, help="smallest r_g [um] (default 0.001)")
     ap.add_argument("--r-max", type=float, default=100.0, help="largest r_g [um] (default 100)")
     ap.add_argument("--r-per-decade", type=int, default=15)
-    ap.add_argument("--sigma-max", type=float, default=2.5)
+    ap.add_argument("--sigma-max", type=float, default=3.0)
     ap.add_argument("--n-wl", type=int, default=500)
     ap.add_argument("--wl-min", type=float, default=0.2)
     ap.add_argument("--wl-max", type=float, default=100.0)

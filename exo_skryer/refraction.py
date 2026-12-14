@@ -17,6 +17,7 @@ import jax.numpy as jnp
 from jax import lax
 
 from . import registry_ray as XR
+from .aux_functions import positive_floor
 from .data_constants import AU, kb, amu
 
 __all__ = ["refraction_cutoff_mask", "maybe_refraction_cutoff_mask", "refraction_extra_tau"]
@@ -33,7 +34,8 @@ def _blocked_fraction(alpha: jnp.ndarray, theta_star: jnp.ndarray) -> jnp.ndarra
     switching whole rays on and off, so gradients stay finite.
     """
     nlay = alpha.shape[0]
-    q = jnp.log(jnp.maximum(alpha, 1e-300)) - jnp.log(jnp.maximum(theta_star, 1e-300))
+    floor = positive_floor(1e-300, alpha.dtype)
+    q = jnp.log(jnp.maximum(alpha, floor)) - jnp.log(jnp.maximum(theta_star, floor))
     count = jnp.sum(q > 0.0, axis=0)                      # blocked rays per wavelength
     k = jnp.clip(count - 1, 0, nlay - 2)
     q_lo = jnp.take_along_axis(q, k[None, :], axis=0)[0]

@@ -296,6 +296,21 @@ def _open_grid(path: Path):
     return set(data.files), (lambda key: data[key]), get_vmr
 
 
+def grid_co_convention(npz_path: "str | Path") -> "str | None":
+    """C/O convention of a grid: 'co_total' (kind MH_COtot), 'o_fixed' (MH_CO or no kind), None for [C/H], [O/H]."""
+    path = resolve_grid_path(npz_path)
+    keys, _, _ = _open_grid(path)
+    if all(k in keys for k in _REQUIRED_KEYS_LOG10_CH_OH):
+        return None
+    kind = None
+    if path.name.endswith(".zarr.zip") or path.suffix == ".zarr":
+        import zarr
+        from zarr.storage import ZipStore
+        group = zarr.open_group(store=ZipStore(path, mode="r") if path.name.endswith(".zip") else str(path), mode="r")
+        kind = group.attrs.get("kind")
+    return "co_total" if kind == "MH_COtot" else "o_fixed"
+
+
 def _species_index(species_names) -> tuple[dict[str, int], dict[str, int]]:
     raw = {name: i for i, name in enumerate(species_names)}
     canonical: dict[str, int] = {}

@@ -25,10 +25,11 @@ __all__ = [
 def build_retrieval_inputs(cfg, exp_dir: Path):
     """Load the data, opacities and chemistry, and return (obs, forward_model)."""
     # Load the observational data - return a dictionary obs
-    from .read_obs import resolve_obs_path, read_obs_data
+    from .read_obs import resolve_obs_path, read_obs_data, attach_obs_covariance
     from .read_stellar import read_stellar_spectrum
     obs_spec = resolve_obs_path(cfg)
     obs = read_obs_data(obs_spec, base_dir=exp_dir)
+    obs = attach_obs_covariance(obs, getattr(getattr(cfg, "data", None), "obs_cov", None), base_dir=exp_dir)
 
     # Load the opacities (if present in YAML file)
     from .build_opacities import build_opacities, master_wavelength, master_wavelength_cut
@@ -84,9 +85,14 @@ def main() -> None:
     process_id = os.getpid()
     print("[info] Process ID: ", process_id)
  
-    # Resolve experiment folder (for read & write)
+    # Inputs resolve relative to the config file; outputs go to run_output_dir
+    # (the config folder for retrieval_config.yaml, <config dir>/<name>/ for retrieval_<name>.yaml)
+    from .help_io import run_output_dir
     config_path = Path(args.config).resolve()
-    exp_dir = config_path.parent
+    in_dir = config_path.parent
+    exp_dir = run_output_dir(config_path)
+    exp_dir.mkdir(parents=True, exist_ok=True)
+    print(f"[info] Output folder: {exp_dir}")
 
     # Load YAML parameters - make into a dot namespace
     from .read_yaml import read_yaml
@@ -176,7 +182,7 @@ def main() -> None:
         from .help_compile_log import enable_compile_log
         enable_compile_log(jax_backend)
 
-    obs, fm_fnc = build_retrieval_inputs(cfg, exp_dir)
+    obs, fm_fnc = build_retrieval_inputs(cfg, in_dir)
 
     # All samplers are now self-contained - no build_prepared needed!
     t_start_2 = time.perf_counter()

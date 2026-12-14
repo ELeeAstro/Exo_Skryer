@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, Optional
 import numpy as np
 
-__all__ = ['resolve_obs_path', 'read_obs_data']
+__all__ = ['resolve_obs_path', 'read_obs_data', 'attach_obs_covariance']
 
 
 def _is_missing_obs_path(value: Any) -> bool:
@@ -208,3 +208,76 @@ def read_obs_data(path, base_dir=None):
     obs_dict = _read_single_obs_data(path, base_dir=base_dir)
     obs_dict["has_limb_observations"] = False
     return obs_dict
+
+
+def _load_covariance(path_obj: Path) -> np.ndarray:
+    if path_obj.suffix == ".npy":
+        return np.load(path_obj)
+    if path_obj.suffix in (".fits", ".fit"):
+        from astropy.io import fits
+        with fits.open(path_obj) as hdul:
+            for hdu in hdul:
+                if hdu.data is not None and getattr(hdu.data, "ndim", 0) == 2 and hdu.data.shape[0] == hdu.data.shape[1]:
+                    return np.asarray(hdu.data, dtype=np.float64)
+        raise ValueError(f"[error] No square image extension in '{path_obj}'.")
+    return np.loadtxt(path_obj, comments="#")
+
+
+def attach_obs_covariance(obs: dict, path, base_dir=None) -> dict:
+    """Attach a data covariance matrix to ``obs`` (``cfg.data.obs_cov``).
+
+    C is (N, N) in the order of ``obs["y"]`` (limbs: ``obs_east`` rows, then ``obs_west``), data units squared.
+    Formats: ``.npy``, FITS image or text table. Each independent block (connected non-zero entries) is
+    diagonalised, C = V diag(lam) V^T; the likelihood uses V^T r with variances lam.
+    ``obs["dy"]`` -> sqrt(diag C); file column kept as ``obs["dy_file"]``.
+    """
+    from scipy.sparse.csgraph import connected_components
+
+    if _is_missing_obs_path(path):
+        return obs
+    path_obj = _resolve_path(path, base_dir=base_dir)
+    print(f"[info] Reading data covariance from: {path_obj}")
+    C = np.asarray(_load_covariance(path_obj), dtype=np.float64)
+    n = len(obs["y"])
+    if C.shape != (n, n):
+        raise ValueError(f"[error] Covariance '{path}' has shape {C.shape}; the data have {n} points.")
+    if not np.all(np.isfinite(C)):
+        raise ValueError(f"[error] Covariance '{path}' has non-finite entries.")
+    scale = np.max(np.abs(C))
+    if np.max(np.abs(C - C.T)) > 1e-10 * scale:
+        raise ValueError(f"[error] Covariance '{path}' is not symmetric.")
+    C = 0.5 * (C + C.T)
+    if np.any(np.diag(C) <= 0.0):
+        raise ValueError(f"[error] Covariance '{path}' has non-positive variances on the diagonal.")
+
+    n_blocks, label = connected_components(C != 0.0, directed=False)
+    V = np.zeros_like(C)
+    lam = np.empty(n)
+    for b in range(n_blocks):
+        idx = np.flatnonzero(label == b)
+        w, v = np.linalg.eigh(C[np.ix_(idx, idx)])
+        if w.min() <= 0.0:
+            raise ValueError(f"[error] Covariance '{path}' is not positive definite (block of points {idx.tolist()}).")
+        V[np.ix_(idx, idx)] = v
+        lam[idx] = w
+
+    dy_cov = np.sqrt(np.diag(C))
+    ratio = dy_cov / np.asarray(obs["dy"], dtype=np.float64)
+    corr = C / np.outer(dy_cov, dy_cov)
+    np.fill_diagonal(corr, 0.0)
+    sizes = np.bincount(label)
+    print(f"[info]   -> {n} points in {n_blocks} independent blocks (largest {sizes.max()}); "
+          f"max |correlation| {np.max(np.abs(corr)):.3f}; eigenvalues {lam.min():.3e} - {lam.max():.3e}")
+    print(f"[info]   -> sqrt(diag C) / file uncertainty: median {np.median(ratio):.3f}, "
+          f"range {ratio.min():.3f} - {ratio.max():.3f}; the likelihood uses the covariance")
+
+    obs["dy_file"] = np.asarray(obs["dy"], dtype=np.float64)
+    obs["dy"] = dy_cov
+    if obs.get("has_limb_observations", False):
+        obs["dy_east"] = dy_cov[obs["east_slice"]]
+        obs["dy_west"] = dy_cov[obs["west_slice"]]
+    obs["cov"] = C
+    obs["cov_V"] = V
+    obs["cov_lam"] = lam
+    obs["cov_block"] = label
+    return obs

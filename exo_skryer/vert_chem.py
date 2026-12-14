@@ -70,6 +70,37 @@ _RATE_H_ATOMS: dict[str, int] = {"H2O": 2, "CH4": 4, "CO": 0, "CO2": 0, "NH3": 3
 solar_H2 = solar_H/2.0
 solar_He_H2 = solar_He/solar_H2 
 
+# C/O convention (physics.co_convention) for the [M/H] + C/O backends (FastChem grids checked in build_chem)
+#   o_fixed  (default, FastChem/VULCAN): O = O_sun 10^[M/H], C = r O; C + O grows with C/O
+#   co_total (chemulator): (C+O) = (C+O)_sun 10^[M/H], C = (C+O) r/(1+r), O = (C+O)/(1+r)
+CO_CONVENTIONS = ("o_fixed", "co_total")
+_CO_CONVENTION = "o_fixed"
+
+
+def set_co_convention(name: str | None) -> str:
+    """Set the C/O convention of the analytic [M/H] + C/O backends (None -> o_fixed); returns it."""
+    global _CO_CONVENTION
+    name = "o_fixed" if name is None else str(name).strip().lower()
+    if name not in CO_CONVENTIONS:
+        raise ValueError(f"physics.co_convention must be one of {CO_CONVENTIONS}, got {name!r}.")
+    _CO_CONVENTION = name
+    return name
+
+
+def get_co_convention() -> str:
+    return _CO_CONVENTION
+
+
+def c_o_abundances(zscale, co_ratio, sol_C: float = None, sol_O: float = None):
+    """(C, O) per H for metallicity scale 10^[M/H] and C/O ratio, in the configured convention."""
+    sol_C = solar_C if sol_C is None else sol_C
+    sol_O = solar_O if sol_O is None else sol_O
+    if _CO_CONVENTION == "o_fixed":
+        O = sol_O * zscale
+        return co_ratio * O, O
+    O = (sol_C + sol_O) * zscale / (1.0 + co_ratio)
+    return co_ratio * O, O
+
 __all__ = [
     "constant_vmr",
     "constant_vmr_clr",
@@ -260,8 +291,7 @@ def _element_budgets_from_params(params: Dict[str, jnp.ndarray]) -> jnp.ndarray:
     co_ratio = params["C_to_O"]
 
     zscale = 10.0 ** metallicity
-    O = solar_O * zscale
-    C = co_ratio * O
+    C, O = c_o_abundances(zscale, co_ratio)
 
     vals = []
     for e in _EP_ELEMENTS:
@@ -699,13 +729,9 @@ def CE_rate_jax(
     metallicity = params['M_to_H']  # [dex]
     CO_ratio = params['C_to_O']  # dimensionless
 
-    # Convert M_to_H and C_to_O to elemental abundances
-    # Scale oxygen and nitrogen by metallicity
-    O = solar_O * (10.0 ** metallicity)
+    # Elemental abundances from M_to_H and C_to_O (C, O per physics.co_convention)
     N = solar_N * (10.0 ** metallicity)
-
-    # Carbon set by C/O ratio
-    C = CO_ratio * O
+    C, O = c_o_abundances(10.0 ** metallicity, CO_ratio)
 
     # Create RateJAX solver
     rate = RateJAX(thermo=thermo, C=C, N=N, O=O, fHe=solar_He)
@@ -1121,7 +1147,8 @@ def CE_atmodeller(
     -----
     Element budgets (moles relative to H): H and He are **fixed at solar values** and not scaled
     by metallicity; every other element of the network is its solar value times
-    ``10 ** M_to_H``, except carbon, which is ``C_to_O`` times that oxygen. Layers that
+    ``10 ** M_to_H``; C and O follow ``physics.co_convention`` (``o_fixed``: C = ``C_to_O`` x O;
+    ``co_total``: scaled C + O split by ``C_to_O``). Layers that
     atmodeller does not solve are returned as NaN, so the likelihood rejects the point rather
     than using an unconverged composition.
     """
@@ -1133,7 +1160,8 @@ def CE_atmodeller(
     if "He" in budget:
         budget["He"] = solar_He
     if "C" in budget:
-        budget["C"] = params["C_to_O"] * budget["O"]
+        budget["C"], budget["O"] = c_o_abundances(metal, params["C_to_O"],
+                                                  _ATMODELLER_SOLAR["C"], _ATMODELLER_SOLAR["O"])
     budget = {e: jnp.broadcast_to(v, (nlay,)) for e, v in budget.items()}
 
     layer_params = parameters.update_state(temperature=T_lay, pressure=p_lay / bar)

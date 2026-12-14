@@ -279,7 +279,7 @@ sampling:
     nlive: 2000                      # Number of live points
     stopping: 0.1                    # dlogZ stopping criterion
     seed: 42
-    output: nessai_run               # Output/checkpoint directory, relative to this file
+    output: nessai_run               # Output/checkpoint directory, relative to the output folder
     resume: false                    # Continue from the checkpoint in output
     checkpoint_interval: 600         # Seconds between checkpoints
     pytorch_threads: 1               # CPU threads for flow training
@@ -307,7 +307,7 @@ sampling:
     batch_size: 32                   # Likelihood batch; lower it if memory runs out, null = n_active
     posterior_samples: 5000
     seed: 42
-    output: pocomc_run               # State directory, relative to this file
+    output: pocomc_run               # State directory, relative to the output folder
     resume: false                    # Continue from the newest state in output
     save_every: 5                    # Iterations between state files
     pytorch_threads: 1               # CPU threads for flow training
@@ -317,6 +317,6 @@ sampling:
 # Runtime Section
 # ----------------------------------------------------------------------------------
 runtime:
-  platform: cuda
+  platform: cpu                 # cpu | cuda | rocm (GPU: pixi run -e cuda / -e rocm)
   cuda_visible_devices: 1
   threads: 1

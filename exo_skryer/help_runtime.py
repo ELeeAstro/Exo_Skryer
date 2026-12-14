@@ -147,10 +147,18 @@ def apply_runtime_env(rc):
             _limit_cpu_threads(int(threads))
 
     if platform in ("cuda", "rocm"):
-        preallocate = getattr(rt, "preallocate", False)
-        os.environ.setdefault(
-            "XLA_PYTHON_CLIENT_PREALLOCATE", "true" if preallocate else "false"
-        )
+        # Default false (set in __init__.py); runtime.preallocate overrides it, a user-exported env var wins
+        from . import PREALLOCATE_ENV_FROM_USER
+        want = "true" if bool(getattr(rt, "preallocate", False) or False) else "false"
+        if not PREALLOCATE_ENV_FROM_USER:
+            if want != os.environ.get("XLA_PYTHON_CLIENT_PREALLOCATE"):
+                import sys
+                xb = sys.modules.get("jax._src.xla_bridge")
+                if xb is not None and getattr(xb, "_backends", None):
+                    print(f"[warn] runtime.preallocate: {want} ignored: the JAX backend was initialised before "
+                          f"apply_runtime_env ran; using XLA_PYTHON_CLIENT_PREALLOCATE="
+                          f"{os.environ.get('XLA_PYTHON_CLIENT_PREALLOCATE')}")
+            os.environ["XLA_PYTHON_CLIENT_PREALLOCATE"] = want
         mem_fraction = getattr(rt, "mem_fraction", 0.75)
         os.environ.setdefault("XLA_PYTHON_CLIENT_MEM_FRACTION", str(mem_fraction))
 

@@ -10,7 +10,7 @@ n,k tables in the repository's `nk_data/` and the LX-MIE Mie code (Kitzmann & He
 | axis | range | points |
 |---|---|---|
 | median radius r_g | 0.001 - 100 um, log-spaced (15 per decade) | 76 |
-| log-normal width sigma_g | 1 (single size), 1.001, ..., 2.0 (as before), 2.1 - 2.5 | 31 |
+| log-normal width sigma_g | 1 (single size), 1.001, ..., 2.0 (as before), 2.1 - 3.0 | 36 |
 | wavelength | 0.2 - 100 um, log-spaced | 500 |
 
 Datasets: `c_ext_cm2`, `c_sca_cm2`, `c_abs_cm2`, `single_scattering_albedo`, `asymmetry_parameter`

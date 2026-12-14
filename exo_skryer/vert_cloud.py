@@ -6,6 +6,7 @@ mass mixing ratio (q_c_lay) as a function of pressure and atmospheric conditions
 """
 
 from typing import Dict, Optional
+import jax
 import jax.numpy as jnp
 
 from .data_constants import bar
@@ -216,6 +217,33 @@ def f_sed_beta_profile(
     q_c_lay = q_c_base * jnp.where(x <= 1.0, q_top, q_bot)
     cover = jnp.ones_like(p_lay)
     return (q_c_lay, cover) if return_cover else q_c_lay
+
+
+# ---------------------------------------------------------------------------
+# Condensation (thermodynamic stability) of the cloud species
+# ---------------------------------------------------------------------------
+
+# log10 p_vap[bar] = B - A / T - C log10(p[bar]) - D [M/H]; vapour abundance x_solar * 10^[M/H]
+# Mg2SiO4: Visscher, Lodders & Fegley (2010), as in virga (x_solar 3.063e-5 by number, Morley et al. 2024)
+CONDENSATES = {
+    "Mg2SiO4": {"A": 32488.0, "B": 14.88, "C": 0.2, "D": 1.4, "x_solar": 3.063e-5},
+}
+
+
+def condensation_temperature(species: str, p_bar, MH=0.0):
+    """Condensation temperature [K] of ``species`` at total pressure ``p_bar`` [bar] and [M/H] (dex).
+
+    From p_vap(T, p) = x_solar 10^[M/H] p:
+    T_cond = A / (B - log10 x_solar - (1 + C) log10 p - (1 + D) [M/H]). Same as virga ``condensation_t``.
+    """
+    c = CONDENSATES[species]
+    return c["A"] / (c["B"] - jnp.log10(c["x_solar"]) - (1.0 + c["C"]) * jnp.log10(p_bar) - (1.0 + c["D"]) * MH)
+
+
+def condensation_fraction(species: str, p_lay, T_lay, MH=0.0, width: float = 20.0):
+    """Condensate stability per layer, sigmoid((T_cond(p) - T) / width): ~1 below the condensation curve
+    (cloud allowed), ~0 above. ``p_lay`` [dyne cm^-2], ``width`` [K]."""
+    return jax.nn.sigmoid((condensation_temperature(species, p_lay / bar, MH) - T_lay) / width)
 
 
 def slab_profile(

@@ -13,6 +13,12 @@ Gaussian likelihood with jitter (Line et al. 2015):
 Offsets are in ppm of the data (``offset_<group>``; ``obs["offset_group_idx"]`` maps each point to its group, -1 for
 none) and shift the data up. ``c`` is the jitter parameter (``c`` or ``c_joint``, see ``jitter_param_name``); when it
 is integrated out (``marginalise: true``, see :mod:`likelihood_marginalise`) the likelihood is the integral over its prior.
+
+Data covariance C (``cfg.data.obs_cov``, see :func:`exo_skryer.read_obs.attach_obs_covariance`): multivariate
+normal with covariance C + 10^(2c) I (additive jitter) or 10^(2c) C (multiplicative). With C = V diag(lam) V^T both
+are diagonal in z = V^T r (variances lam + 10^(2c) or 10^(2c) lam), so the formulas above apply to (z, sqrt(lam)).
+An integrated-out offset a_k adds a_k u_k to z, u_k = V^T 1_k; blocks of C must not span two such offset groups,
+so the u_k have disjoint support.
 """
 
 from __future__ import annotations
@@ -25,17 +31,24 @@ import jax
 import jax.numpy as jnp
 from jax.scipy.special import log_ndtr, logsumexp
 
+from .aux_functions import positive_floor
 from .likelihood_marginalise import CMarginal, _log_interval_masses, _refine_peak, _s2, is_marginalised, loglike_marginal_c
 from .limb_asymmetry import parse_offset_group_name
 
-__all__ = ["LOG_FLOOR", "OFFSET_VECTOR_KEY", "OFFSET_UNIT", "OffsetMarginal", "apply_offsets",
+__all__ = ["LOG_FLOOR", "log_floor", "OFFSET_VECTOR_KEY", "OFFSET_UNIT", "OffsetMarginal", "apply_offsets",
            "extract_offset_params", "is_sampled", "loglike_offsets_marginal", "make_data_loglike", "marginal_specs",
-           "offset_marginal_spec", "recover_marginalised"]
+           "noise_basis", "offset_marginal_spec", "recover_marginalised"]
 
 LOG_FLOOR = -1e300                      # finite "invalid" ln L (samplers need a finite number)
+_LOG_FLOOR_32 = -1e30                   # float32 equivalent (-1e300 is -inf there)
 OFFSET_VECTOR_KEY = "__offset_values__"  # theta-dict key holding the offset vector (ppm), ordered like the groups
 OFFSET_UNIT = 1e-6                      # offsets are in ppm of the data
 _LOG_2PI = float(np.log(2.0 * np.pi))
+
+
+def log_floor(dtype) -> float:
+    """The finite "invalid" ln L for ``dtype``: ``LOG_FLOOR`` where it is representable, else -1e30."""
+    return LOG_FLOOR if float(jnp.finfo(dtype).max) > -LOG_FLOOR else _LOG_FLOOR_32
 
 
 def is_sampled(p) -> bool:
@@ -54,6 +67,13 @@ def apply_offsets(y_obs: jnp.ndarray, offset_values: jnp.ndarray, offset_group_i
 # --------------------------------------------------------------------------------------------------------------------
 # Offset parameters: which data group each offset_<group> belongs to
 # --------------------------------------------------------------------------------------------------------------------
+
+def noise_basis(obs: dict) -> Tuple[Optional[np.ndarray], np.ndarray]:
+    """(V, dy): residual rotation (r @ V = V^T r) and per-component uncertainty; (None, obs["dy"]) without a covariance."""
+    if obs.get("cov_V") is None:
+        return None, np.asarray(obs["dy"], dtype=np.float64)
+    return np.asarray(obs["cov_V"], dtype=np.float64), np.sqrt(np.asarray(obs["cov_lam"], dtype=np.float64))
+
 
 def _offset_params_by_group(cfg) -> Dict[str, object]:
     rt_scheme = getattr(getattr(cfg, "physics", None), "rt_scheme", None)
@@ -101,7 +121,7 @@ def extract_offset_params(cfg, obs: dict) -> Tuple[List[str], jnp.ndarray, bool]
 class OffsetMarginal:
     """Offsets integrated out. Prior parameters in data units (ppm x OFFSET_UNIT).
 
-    ``onehot`` (N, K): 1 where point i belongs to integrated-out group k. ``uniform`` (K,) bool: uniform prior
+    ``onehot`` (N, K): 1 where point i belongs to integrated-out group k (rotated V^T 1_k with a data covariance). ``uniform`` (K,) bool: uniform prior
     [lo, hi] if True, else normal (m, sig). ``numerical``: integrate on a per-group grid of ``n_grid`` nodes instead
     of the closed form (``marginalise: numerical``; a cross-check of the analytic form)."""
     names: Tuple[str, ...]
@@ -153,7 +173,15 @@ def offset_marginal_spec(cfg, obs: dict) -> Optional[OffsetMarginal]:
         else:
             raise ValueError(f"{p.name}: an integrated-out offset needs a uniform or normal prior, not '{dist}'")
         names.append(p.name); cols.append(col)
-    return OffsetMarginal(names=tuple(names), onehot=np.stack(cols, axis=1), uniform=np.array(uni),
+    G = np.stack(cols, axis=1)
+    V, _ = noise_basis(obs)
+    if V is not None:
+        G = V.T @ G
+        G[np.abs(G) < 1e-12] = 0.0
+        if np.any(np.count_nonzero(G, axis=1) > 1):
+            raise ValueError("The data covariance couples points of different integrated-out offset groups "
+                             f"({', '.join(names)}); sample these offsets instead of integrating them out.")
+    return OffsetMarginal(names=tuple(names), onehot=G, uniform=np.array(uni),
                           m=np.array(m), sig=np.array(sig), lo=np.array(lo), hi=np.array(hi),
                           numerical=methods == {"numerical"}, n_grid=n_grid)
 
@@ -176,12 +204,13 @@ def _log_ndtr_diff(u, l):
 
 
 def _offset_conditionals(r, s2, om: OffsetMarginal):
-    """Per group: A0 = sum w, b0 = -sum w r, and the conditional posterior of each offset given the rest,
-    N(mean, 1/A) (truncated to [lo, hi] for a uniform prior). JAX or NumPy, leading axes broadcast."""
+    """Per group: A0 = sum w g^2, b0 = -sum w g r (g the group column, 0/1 without a covariance), and the
+    conditional posterior of each offset given the rest, N(mean, 1/A) (truncated to [lo, hi] for a uniform prior).
+    JAX or NumPy, leading axes broadcast."""
     xp = _xp(r)
     G = xp.asarray(om.onehot, dtype=r.dtype)
     w = 1.0 / s2
-    A0 = xp.matmul(xp.broadcast_to(w, xp.broadcast_shapes(w.shape, r.shape)), G)       # (..., K)
+    A0 = xp.matmul(xp.broadcast_to(w, xp.broadcast_shapes(w.shape, r.shape)), G * G)   # (..., K)
     b0 = -xp.matmul(w * r, G)
     m, sig, uni = xp.asarray(om.m, r.dtype), xp.asarray(om.sig, r.dtype), xp.asarray(om.uniform)
     A = xp.where(uni, A0, A0 + 1.0 / sig ** 2)
@@ -284,12 +313,17 @@ def make_data_loglike(
     ``LOG_FLOOR``.
     """
     y_obs = jnp.asarray(obs["y"])
-    dy_obs = jnp.asarray(obs["dy"])
+    V_np, dy_np = noise_basis(obs)
+    dy_obs = jnp.asarray(dy_np, dtype=y_obs.dtype)
+    V = None if V_np is None else jnp.asarray(V_np, dtype=y_obs.dtype)
     if has_offsets and offset_group_idx is None:
         raise ValueError("has_offsets is True but no offset_group_idx was given")
 
+    def _floor(dtype):
+        return jnp.asarray(log_floor(dtype), dtype=dtype)
+
     def _finite(ll):
-        return jnp.where(jnp.isfinite(ll), ll, jnp.asarray(LOG_FLOOR))
+        return jnp.where(jnp.isfinite(ll), ll, _floor(ll.dtype))
 
     def data_loglike(mu: jnp.ndarray, theta_map: Dict[str, jnp.ndarray]) -> jnp.ndarray:
         valid_mu = jnp.all(jnp.isfinite(mu))
@@ -300,6 +334,8 @@ def make_data_loglike(
             else:
                 y_shifted = y_obs
             r = y_shifted - mu
+            if V is not None:
+                r = r @ V                                   # V^T r: independent, variance lam
             if c_spec is not None:
                 if o_spec is None:
                     return _finite(loglike_marginal_c(r, dy_obs, c_spec))
@@ -315,12 +351,12 @@ def make_data_loglike(
             if o_spec is not None:
                 return _finite(loglike_offsets_marginal(r, dy_obs ** 2 + 10.0 ** (2.0 * c), o_spec))
             sig_eff = jnp.sqrt(dy_obs**2 + 10.0 ** (2.0 * c))
-            sig_eff = jnp.clip(sig_eff, 1e-300, jnp.inf)
+            sig_eff = jnp.clip(sig_eff, positive_floor(1e-300, sig_eff.dtype), jnp.inf)
             logC = -jnp.log(sig_eff) - 0.5 * jnp.log(2.0 * jnp.pi)
             ll = jnp.sum(logC - 0.5 * (r / sig_eff) ** 2)
             return _finite(ll)
 
-        return jax.lax.cond(valid_mu, valid_ll, lambda _: jnp.asarray(LOG_FLOOR), operand=None)
+        return jax.lax.cond(valid_mu, valid_ll, lambda _: _floor(dy_obs.dtype), operand=None)
 
     return data_loglike
 
@@ -390,7 +426,9 @@ def recover_marginalised(cfg, obs: dict, fm: Callable, samples: Dict[str, np.nda
     jkey = jitter_param_name(getattr(getattr(cfg, "physics", None), "rt_scheme", None))
     defaults = {} if jkey in {p.name for p in cfg.params} else {jkey: -99.0}
     off_names, off_idx, has_off = extract_offset_params(cfg, obs)
-    y = jnp.asarray(obs["y"]); dy2 = np.asarray(obs["dy"], dtype=np.float64) ** 2
+    y = jnp.asarray(obs["y"])
+    V, dy_np = noise_basis(obs)
+    dy2 = dy_np ** 2
     runtime = runtime_args_of(fm)
     shape = np.shape(samples[names[0]]) if names else np.shape(next(iter(samples.values())))
     theta = np.stack([np.asarray(samples[n], dtype=np.float64).reshape(-1) for n in names], axis=1) \
@@ -420,6 +458,8 @@ def recover_marginalised(cfg, obs: dict, fm: Callable, samples: Dict[str, np.nda
             rows = np.concatenate([rows, np.repeat(rows[-1:], bs - m, axis=0)])
         rr, cc = f(jnp.asarray(rows), runtime)
         rr = np.asarray(rr, dtype=np.float64)[:m]; cc = np.asarray(cc, dtype=np.float64)[:m]
+        if V is not None:
+            rr = rr @ V
         for j in range(m):
             i, r = s0 + j, rr[j]
             if c_spec is not None:

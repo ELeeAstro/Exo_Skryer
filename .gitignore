@@ -229,3 +229,9 @@ experiments/WASP-17b_JWST_limb_map_setup/zenodo_21245265/
 nohup.out
 # Backups of edited configs
 *.pre-20??-??-??
+# Run summaries (NetCDF) and dated archives
+experiments/**/*.nc
+experiments/*_archive_*
+
+# Run output folders: retrieval_<name>.yaml writes to experiments/<setup>/<name>/ (setups themselves are flat)
+experiments/*/*/
