@@ -97,7 +97,7 @@ def _compute_slab_profiles(
     log10_p_top_slab : array, shape (n_draw,)
         log10 pressure at the top of the slab [bar].
     log10_dp_slab : array, shape (n_draw,)
-        log10 pressure range of the slab, P_bot = P_top * 10^dp.
+        log10 pressure width of the slab [bar], P_bot = P_top + 10^dp.
     p_lay : array, shape (nlay,)
         Layer pressure [dyne cm-2].
     """
@@ -105,7 +105,7 @@ def _compute_slab_profiles(
 
     # Slab limits [dyne cm-2]
     P_top = np.power(10.0, log10_p_top_slab) * bar  # (n_draw,)
-    P_bot = np.power(10.0, log10_p_top_slab + log10_dp_slab) * bar  # (n_draw,)
+    P_bot = P_top + np.power(10.0, log10_dp_slab) * bar  # (n_draw,)
 
     # (n_draw, nlay)
     p_lay_2d = p_lay[None, :]  # (1, nlay)
