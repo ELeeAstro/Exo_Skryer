@@ -17,7 +17,6 @@ from typing import Tuple, List
 
 import numpy as np
 import jax.numpy as jnp
-from scipy.integrate import simpson
 
 
 __all__ = [
@@ -273,9 +272,9 @@ def load_bandpass_registry(
         # Normalisation: int w dwl for boxcar and Gaussian, int T wl dwl for filter curves
         if wl_slice.size > 1:
             if _is_energy_average(final_method):
-                norm = simpson(weights_slice, x=wl_slice)
+                norm = np.trapezoid(weights_slice, x=wl_slice)
             else:
-                norm = simpson(weights_slice * wl_slice, x=wl_slice)
+                norm = np.trapezoid(weights_slice * wl_slice, x=wl_slice)
         else:
             norm = 1.0
 
