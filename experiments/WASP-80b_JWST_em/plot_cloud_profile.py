@@ -194,7 +194,7 @@ def main() -> None:
     physics_cfg = cfg.get("physics", {})
     nlay = int(physics_cfg.get("nlay", 99))
 
-    vert_cloud = physics_cfg.get("vert_cloud", "f_sed")
+    vert_cloud = str(physics_cfg.get("vert_cloud", "f_sed")).lower()
     print(f"[plot_cloud_profile] Using vert_cloud model: {vert_cloud}")
 
     p_bot_bar = params_lookup.get("p_bot")
@@ -206,11 +206,11 @@ def main() -> None:
     posterior = az.from_netcdf(posterior_path).posterior
 
     # Condensate profile of each draw
-    if vert_cloud == "slab_profile":
+    if vert_cloud in ("slab", "slab_profile"):
         required = ["log_10_q_c", "log_10_p_top_slab", "log_10_dp_slab"]
         missing = [name for name in required if name not in posterior]
         if missing:
-            raise KeyError(f"Posterior variables missing for slab_profile: {', '.join(missing)}")
+            raise KeyError(f"Posterior variables missing for slab: {', '.join(missing)}")
 
         log10_q_c = _flatten_samples(posterior["log_10_q_c"].values)
         log10_p_top_slab = _flatten_samples(posterior["log_10_p_top_slab"].values)
@@ -218,7 +218,7 @@ def main() -> None:
 
         q_profiles = _compute_slab_profiles(log10_q_c, log10_p_top_slab, log10_dp_slab, p_lay)
 
-    elif vert_cloud in ("f_sed", "f_sed_profile", "exponential_decay_profile", "exponential", "exp_decay"):
+    elif vert_cloud in ("f_sed", "f_sed_profile"):
         # q_c = q_c0 (P/P_base)^f_sed, log_10_alpha_cld is the old parameter name
         exp_name = "log_10_f_sed" if "log_10_f_sed" in posterior else "log_10_alpha_cld"
         required = ["log_10_q_c", exp_name, "log_10_p_base"]
@@ -232,16 +232,16 @@ def main() -> None:
 
         q_profiles = _compute_exponential_profiles(log10_q_c, log10_f_sed, log10_p_base, p_lay)
 
-    elif vert_cloud == "const_profile":
+    elif vert_cloud in ("constant", "const", "const_profile"):
         required = ["log_10_q_c"]
         missing = [name for name in required if name not in posterior]
         if missing:
-            raise KeyError(f"Posterior variables missing for const_profile: {', '.join(missing)}")
+            raise KeyError(f"Posterior variables missing for constant: {', '.join(missing)}")
 
         log10_q_c = _flatten_samples(posterior["log_10_q_c"].values)
         q_profiles = _compute_const_profiles(log10_q_c, p_lay)
 
-    elif vert_cloud in ("no_cloud", "None", None):
+    elif vert_cloud in ("none", "off", "no_cloud"):
         print("[plot_cloud_profile] No cloud model configured, nothing to plot.")
         return
 

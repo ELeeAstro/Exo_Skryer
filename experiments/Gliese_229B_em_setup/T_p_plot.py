@@ -147,25 +147,6 @@ def _build_pressure_grid(cfg):
     return n_lay, p_lev, p_lay
 
 
-def _choose_vert_struct_model(cfg) -> str:
-    """T-p scheme from physics.vert_Tp (or the old name vert_struct)."""
-    phys = getattr(cfg, "physics", None)
-    if phys is None:
-        raise ValueError("cfg.physics missing; cannot pick T–p model.")
-
-    name = getattr(phys, "vert_Tp", None)
-    if not name:
-        name = getattr(phys, "vert_stuct", None)
-    if not name:
-        name = getattr(phys, "vert_struct", None)
-    if not name:
-        raise ValueError(
-            "cfg.physics.vert_Tp (or vert_stuct/vert_struct) missing; "
-            "cannot select T–p model."
-        )
-    return str(name)
-
-
 def plot_Tp_band(
     config_path: str,
     outname: str = "Tp_band",
@@ -182,20 +163,8 @@ def plot_Tp_band(
     if str(repo_root) not in sys.path:
         sys.path.insert(0, str(repo_root))
 
-    # Old module names
-    vs_mod = None
-    last_err = None
-    for mod_name in ("exo_skryer.vert_Tp", "exo_skryer.vert_struct", "exo_skryer.phys_vert_struct"):
-        try:
-            vs_mod = __import__(mod_name, fromlist=[''])
-            break
-        except ImportError as exc:
-            last_err = exc
-    if vs_mod is None:
-        raise ImportError(
-            f"Could not import any vertical structure module (tried vert_Tp, "
-            f"vert_struct, phys_vert_struct) from exo_skryer package at {repo_root}."
-        ) from last_err
+    from exo_skryer import kernel_registry as KR
+    from exo_skryer import vert_Tp as vs_mod
 
     try:
         from exo_skryer.data_constants import G, M_jup, R_jup
@@ -209,14 +178,8 @@ def plot_Tp_band(
     # Pressure grid and T-p scheme
     n_lay, p_lev, p_lay = _build_pressure_grid(cfg)
 
-    model_name = _choose_vert_struct_model(cfg)
-    try:
-        vert_struct_fn = getattr(vs_mod, model_name)
-    except AttributeError:
-        raise AttributeError(
-            f"{vs_mod.__name__} has no function '{model_name}'. "
-            "Expected one of: isothermal, Milne, Guillot, ..."
-        )
+    vert_Tp_fn = KR.get("vert_Tp", getattr(cfg.physics, "vert_Tp", None)).fn
+    model_name = vert_Tp_fn.__name__
 
     # Posterior samples
     posterior_path = exp_dir / "posterior.nc"
@@ -267,7 +230,7 @@ def plot_Tp_band(
                 )
 
         # Profile
-        T_lev, T_lay = vert_struct_fn(p_lev, pars)
+        T_lev, T_lay = vert_Tp_fn(p_lev, pars)
         T_lev = np.asarray(T_lev, dtype=float)
         T_lay = np.asarray(T_lay, dtype=float)
         if T_lev.shape[0] != p_lev.shape[0]:

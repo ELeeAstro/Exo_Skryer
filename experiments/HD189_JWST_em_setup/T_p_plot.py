@@ -148,67 +148,6 @@ def _build_pressure_grid(cfg):
     return n_lay, p_lev, p_lay
 
 
-def _choose_vert_struct_model(cfg) -> str:
-    """T-p scheme from physics.vert_Tp (or the old name vert_struct)."""
-    phys = getattr(cfg, "physics", None)
-    if phys is None:
-        raise ValueError("cfg.physics missing; cannot pick T–p model.")
-
-    name = getattr(phys, "vert_Tp", None)
-    if not name:
-        name = getattr(phys, "vert_stuct", None)
-    if not name:
-        name = getattr(phys, "vert_struct", None)
-    if not name:
-        raise ValueError(
-            "cfg.physics.vert_Tp (or vert_stuct/vert_struct) missing; "
-            "cannot select T–p model."
-        )
-    return str(name)
-
-
-def _resolve_vert_struct_fn(vs_mod, requested_name: str):
-    """T-p scheme by name: exact, ignoring case and underscores, or an old name."""
-    if hasattr(vs_mod, requested_name):
-        return getattr(vs_mod, requested_name), requested_name
-
-    attrs = {
-        name: obj for name, obj in vars(vs_mod).items()
-        if callable(obj) and not name.startswith("_")
-    }
-
-    # Old names
-    alias_map = {
-        "modified_guillot": "Modified_Guillot",
-        "guillot_modified": "Modified_Guillot",
-        "milne_modified": "Modified_Milne",
-    }
-    alias_target = alias_map.get(requested_name.lower())
-    if alias_target and alias_target in attrs:
-        return attrs[alias_target], alias_target
-
-    # Same name in lower case
-    req_lower = requested_name.lower()
-    for name, fn in attrs.items():
-        if name.lower() == req_lower:
-            return fn, name
-
-    def _norm(s: str) -> str:
-        return "".join(ch for ch in s.lower() if ch.isalnum())
-
-    # Same name without underscores
-    req_norm = _norm(requested_name)
-    for name, fn in attrs.items():
-        if _norm(name) == req_norm:
-            return fn, name
-
-    expected = ", ".join(sorted(attrs.keys()))
-    raise AttributeError(
-        f"{vs_mod.__name__} has no function '{requested_name}'. "
-        f"Available callables: {expected}"
-    )
-
-
 def plot_Tp_band(
     config_path: str,
     outname: str = "Tp_band",
@@ -225,20 +164,8 @@ def plot_Tp_band(
     if str(repo_root) not in sys.path:
         sys.path.insert(0, str(repo_root))
 
-    # Old module names
-    vs_mod = None
-    last_err = None
-    for mod_name in ("exo_skryer.vert_Tp", "exo_skryer.vert_struct", "exo_skryer.phys_vert_struct"):
-        try:
-            vs_mod = __import__(mod_name, fromlist=[''])
-            break
-        except ImportError as exc:
-            last_err = exc
-    if vs_mod is None:
-        raise ImportError(
-            f"Could not import any vertical structure module (tried vert_Tp, "
-            f"vert_struct, phys_vert_struct) from exo_skryer package at {repo_root}."
-        ) from last_err
+    from exo_skryer import kernel_registry as KR
+    from exo_skryer import vert_Tp as vs_mod
 
     try:
         from exo_skryer.data_constants import G, M_jup, R_jup
@@ -252,8 +179,8 @@ def plot_Tp_band(
     # Pressure grid and T-p scheme
     n_lay, p_lev, p_lay = _build_pressure_grid(cfg)
 
-    model_name = _choose_vert_struct_model(cfg)
-    vert_struct_fn, resolved_model_name = _resolve_vert_struct_fn(vs_mod, model_name)
+    vert_Tp_fn = KR.get("vert_Tp", getattr(cfg.physics, "vert_Tp", None)).fn
+    model_name = vert_Tp_fn.__name__
 
     # Posterior samples
     posterior_path = exp_dir / "posterior.nc"
@@ -304,17 +231,17 @@ def plot_Tp_band(
                 )
 
         # Profile
-        T_lev, T_lay = vert_struct_fn(p_lev, pars)
+        T_lev, T_lay = vert_Tp_fn(p_lev, pars)
         T_lev = np.asarray(T_lev, dtype=float)
         T_lay = np.asarray(T_lay, dtype=float)
         if T_lev.shape[0] != p_lev.shape[0]:
             raise ValueError(
-                f"{resolved_model_name} returned {T_lev.shape[0]} level temps but "
+                f"{model_name} returned {T_lev.shape[0]} level temps but "
                 f"{p_lev.shape[0]} pressures were requested."
             )
         if T_lay.shape[0] != n_lay:
             raise ValueError(
-                f"{resolved_model_name} returned {T_lay.shape[0]} layer temps but "
+                f"{model_name} returned {T_lay.shape[0]} layer temps but "
                 f"{n_lay} layers were requested."
             )
         T_lev_samples[k, :] = T_lev
@@ -338,7 +265,7 @@ def plot_Tp_band(
 
     # Guillot profile for comparison
     guillot_T_lay_median_params = None
-    if resolved_model_name == "Modified_Guillot" and hasattr(vs_mod, "Guillot"):
+    if model_name == "Modified_Guillot" and hasattr(vs_mod, "Guillot"):
         median_pars: Dict[str, float] = {}
         for p_cfg in params_cfg:
             name = getattr(p_cfg, "name", None)

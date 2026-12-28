@@ -186,9 +186,8 @@ def main() -> None:
     p_lev, p_lay = _build_pressure_grid(nlay, p_bot, p_top, bar)
 
     # T-p and chemistry schemes
-    tp_name = getattr(cfg.physics, "vert_Tp", None) or getattr(cfg.physics, "vert_struct", None)
-    Tp_kernel = KR.resolve(tp_name, KR.VERT_TP, "physics.vert_Tp")
-    chemistry_kernel = KR.resolve(getattr(cfg.physics, "vert_chem", None), KR.VERT_CHEM, "physics.vert_chem")
+    Tp_kernel = KR.get("vert_Tp", getattr(cfg.physics, "vert_Tp", None)).fn
+    chemistry_kernel = KR.get("vert_chem", getattr(cfg.physics, "vert_chem", None)).fn
 
     # Load the chemistry tables
     load_nasa9_if_needed(cfg, exp_dir)
