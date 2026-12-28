@@ -1,16 +1,6 @@
-"""Readable JIT-compilation progress: what is being compiled, and how long it took.
+"""Print a line when a JIT compilation starts and finishes (runtime.log_compiles).
 
-JAX's ``jax_log_compiles`` reports every compilation (including tiny internal ops) as several
-WARNING log lines. :func:`enable_compile_log` turns these into one line when a real compilation
-starts and one when it finishes, e.g.::
-
-    [compile] 10:42:07 compiling jit(_loglike_jax) on rocm ...
-    [compile] 10:45:11 jit(_loglike_jax) compiled in 184.2 s (trace 3.1 s, lowering 6.0 s, XLA 175.1 s)
-
-The likelihood / forward-model programs are always reported. Any other compilation is announced
-only once it has run for ``min_report_s`` (so the many quick internal ones stay silent but are
-counted); :func:`compile_summary` gives the totals.
-Enabled from ``run_retrieval`` with ``runtime.log_compiles`` (default true).
+The likelihood and forward model are always printed, others only if they take longer than ``min_report_s``.
 """
 from __future__ import annotations
 
@@ -30,9 +20,10 @@ _ALWAYS = re.compile(r"log_?like|loglik|forward|fwd|spectrum|model", re.I)
 
 
 class _CompileLog(logging.Filter):
-    """Logger filter that consumes JAX's compile messages and prints a summary per compilation."""
+    """Logging filter that replaces the JAX compile messages."""
 
     def __init__(self, platform: str, min_report_s: float):
+        # Times of each function, and the total
         super().__init__()
         self.platform = platform
         self.min_report_s = min_report_s
@@ -52,10 +43,13 @@ class _CompileLog(logging.Filter):
         print(f"[compile] {t0} compiling {name} on {self.platform} ...", flush=True)
 
     def filter(self, record: logging.LogRecord) -> bool:
+        """Read the JAX log messages, print one line for each compilation."""
+        # Tracing
         msg = record.getMessage()
         if m := _TRACE.search(msg):
             self.trace_s[f"jit({m.group(1)})"] = float(m.group(2))
             return False
+        # Start of a compilation
         if m := _START.search(msg):
             name, t0 = m.group(1), time.strftime("%H:%M:%S")
             if _ALWAYS.search(name):
@@ -67,9 +61,11 @@ class _CompileLog(logging.Filter):
                     self.pending[name] = timer
                 timer.start()
             return False
+        # Lowering
         if m := _LOWER.search(msg):
             self.lower_s[m.group(1)] = float(m.group(2))
             return False
+        # End of a compilation, add up its parts
         if m := _XLA.search(msg):
             name, xla = m.group(1), float(m.group(2))
             trace, lower = self.trace_s.pop(name, 0.0), self.lower_s.pop(name, 0.0)
@@ -82,6 +78,7 @@ class _CompileLog(logging.Filter):
                 timer = self.pending.pop(name, None)
                 shown = name in self.announced
                 self.announced.discard(name)
+            # Stop the timer, print the time
             if timer is not None:
                 timer.cancel()
             if shown or total >= self.min_report_s:
@@ -95,7 +92,7 @@ _ACTIVE: _CompileLog | None = None
 
 
 def enable_compile_log(platform: str, min_report_s: float = 1.0) -> None:
-    """Turn on ``jax_log_compiles`` and print one start and one finish line per compilation."""
+    """Turn on the compile messages."""
     global _ACTIVE
     import jax
 
@@ -111,7 +108,7 @@ def enable_compile_log(platform: str, min_report_s: float = 1.0) -> None:
 
 
 def compile_summary() -> str | None:
-    """One-line total of the compilations seen so far, or None if logging is off."""
+    """Total of the compilations so far, None if the messages are off."""
     if _ACTIVE is None or _ACTIVE.n_compiles == 0:
         return None
     name, slow = _ACTIVE.slowest

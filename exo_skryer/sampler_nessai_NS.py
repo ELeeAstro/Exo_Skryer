@@ -1,10 +1,4 @@
-"""
-sampler_nessai_NS.py
-====================
-
-nessai nested sampler driver (normalising-flow proposals) with JAX forward-model
-integration. nessai (and the PyTorch it needs) is a required dependency of Exo Skryer.
-"""
+"""nessai nested sampling (normalising flow proposals)."""
 
 from __future__ import annotations
 from typing import Any, Callable, Dict, List, Tuple
@@ -36,9 +30,9 @@ __all__ = [
 ]
 
 class _RetrievalModel(Model):
-    """nessai model around the Exo Skryer priors and log-likelihood."""
+    """Prior and likelihood for nessai."""
 
-    # The JAX likelihood takes one point at a time.
+    # One point at a time
     allow_vectorised = False
 
     def __init__(self, priors: Dict[str, Any], bounds: Dict[str, Tuple[float, float]], loglike: Callable):
@@ -48,6 +42,7 @@ class _RetrievalModel(Model):
         self._loglike = loglike
 
     def log_prior(self, x):
+        """Log prior, minus infinity outside the limits."""
         with np.errstate(divide="ignore"):
             log_p = np.log(self.in_bounds(x), dtype="float")
         for name, prior in self._priors.items():
@@ -59,9 +54,7 @@ class _RetrievalModel(Model):
 
 
 def build_model_nessai(cfg, obs: dict, fm: Callable) -> Tuple[_RetrievalModel, List[str]]:
-    """
-    Build the nessai model from cfg.params and return (model, free_param_names).
-    """
+    """Build the nessai model, and the parameter names."""
     priors: Dict[str, Any] = {}
     bounds: Dict[str, Tuple[float, float]] = {}
     for p in cfg.params:
@@ -80,13 +73,12 @@ def run_nested_nessai(
     fm: Callable,
     exp_dir: Path,
 ) -> Tuple[Dict[str, np.ndarray], Dict[str, Any]]:
-    """
-    Run nessai nested sampling and return (samples_dict, evidence_info).
-    """
+    """Run nessai, returns the samples and the evidence."""
     if not NESSAI_AVAILABLE:
         raise ImportError('nessai is not installed, but it is a required dependency: reinstall Exo Skryer '
                           '(pixi install, or python -m pip install -e .)')
 
+    # Settings
     ncfg = getattr(cfg.sampling, "nessai", None)
     if ncfg is None:
         raise ValueError("Missing cfg.sampling.nessai configuration.")
@@ -102,13 +94,16 @@ def run_nested_nessai(
     plot = bool(getattr(ncfg, "plot", False))
     log_level = str(getattr(ncfg, "log_level", "INFO")).upper()
 
+    # Output folder
     output = Path(getattr(ncfg, "output", "nessai_run"))
     if not output.is_absolute():
         output = exp_dir / output
     output.mkdir(parents=True, exist_ok=True)
 
+    # Prior and likelihood
     model, param_names = build_model_nessai(cfg, obs, fm)
 
+    # Print the settings
     print(f"[nessai] Running nested sampling...")
     print(f"[nessai] Free parameters: {len(param_names)}")
     print(f"[nessai] Parameter names: {param_names}")
@@ -119,6 +114,7 @@ def run_nested_nessai(
 
     configure_logger(output=str(output), log_level=log_level)
 
+    # Run
     sampler_kwargs: Dict[str, Any] = dict(
         output=str(output),
         resume=resume,
@@ -136,6 +132,7 @@ def run_nested_nessai(
     sampler = FlowSampler(model, **sampler_kwargs)
     sampler.run(plot=plot)
 
+    # Posterior samples
     posterior = sampler.posterior_samples
     n_samples = int(posterior.size)
 
@@ -143,21 +140,23 @@ def run_nested_nessai(
         name: np.asarray(posterior[name], dtype=np.float64) for name in param_names
     }
 
-    # Add fixed/delta parameters
+    # Delta parameters
     for p in cfg.params:
         if str(getattr(p, "dist", "")).lower() == "delta":
             val = getattr(p, "value", getattr(p, "init", None))
             if val is not None:
                 samples_dict[p.name] = np.full((n_samples,), float(val), dtype=np.float64)
 
-    # Add the optional jitter default if it is not a YAML parameter
+    # No error inflation if c is not in the config
     jitter_key = jitter_param_name(getattr(getattr(cfg, "physics", None), "rt_scheme", None))
     if jitter_key not in {p.name for p in cfg.params}:
         samples_dict[jitter_key] = np.full((n_samples,), -99.0, dtype=np.float64)
 
+    # ESS from the weights
     log_w = np.asarray(sampler.ns.state.log_posterior_weights, dtype=np.float64)
     ess = float(np.exp(2.0 * logsumexp(log_w) - logsumexp(2.0 * log_w)))
 
+    # Evidence
     evidence_info: Dict[str, Any] = {
         "logZ": float(sampler.log_evidence),
         "logZ_err": float(sampler.log_evidence_error),

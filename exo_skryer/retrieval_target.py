@@ -1,10 +1,6 @@
-"""
-retrieval_target.py
-===================
+"""Retrieval likelihood and prior in unconstrained (u) space, for the SMC samplers and evidence_post.
 
-u-space view of a retrieval, shared by the SMC engines and evidence_post. The
-integral of exp(loglik_u + logprior_u) over u is the Bayesian evidence, because
-logprior_u includes the Jacobian of each parameter transform.
+logprior_u includes the Jacobian, so that the integral of exp(loglik_u + logprior_u) over u is the evidence.
 """
 
 from __future__ import annotations
@@ -36,13 +32,14 @@ __all__ = [
 ]
 
 
-# Samplers such as nessai need finite bounds, so unbounded priors are truncated at this many sigma.
+# Range of the normal and lognormal priors for samplers that need limits [sigma]
 _TRUNCATION_SIGMA = 6.0
 
 
 def _prior_and_bounds(p) -> Tuple[Any, Tuple[float, float]]:
-    """Return the frozen prior of a parameter and the bounds nessai samples within."""
+    """Prior distribution and limits of a parameter."""
     dist = str(getattr(p, "dist", "")).lower()
+    # Prior and limits for each kind
     if dist == "uniform":
         low, high = float(p.low), float(p.high)
         return sps.uniform(loc=low, scale=high - low), (low, high)
@@ -67,11 +64,11 @@ def _prior_and_bounds(p) -> Tuple[Any, Tuple[float, float]]:
 class RetrievalTarget:
     names: List[str]
     bijectors: List[Any]
-    priors: List[Any]  # frozen scipy distributions, in the order of names
+    priors: List[Any]  # scipy distributions, in the order of names
     loglik_u: Callable[..., jnp.ndarray]  # (u, runtime=None)
     logprior_u: Callable[[jnp.ndarray], jnp.ndarray]
-    fixed: Dict[str, float]  # delta parameters and the optional jitter default
-    runtime: Any = None  # forward-model arrays, to pass through jit as an argument
+    fixed: Dict[str, float]  # delta parameters and default c
+    runtime: Any = None  # forward model arrays
 
     def logprob_u(self, u: jnp.ndarray, runtime: Any = None) -> jnp.ndarray:
         return self.loglik_u(u, runtime) + self.logprior_u(u)
@@ -92,7 +89,7 @@ class RetrievalTarget:
         return np.stack([p.rvs(size=n, random_state=rng) for p in self.priors], axis=1)
 
     def samples_dict(self, theta: np.ndarray) -> Dict[str, np.ndarray]:
-        """Return {name: samples}, including the fixed parameters."""
+        """Samples of each parameter, including the fixed ones."""
         samples = {name: np.asarray(theta[:, i], dtype=np.float64) for i, name in enumerate(self.names)}
         for name, value in self.fixed.items():
             samples[name] = np.full((theta.shape[0],), value, dtype=np.float64)
@@ -100,16 +97,19 @@ class RetrievalTarget:
 
 
 def build_target(cfg, obs: dict, fm: Callable) -> RetrievalTarget:
-    """Build the u-space log-likelihood and log-prior from cfg.params."""
+    """Build the likelihood and prior from the config."""
+    # Parameters
     sampled_params, delta_dict = _extract_params(cfg)
     names = [p.name for p in sampled_params]
     offset_names, offset_idx, has_offsets = _extract_offset_params(cfg, obs)
 
+    # Noise parameters that are integrated out
     from .likelihood import marginal_specs
     c_spec, o_spec = marginal_specs(cfg, obs)
     jitter_key = jitter_param_name(getattr(getattr(cfg, "physics", None), "rt_scheme", None))
     defaults = {} if jitter_key in {p.name for p in cfg.params} else {jitter_key: -99.0}
 
+    # Transforms and priors
     dists = [str(getattr(p, "dist", "")).lower() for p in sampled_params]
     bijectors = [_build_bijector(d, p) for d, p in zip(dists, sampled_params)]
     priors_tuple = tuple((d, _canonical_prior_params(d, p)) for d, p in zip(dists, sampled_params))
@@ -128,13 +128,12 @@ def build_target(cfg, obs: dict, fm: Callable) -> RetrievalTarget:
 
 
 def batched(fn: Callable, chunk: int, runtime: Any = None) -> Callable[[np.ndarray], np.ndarray]:
-    """
-    Evaluate fn(row, runtime) over rows of an array in fixed-size chunks. The last
-    chunk is padded, so the forward model compiles once for any number of rows.
-    """
+    """Evaluate fn(row, runtime) on the rows of an array in batches of one size, so that it compiles once."""
+    # Compile for a batch
     vectorised = jax.jit(jax.vmap(fn, in_axes=(0, None)))
 
     def call(x: np.ndarray) -> np.ndarray:
+        """Run in batches of a fixed size, repeat the last row to fill."""
         x = np.asarray(x, dtype=np.float64)
         out = np.empty(x.shape[0], dtype=np.float64)
         for start in range(0, x.shape[0], chunk):
@@ -151,17 +150,13 @@ def batched(fn: Callable, chunk: int, runtime: Any = None) -> Callable[[np.ndarr
 def posterior_log_likelihood(
     cfg, obs: dict, fm: Callable, samples: Dict[str, np.ndarray], batch_size: int = 1
 ) -> np.ndarray:
-    """Log-likelihood of every posterior sample, with the samplers' shared likelihood.
-
-    Uses the same Gaussian + jitter + instrument-offset likelihood as the
-    samplers (``build_target``), so the values are comparable between engines.
-    ``samples`` maps each sampled parameter to an array of shape (draws,) or
-    (chains, draws); the result has that same shape.
-    """
+    """ln L of every posterior sample, with the likelihood of the samplers. Same shape as the samples."""
+    # Check that all parameters are there
     target = build_target(cfg, obs, fm)
     missing = [n for n in target.names if n not in samples]
     if missing:
         raise KeyError(f"posterior samples are missing sampled parameters {missing}")
+    # Samples as rows
     if target.names:
         shape = np.shape(samples[target.names[0]])
     else:
@@ -169,7 +164,7 @@ def posterior_log_likelihood(
     theta = np.stack([np.asarray(samples[n], dtype=np.float64).reshape(-1) for n in target.names], axis=1) \
         if target.names else np.zeros((int(np.prod(shape)), 0))
     u = target.theta_to_u(theta) if target.names else theta
-    # Samples exactly on a logit bound map to +-inf; +-40 maps back to the bound (sigmoid saturates).
+    # Samples on a prior limit are at infinite u
     u = np.where(np.isposinf(u), 40.0, np.where(np.isneginf(u), -40.0, u))
     n = theta.shape[0]
     ll = batched(target.loglik_u, max(1, min(int(batch_size), n)), target.runtime)(u)

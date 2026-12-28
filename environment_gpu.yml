@@ -1,11 +1,9 @@
-# NVIDIA GPU (CUDA 13) conda environment for Exo_Skryer, Linux x86-64 only.
+# Conda environment, NVIDIA GPU (CUDA 13), Linux x86-64
 #   conda env create -f environment_gpu.yml
 #   conda activate exo_skryer_gpu
 #
-# Same as environment.yml (and the pixi `cuda` environment): compiled, JAX-independent
-# libraries come from conda-forge; JAX comes from PyPI as jax[cuda13] (the "gpu" extra),
-# whose wheels bundle the CUDA runtime, so only the NVIDIA driver is needed. No conda
-# jax / jaxlib and no nvidia channel: mixing them with PyPI JAX gives mismatched versions.
+# Same as environment.yml, with JAX from PyPI as jax[cuda13] (the gpu extra). Only the NVIDIA driver is needed. Do not
+# mix it with JAX from conda-forge or the nvidia channel
 name: exo_skryer_gpu
 channels:
   - conda-forge
@@ -25,9 +23,9 @@ dependencies:
   - dynesty
   - ultranest
   - nautilus-sampler
-  # The compiled library PyMultiNest loads at runtime; pip cannot provide it.
+  # MultiNest library, not available with pip
   - multinest
-  # pocoMC and nessai need PyTorch: take both from conda-forge so PyTorch shares OpenMP with NumPy.
+  # pocoMC and nessai need PyTorch, from conda-forge so that it uses the same OpenMP as NumPy
   - pytorch
   - nessai
   - pip:

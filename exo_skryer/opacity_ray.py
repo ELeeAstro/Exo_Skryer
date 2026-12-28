@@ -1,7 +1,4 @@
-"""
-opacity_ray.py
-==============
-"""
+"""Rayleigh scattering opacity."""
 
 from __future__ import annotations
 from typing import Dict
@@ -18,68 +15,38 @@ __all__ = [
 
 
 def zero_ray_opacity(state: Dict[str, jnp.ndarray], params: Dict[str, jnp.ndarray]) -> jnp.ndarray:
-    """Return a zero Rayleigh scattering opacity array.
-
-    Parameters
-    ----------
-    state : dict[str, `~jax.numpy.ndarray`]
-        State dictionary containing:
-
-        - `nlay` : int
-            Number of atmospheric layers.
-        - `nwl` : int
-            Number of wavelength points.
-
-    params : dict[str, `~jax.numpy.ndarray`]
-        Parameter dictionary (unused; kept for API compatibility).
-
-    Returns
-    -------
-    zeros : `~jax.numpy.ndarray`, shape (nlay, nwl)
-        Zero-valued Rayleigh opacity array in cm² g⁻¹.
-    """
-    # Use shape directly without int() conversion for JIT compatibility
+    """Zero Rayleigh opacity (nlay, nwl), when Rayleigh scattering is off."""
     shape = (state["nlay"], state["nwl"])
     return jnp.zeros(shape)
 
 
 def compute_ray_opacity(state: Dict[str, jnp.ndarray], opac: Dict[str, jnp.ndarray], params: Dict[str, jnp.ndarray]) -> jnp.ndarray:
-    """Compute Rayleigh scattering mass opacity for the configured scatterers.
+    """Rayleigh scattering mass opacity, summed over species.
 
-    This function converts precomputed Rayleigh scattering cross-sections from
-    `exo_skryer.registry_ray` into a layer-by-wavelength mass opacity in cm² g⁻¹.
-    If no Rayleigh data are loaded, it returns zeros with the expected shape.
+    k_ray = sum_i vmr_i sigma_i n / rho
 
     Parameters
     ----------
-    state : dict[str, `~jax.numpy.ndarray`]
-        Atmospheric state dictionary containing:
-
-        - `wl` : `~jax.numpy.ndarray`, shape `(nwl,)`
-            Forward-model wavelength grid in microns.
-        - `nd_lay` : `~jax.numpy.ndarray`, shape `(nlay,)`
-            Layer total number density in cm⁻³.
-        - `rho_lay` : `~jax.numpy.ndarray`, shape `(nlay,)`
-            Layer mass density in g cm⁻³.
-        - `vmr_lay` : dict[str, `~jax.numpy.ndarray`]
-            Volume mixing ratios for each Rayleigh species. Keys must match
-            `registry_ray.ray_species_names()`. Values may be scalars or arrays
-            with shape (nlay,).
-
-    params : dict[str, `~jax.numpy.ndarray`]
-        Parameter dictionary (unused; kept for API compatibility).
+    state : dict
+        wl [um], nd_lay [cm-3], rho_lay [g cm-3] and vmr_lay (keys as in the Rayleigh species list).
+    opac : dict
+        Opacity cache with the Rayleigh cross sections.
+    params : dict
+        Not used.
 
     Returns
     -------
-    kappa_ray : `~jax.numpy.ndarray`, shape (nlay, nwl)
-        Rayleigh scattering mass opacity in cm² g⁻¹ at each layer and wavelength.
+    `~jax.numpy.ndarray`, shape (nlay, nwl)
+        Mass opacity [cm2 g-1].
     """
+    # Atmosphere
     wavelengths = state["wl"]
     number_density = state["nd_lay"]
     density = state["rho_lay"]
     layer_vmr = state["vmr_lay"]
     layer_count = number_density.shape[0]
 
+    # Tables must be on the model wavelengths
     master_wavelength = opac["ray_master_wavelength"]
     if master_wavelength.shape != wavelengths.shape:
         raise ValueError("Rayleigh wavelength grid must match forward-model grid.")
@@ -91,7 +58,7 @@ def compute_ray_opacity(state: Dict[str, jnp.ndarray], opac: Dict[str, jnp.ndarr
         axis=0,
     )  # (n_species, nlay)
     if opac_dtype(state) == jnp.float32:
-        # float32 RT: nd / rho = 1 / (mu amu) folded into the VMRs in float64, contraction in float32.
+        # float32 RT: vmr n / rho in float64 first
         w = (mixing_ratios * (number_density / density)[None, :]).astype(jnp.float32)
         return jnp.einsum("sl,sw->lw", w, sigma_values.astype(jnp.float32), precision=lax.Precision.HIGHEST)
     sigma_weighted = jnp.einsum("sl,sw->lw", mixing_ratios, sigma_values)

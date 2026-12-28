@@ -1,12 +1,7 @@
-"""
-trans_scheme_limb.py
-====================
+"""Limb column scheme: each column is a full 1D atmosphere.
 
-Limb column scheme (transit_1d, transit_1_5d): each column is a full 1D atmosphere.
-
-- ``transit_1d``: one column for the whole terminator (untagged parameters).
-- ``transit_1_5d``: two half-annulus columns, ``_east`` (evening) and ``_west`` (morning);
-  shared parameters ``_joint`` (``limb_asymmetry``).
+- ``transit_1d``: one column, untagged parameters
+- ``transit_1_5d``: ``_east`` (evening) and ``_west`` (morning) half-annulus columns, shared parameters ``_joint``
 """
 
 from __future__ import annotations
@@ -31,7 +26,7 @@ LAYOUTS = {
 
 
 def limb_params(geometry: str, params: Dict[str, jnp.ndarray]):
-    """(joint params, parameters of every limb column stacked on a leading axis)."""
+    """(joint parameters, parameters of every limb column stacked on a leading axis)."""
     if geometry == "1d":
         return params, tree_util.tree_map(lambda x: jnp.asarray(x)[None], params)
     return stack_anchor_params(params, ANCHOR_TAGS[f"transit_{geometry}"])
@@ -54,6 +49,7 @@ class LimbScheme(ColumnScheme):
         return limb_params(self.geometry, all_params)
 
     def columns(self, all_params, joint, anchors, ctx):
+        # One column for each limb
         phi_edges = jnp.linspace(-0.5 * jnp.pi, 0.5 * jnp.pi, self.n_sector + 1)
         states, col_params, comps = jax.vmap(ctx.atmosphere)(anchors)
         return Columns(states, col_params, comps, FULL_CHORD, None, phi_edges, jnp.asarray(self.fracs))

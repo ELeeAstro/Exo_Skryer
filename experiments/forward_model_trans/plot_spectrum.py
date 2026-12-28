@@ -1,19 +1,7 @@
 #!/usr/bin/env python3
-"""
-plot_spectrum.py
-================
-Plot a forward model spectrum saved by ``run_forward_model.py``.
+"""Plot a spectrum from run_forward_model.py, with observed data if given.
 
-Usage
------
-    # Plot high-res spectrum only:
-    python plot_spectrum.py --spectrum forward_spectrum_highres.txt
-
-    # Overlay observational data:
     python plot_spectrum.py --spectrum forward_spectrum_highres.txt --obs ../../obs_data/WASP-107b_JWST.txt
-
-    # Plot binned spectrum with obs overlay:
-    python plot_spectrum.py --spectrum forward_spectrum_binned.txt --obs ../../obs_data/WASP-107b_JWST.txt
 """
 
 from __future__ import annotations
@@ -31,11 +19,13 @@ def plot_forward_spectrum(
     outname: str = "forward_spectrum",
     show_plot: bool = True,
 ) -> None:
+    """Plot a forward model spectrum, with data if given."""
 
     exp_dir = Path(spectrum_path).resolve().parent
+    # Binned files have three columns
     data = np.loadtxt(spectrum_path)
 
-    # Auto-detect format: 2 columns = high-res, 3 columns = binned
+    # 2 columns is high resolution, 3 columns is binned
     is_binned = data.shape[1] >= 3
 
     fig, ax = plt.subplots(figsize=(10, 5))
@@ -43,7 +33,7 @@ def plot_forward_spectrum(
     if is_binned:
         wl = data[:, 0]
         dwl = data[:, 1]
-        depth = data[:, 2] * 100.0  # Convert to percent
+        depth = data[:, 2] * 100.0  # percent
         ax.errorbar(
             wl, depth, xerr=dwl,
             fmt="o-", ms=3, lw=1.2, capsize=2,
@@ -58,7 +48,7 @@ def plot_forward_spectrum(
             label="High-res model", rasterized=True,
         )
 
-    # Overlay observational data if provided
+    # Observed data
     if obs_path is not None:
         obs_raw = np.genfromtxt(obs_path, dtype=str, comments="#")
         obs_wl = obs_raw[:, 0].astype(float)
@@ -76,7 +66,7 @@ def plot_forward_spectrum(
     ax.set_ylabel("Transit Depth [%]", fontsize=14)
     ax.set_xscale("log")
 
-    # Wavelength tick formatting
+    # Wavelength ticks
     tick_locs = np.array([0.3, 0.5, 0.7, 1.0, 1.5, 2.0, 3.0, 5.0, 7.0, 10.0, 15.0])
     wl_range = wl.min(), wl.max()
     visible = tick_locs[(tick_locs >= wl_range[0] * 0.8) & (tick_locs <= wl_range[1] * 1.2)]
@@ -85,6 +75,7 @@ def plot_forward_spectrum(
         ax.set_xticklabels([f"{t:g}" for t in visible])
 
     ax.legend()
+    # Save the figure
     fig.tight_layout()
 
     fig.savefig(exp_dir / f"{outname}.png", dpi=300)

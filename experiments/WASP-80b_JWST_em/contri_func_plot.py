@@ -1,8 +1,5 @@
 #!/usr/bin/env python3
-"""
-contri_func_plot.py -- Emission contribution function plotter for HD 189.
-Computes and plots the normalized emission contribution function for the median model.
-"""
+"""Plot the emission contribution function of the median model."""
 
 from __future__ import annotations
 
@@ -66,6 +63,7 @@ def _fixed_value_param(p):
 
 
 def _load_observed(exp_dir: Path, cfg):
+    # Copy of the data saved by the retrieval
     csv_path = exp_dir / "observed_data.csv"
     if csv_path.exists():
         arr = np.loadtxt(csv_path, delimiter=",", skiprows=1, dtype=str)
@@ -77,6 +75,7 @@ def _load_observed(exp_dir: Path, cfg):
         dy = arr[:, 3].astype(float)
         resp = arr[:, 4] if arr.shape[1] >= 5 else np.full_like(lam, "boxcar", dtype=object)
         return lam, dlam, y, dy, resp
+    # Otherwise the data file of the config
     data_cfg = getattr(cfg, "data", None)
     obs_path = getattr(data_cfg, "obs", None) if data_cfg is not None else None
     if obs_path is None:
@@ -112,9 +111,11 @@ def _flatten_param(a: np.ndarray) -> np.ndarray:
 
 def _build_param_draws_from_idata(posterior_ds, params_cfg):
     out: Dict[str, np.ndarray] = {}
+    # Number of samples
     n_chain = int(posterior_ds.sizes["chain"])
     n_draw = int(posterior_ds.sizes["draw"])
     N_total = n_chain * n_draw
+    # Samples of each parameter, fixed parameters as constant arrays
     for p in params_cfg:
         name = getattr(p, "name", None)
         if not name:
@@ -133,40 +134,41 @@ def _build_param_draws_from_idata(posterior_ds, params_cfg):
 
 
 def plot_contribution_function(config_path, outname="contribution_function", show_plot=True, wavelengths=None):
-    """
-    Plot emission contribution function for median model.
+    """Plot the contribution function of the median model.
 
     Parameters
     ----------
     config_path : str or Path
-        Path to retrieval_config.yaml
+        Path to the config.
     outname : str
-        Output filename prefix
+        Name of the output files.
     show_plot : bool
-        Whether to display plots
+        Show the plots.
     wavelengths : list of float, optional
-        Specific wavelengths (in microns) to plot 1D profiles for.
-        If None, will select wavelengths automatically.
+        Wavelengths [um] of the 1D profiles.
     """
     cfg_path = Path(config_path).resolve()
     exp_dir = cfg_path.parent
+    # Repository on the path
     repo_root = (exp_dir / "../..").resolve()
     if str(repo_root) not in sys.path:
         sys.path.insert(0, str(repo_root))
 
+    # Exo Skryer, after the path is set
     from exo_skryer.build_model import build_forward_model
     from exo_skryer.build_opacities import build_opacities, master_wavelength_cut
     from exo_skryer.registry_bandpass import load_bandpass_registry
     from exo_skryer.read_stellar import read_stellar_spectrum
     from exo_skryer.data_constants import bar
 
-    # Read config and ensure contri_func is enabled
+    # Turn on contri_func
     cfg = _read_cfg(cfg_path)
 
-    # Temporarily enable contribution function
+    # Turn on contri_func
     original_contri_func = getattr(cfg.physics, "contri_func", False)
     cfg.physics.contri_func = True
 
+    # Data
     lam_obs, dlam_obs, y_obs, dy_obs, resp_obs = _load_observed(exp_dir, cfg)
     lam_obs = np.asarray(lam_obs, dtype=float)
     dlam_obs = np.asarray(dlam_obs, dtype=float)
@@ -178,14 +180,17 @@ def plot_contribution_function(config_path, outname="contribution_function", sho
         "response_mode": np.asarray(resp_obs, dtype=object),
     }
 
+    # Opacities, bandpasses and stellar spectrum
     build_opacities(cfg, obs, exp_dir)
     lam_cut = np.asarray(master_wavelength_cut(), dtype=float)
     load_bandpass_registry(obs, lam_cut, lam_cut)
     opac_cfg = getattr(cfg, "opac", SimpleNamespace())
     has_ck = bool(getattr(opac_cfg, "ck", []))
     stellar_flux = read_stellar_spectrum(cfg, lam_cut, has_ck, base_dir=exp_dir)
+    # Forward model
     fm = build_forward_model(cfg, obs, stellar_flux=stellar_flux, return_highres=True)
 
+    # Posterior samples
     posterior_path = exp_dir / "posterior.nc"
     if not posterior_path.exists():
         raise FileNotFoundError("posterior.nc not found. Run the retrieval first.")
@@ -194,17 +199,17 @@ def plot_contribution_function(config_path, outname="contribution_function", sho
     params_cfg = getattr(cfg, "params", [])
     draws, N_total = _build_param_draws_from_idata(idata.posterior, params_cfg)
 
-    # Compute median parameters
+    # Median parameters
     theta_median = {name: float(np.median(arr)) for name, arr in draws.items()}
 
-    # Run forward model with median parameters
+    # Median model
     result = fm(theta_median)
 
     if "contrib_func" not in result:
         raise RuntimeError("Contribution function not returned. Check that contri_func=True in config.")
 
-    contrib_func = np.asarray(result["contrib_func"])  # shape: (nlay, nwl)
-    p_lay = np.asarray(result["p_lay"]) / bar  # Convert to bar
+    contrib_func = np.asarray(result["contrib_func"])  # (nlay, nwl)
+    p_lay = np.asarray(result["p_lay"]) / bar  # [bar]
     hires_wl = lam_cut
 
     nlay, nwl = contrib_func.shape
@@ -215,7 +220,7 @@ def plot_contribution_function(config_path, outname="contribution_function", sho
     print(f"  Contribution sum per wavelength: min={contrib_func.sum(axis=0).min():.3f}, max={contrib_func.sum(axis=0).max():.3f}")
     print(f"  (should be ~1.0 for normalized contribution function)")
 
-    # Save contribution function data
+    # Save the contribution function
     np.savez_compressed(
         exp_dir / f"{outname}_data.npz",
         contrib_func=contrib_func,
@@ -223,19 +228,19 @@ def plot_contribution_function(config_path, outname="contribution_function", sho
         wavelength=hires_wl,
     )
 
-    # Select wavelengths for 1D plots if not provided
+    # Wavelengths of the 1D profiles
     if wavelengths is None:
-        # Select 6 wavelengths spanning the range
+        # 6 wavelengths over the range
         wl_indices = np.linspace(0, nwl - 1, 6, dtype=int)
         wavelengths = hires_wl[wl_indices]
     else:
-        # Find nearest wavelength indices
+        # Nearest wavelengths
         wl_indices = [np.argmin(np.abs(hires_wl - wl)) for wl in wavelengths]
         wavelengths = hires_wl[wl_indices]
 
     palette = sns.color_palette("husl", n_colors=len(wavelengths))
 
-    # Plot 1: 1D contribution function profiles at selected wavelengths
+    # 1D profiles
     fig1, ax1 = plt.subplots(figsize=(6, 8))
     for i, (wl_idx, wl) in enumerate(zip(wl_indices, wavelengths)):
         cf = contrib_func[:, wl_idx]
@@ -252,13 +257,12 @@ def plot_contribution_function(config_path, outname="contribution_function", sho
     fig1.tight_layout()
     fig1.savefig(exp_dir / f"{outname}_1d.png", dpi=300)
 
-    # Plot 2: 2D contour plot (wavelength vs pressure)
+    # Wavelength and pressure
     fig2, ax2 = plt.subplots(figsize=(10, 6))
 
-    # Use pcolormesh for the 2D plot
     wl_mesh, p_mesh = np.meshgrid(hires_wl, p_lay)
 
-    # Plot with fixed logarithmic color scale and smooth filled contours.
+    # Contours, log scale
     vmin = 1e-4
     vmax = 1.0
     cmap = sns.color_palette("rocket", as_cmap=True)
@@ -266,6 +270,7 @@ def plot_contribution_function(config_path, outname="contribution_function", sho
     cmap.set_under("white")
     contrib_plot = np.ma.masked_less(contrib_func, vmin)
     levels = np.logspace(np.log10(vmin), np.log10(vmax), 128)
+    # Contribution at all wavelengths
     pcm = ax2.contourf(
         hires_wl,
         p_lay,
@@ -283,9 +288,7 @@ def plot_contribution_function(config_path, outname="contribution_function", sho
     ax2.set_ylabel("Pressure [bar]", fontsize=14)
     ax2.set_title("2D Emission Contribution Function (Log Scale)", fontsize=16)
 
-    # Wavelength ticks: denser in the optical while keeping a log axis.
-    # (The log axis is useful to show wide spectral range, but default major ticks
-    # are sparse at short wavelengths.)
+    # More ticks in the optical
     tick_locs = np.array(
         [
             0.2, 0.3, 0.4, 0.5, 0.6, 0.8,
@@ -301,7 +304,7 @@ def plot_contribution_function(config_path, outname="contribution_function", sho
     ax2.tick_params(axis="x", labelsize=12)
     ax2.tick_params(axis="y", labelsize=12)
 
-    # Add colorbar
+    # Colour bar
     cbar = fig2.colorbar(
         pcm,
         ax=ax2,
@@ -315,7 +318,7 @@ def plot_contribution_function(config_path, outname="contribution_function", sho
     fig2.tight_layout()
     fig2.savefig(exp_dir / f"{outname}_2d.png", dpi=300)
 
-    # Plot 3: 2D contour plot zoomed to 7-12 µm
+    # Wavelength and pressure, 7 to 12 um
     zoom_min, zoom_max = 7.0, 12.0
     wl_mask = (hires_wl >= zoom_min) & (hires_wl <= zoom_max)
     if np.any(wl_mask):
@@ -325,7 +328,7 @@ def plot_contribution_function(config_path, outname="contribution_function", sho
         cf_zoom = contrib_func[:, wl_mask]
         wl_mesh_zoom, p_mesh_zoom = np.meshgrid(wl_zoom, p_lay)
 
-        # Use fixed log scale for zoom plot (smooth filled contours)
+        # Contours, log scale
         vmin_zoom = 1e-4
         vmax_zoom = 1.0
         cmap_zoom = sns.color_palette("rocket", as_cmap=True)
@@ -343,6 +346,7 @@ def plot_contribution_function(config_path, outname="contribution_function", sho
             extend="min",
         )
 
+        # Axes
         ax3.set_yscale("log")
         ax3.invert_yaxis()
         ax3.set_xlabel("Wavelength [µm]", fontsize=14)
@@ -353,6 +357,7 @@ def plot_contribution_function(config_path, outname="contribution_function", sho
         ax3.xaxis.set_major_locator(mticker.FixedLocator([7, 8, 9, 10, 11, 12]))
         ax3.xaxis.set_major_formatter(mticker.FuncFormatter(lambda x, pos: f"{x:g}"))
 
+        # Colour bar
         cbar_zoom = fig3.colorbar(
             pcm_zoom,
             ax=ax3,
@@ -363,10 +368,11 @@ def plot_contribution_function(config_path, outname="contribution_function", sho
         cbar_zoom.ax.yaxis.set_major_formatter(mticker.LogFormatterMathtext(base=10))
         cbar_zoom.ax.tick_params(labelsize=12)
 
+        # Save the figure
         fig3.tight_layout()
         fig3.savefig(exp_dir / f"{outname}_2d_zoom.png", dpi=300)
 
-    # Restore original config setting
+    # Original setting
     cfg.physics.contri_func = original_contri_func
 
     if show_plot:
@@ -382,6 +388,7 @@ def plot_contribution_function(config_path, outname="contribution_function", sho
 
 def main():
     ap = argparse.ArgumentParser(description="Emission contribution function plotter")
+    # Options
     ap.add_argument("--config", required=True, help="Path to retrieval_config.yaml")
     ap.add_argument("--outname", default="contribution_function", help="Output filename prefix")
     ap.add_argument("--no-show", action="store_true", help="Don't display plots")

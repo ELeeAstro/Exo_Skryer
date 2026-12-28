@@ -1,7 +1,4 @@
-"""
-registry_ck.py
-==============
-"""
+"""Load the correlated-k tables."""
 
 from __future__ import annotations
 
@@ -37,24 +34,21 @@ __all__ = [
 ]
 
 
-# Dataclass for each of the correlated-k opacity tables
-# Note: During preprocessing, all arrays are NumPy (CPU)
-# They get converted to JAX (device) only at the final cache creation step
-# Mixed precision: float64 for grids (better accuracy), float32 for cross sections (memory savings)
+# k-table of one species
 @dataclass(frozen=True)
 class CKRegistryEntry:
     name: str
     idx: int
-    pressures: np.ndarray        # NumPy during preprocessing (float64) - (n_pressure,)
-    temperatures: np.ndarray     # NumPy during preprocessing (float64) - (n_temperature,)
-    wavelengths: np.ndarray      # NumPy during preprocessing (float64) - (n_wavelength,)
-    g_points: np.ndarray         # NumPy during preprocessing (float64) - (n_g,)
-    g_weights: np.ndarray        # NumPy during preprocessing (float64) - (n_g,) - quadrature weights
-    cross_sections: np.ndarray   # NumPy during preprocessing (float32 to save memory) - (n_temperature, n_pressure, n_wavelength, n_g)
+    pressures: np.ndarray       # [bar]
+    temperatures: np.ndarray    # [K]
+    wavelengths: np.ndarray     # [um]
+    g_points: np.ndarray
+    g_weights: np.ndarray
+    cross_sections: np.ndarray  # log10 [cm2], (nT, nP, nwl, ng)
 
 
-# Global registries and caches for forward model
-_CK_SPECIES_NAMES: Tuple[str, ...] = ()  # Lightweight: only species names (few bytes)
+# Global caches
+_CK_SPECIES_NAMES: Tuple[str, ...] = ()
 _CK_SIGMA_CACHE: jnp.ndarray | None = None
 _CK_TEMPERATURE_CACHE: jnp.ndarray | None = None
 _CK_G_POINTS_CACHE: jnp.ndarray | None = None
@@ -68,7 +62,6 @@ _CK_G_POINTS_1D_CACHE: jnp.ndarray | None = None
 _CK_G_WEIGHTS_1D_CACHE: jnp.ndarray | None = None
 
 
-# Clear all the cache entries
 def _clear_cache():
     ck_species_names.cache_clear()
     ck_runtime_species_order.cache_clear()
@@ -85,8 +78,8 @@ def _clear_cache():
     ck_log10_temperature_grids.cache_clear()
 
 
-# Reset all the global registries
 def reset_registry() -> None:
+    """Empty the correlated-k tables."""
     global _CK_SPECIES_NAMES, _CK_SIGMA_CACHE, _CK_TEMPERATURE_CACHE, _CK_G_POINTS_CACHE, _CK_G_WEIGHTS_CACHE
     global _CK_WAVELENGTH_CACHE, _CK_PRESSURE_CACHE, _CK_LOG10_TEMPERATURE_CACHE, _CK_LOG10_PRESSURE_CACHE
     global _CK_RUNTIME_SPECIES_ORDER, _CK_G_POINTS_1D_CACHE, _CK_G_WEIGHTS_1D_CACHE
@@ -104,61 +97,39 @@ def reset_registry() -> None:
     _CK_G_WEIGHTS_1D_CACHE = None
     _clear_cache()
 
-# Check if the registries are set or not
 def has_ck_data() -> bool:
     return _CK_SIGMA_CACHE is not None
 
-# Function to load petitRADTRANS HDF5 correlated-k opacity data
 def _load_ck_h5(index: int, spec, path: str, obs: dict, use_full_grid: bool = False) -> CKRegistryEntry:
-    """
-    Load petitRADTRANS HDF5 format correlated-k opacity tables.
+    """Read a petitRADTRANS k-table (.h5), cut to the observed bins.
 
-    petitRADTRANS format:
-    - mol_name or derive from DOI: molecule name (string)
-    - p: pressure grid in bar (nP,)
-    - t: temperature grid in K (nT,)
-    - bin_centers: wavenumber bin centers in cm^-1 (nwl,)
-    - kcoeff: correlated-k coefficients in cm^2/molecule (nP, nT, nwl, ng)
-    - ngauss: number of gauss points (scalar)
-    - weights: gauss quadrature weights (ng,)
-    - samples or derive g-points: g-point locations (ng,)
-
-    Returns data in registry format:
-    - pressures in bar (nP,)
-    - temperatures in K (nT,)
-    - wavelengths in microns (cut to obs bands)
-    - g_points: g-point locations (ng,)
-    - g_weights: gauss quadrature weights (ng,)
-    - cross_sections in log10(cm^2) (nT, nP, nwl_cut, ng)
-
-    Note: Correlated-k tables are pre-banded and cannot be interpolated in wavelength.
-          This function cuts the table to only wavelengths within observation bands.
+    Contents: p [bar], t [K], bin_centers [cm-1], kcoeff [cm2] (nP, nT, nwl, ng), ngauss, weights and samples (g-points).
     """
 
     name = getattr(spec, "species", f"ck_{index}")
 
     with h5py.File(path, 'r') as f:
 
-        # Read grids
-        pressures = np.asarray(f['p'][:], dtype=float)  # bar, shape (nP,)
-        temperatures = np.asarray(f['t'][:], dtype=float)  # K, shape (nT,)
-        bin_centers_wn = np.asarray(f['bin_centers'][:], dtype=float)  # cm^-1, shape (nwl,)
-        native_kcoeff = np.asarray(f['kcoeff'][:], dtype=float)  # cm^2/molecule, shape (nP, nT, nwl, ng)
+        # Grids
+        pressures = np.asarray(f['p'][:], dtype=float)  # [bar]
+        temperatures = np.asarray(f['t'][:], dtype=float)  # [K]
+        bin_centers_wn = np.asarray(f['bin_centers'][:], dtype=float)  # [cm-1]
+        native_kcoeff = np.asarray(f['kcoeff'][:], dtype=float)  # [cm2], (nP, nT, nwl, ng)
 
-        # Read gauss quadrature information
+        # Quadrature
         ngauss_dataset = f['ngauss']
-        if ngauss_dataset.shape == ():  # Scalar dataset
+        if ngauss_dataset.shape == ():
             ngauss = int(ngauss_dataset[()])
         else:
             ngauss = int(ngauss_dataset[:])
 
-        weights = np.asarray(f['weights'][:], dtype=float)  # shape (ng,)
+        # Points and weights
+        weights = np.asarray(f['weights'][:], dtype=float)
 
-        # Get g-points - either from 'samples' dataset or create uniform grid
         if 'samples' in f:
             g_points = np.asarray(f['samples'][:], dtype=float)
         else:
-            # Create uniform g-point grid from 0 to 1
+            # Uniform g-points
             g_points = np.linspace(0.0, 1.0, ngauss)
 
     if g_points.shape[0] != weights.shape[0]:
@@ -167,8 +138,7 @@ def _load_ck_h5(index: int, spec, path: str, obs: dict, use_full_grid: bool = Fa
             f"but weights has length {weights.shape[0]}."
         )
 
-    # Ensure g-points are strictly increasing and weights are aligned with the kcoeff g-axis.
-    # Some table formats store g-points unsorted.
+    # Sort in g
     if g_points.ndim != 1 or weights.ndim != 1:
         raise ValueError(f"Invalid petitRADTRANS k-table {path}: expected 1D g arrays.")
     g_sort = np.argsort(g_points)
@@ -183,25 +153,23 @@ def _load_ck_h5(index: int, spec, path: str, obs: dict, use_full_grid: bool = Fa
     if g_points.min() < 0.0 or g_points.max() > 1.0:
         raise ValueError(f"Invalid petitRADTRANS k-table {path}: g-points must lie within [0, 1].")
 
-    # Normalize quadrature weights (RT assumes sum(weights)=1).
+    # Normalise the weights to 1
     weights = np.clip(weights, 0.0, None)
     wsum = float(np.sum(weights))
     if not np.isfinite(wsum) or wsum <= 0.0:
         raise ValueError(f"Invalid petitRADTRANS k-table {path}: non-positive weight sum {wsum}.")
     weights = weights / wsum
 
-    # Convert wavenumber bin centers to wavelength in microns
-    # λ[μm] = 10000 / ν[cm^-1]
-    wavelengths = 10000.0 / bin_centers_wn  # μm
+    # Convert to wavelength [um]
+    wavelengths = 10000.0 / bin_centers_wn
 
-    # Sort wavelengths (wavenumbers are typically descending, so wavelengths will be ascending)
     sort_idx = np.argsort(wavelengths)
     wavelengths = wavelengths[sort_idx]
 
-    # Transpose from (nP, nT, nwl, ng) to (nT, nP, nwl, ng) and apply wavelength sorting
+    # (nP, nT, nwl, ng) to (nT, nP, nwl, ng)
     kcoeff_transposed = np.transpose(native_kcoeff, (1, 0, 2, 3))[:, :, sort_idx, :]
 
-    # Create mask for wavelengths within observation bands
+    # Cut to the observed bins
     if use_full_grid:
         mask = np.ones_like(wavelengths, dtype=bool)
         print(f"[c-k] Using full wavelength grid for {name}: {len(wavelengths)} bins")
@@ -211,7 +179,6 @@ def _load_ck_h5(index: int, spec, path: str, obs: dict, use_full_grid: bool = Fa
         left_edges = wl_obs - dwl_obs
         right_edges = wl_obs + dwl_obs
 
-        # Mask wavelengths that fall within any observation bin
         mask = np.any(
             (wavelengths[None, :] >= left_edges[:, None]) & (wavelengths[None, :] <= right_edges[:, None]),
             axis=0,
@@ -222,17 +189,13 @@ def _load_ck_h5(index: int, spec, path: str, obs: dict, use_full_grid: bool = Fa
 
         print(f"[c-k] Cut wavelength grid for {name}: {np.sum(mask)}/{len(wavelengths)} bins retained")
 
-    # Apply mask to wavelengths and cross_sections
     wavelengths_cut = wavelengths[mask]
     kcoeff_cut = kcoeff_transposed[:, :, mask, :]
 
-    # Convert to log10 (handle zeros by setting minimum value)
-    # Use float32 for log10 cross sections to save memory.
-    min_xs = 1e-99  # corresponds to log10 = -99
+    # log10, with a minimum value
+    min_xs = 1e-99
     kcoeff_log = np.log10(np.maximum(kcoeff_cut, min_xs)).astype(np.float32)
 
-    # Return a dataclass with NumPy arrays (will be converted to JAX later)
-    # Mixed precision: float64 for grids, float32 for cross sections to save memory.
     return CKRegistryEntry(
         name=name,
         idx=index,
@@ -246,19 +209,12 @@ def _load_ck_h5(index: int, spec, path: str, obs: dict, use_full_grid: bool = Fa
 
 
 def _load_ck_zarr(index: int, spec, path: str, obs: dict, use_full_grid: bool = False) -> CKRegistryEntry:
-    """
-    Load correlated-k opacity tables stored in the custom Zarr format.
+    """Read a k-table (.zarr or .zarr.zip), cut to the observed bins.
 
-    Expected Zarr contents:
-        - attrs["molecule"]: species name (string; optional)
-        - pressure: pressure grid in bar (nP,)
-        - temperature: temperature grid in K (nT,)
-        - wavelength: wavelength grid in microns (nwl,)
-        - g_points: g-point locations (ng,)
-        - g_weights: quadrature weights (ng,)
-        - cross_section: log10 cross-sections (nT, nP, nwl, ng)
+    Contents: attribute molecule, pressure [bar], temperature [K], wavelength [um], g_points, g_weights
+    and cross_section, log10 [cm2] (nT, nP, nwl, ng).
     """
-
+    # Open the store
     if path.endswith(".zip"):
         from zarr.storage import ZipStore
         _store = ZipStore(path, mode="r")
@@ -269,6 +225,7 @@ def _load_ck_zarr(index: int, spec, path: str, obs: dict, use_full_grid: bool = 
     name_raw = root.attrs.get("molecule", getattr(spec, "species", f"ck_{index}"))
     name = str(name_raw)
 
+    # Read the table
     pressures = np.asarray(root["pressure"][:], dtype=float)
     temperatures = np.asarray(root["temperature"][:], dtype=float)
     wavelengths = np.asarray(root["wavelength"][:], dtype=float)
@@ -278,6 +235,7 @@ def _load_ck_zarr(index: int, spec, path: str, obs: dict, use_full_grid: bool = 
     default_weights = np.ones_like(g_points) / g_points.size if g_points.size > 0 else g_points
     g_weights = np.asarray(root.get("g_weights", default_weights), dtype=float)
 
+    # Check the sizes
     if cross_section.ndim != 4:
         raise ValueError(f"Invalid cross_section shape {cross_section.shape} in {path}; expected 4D array.")
 
@@ -289,6 +247,7 @@ def _load_ck_zarr(index: int, spec, path: str, obs: dict, use_full_grid: bool = 
     if g_weights.size != nG:
         raise ValueError(f"g_weight array length {g_weights.size} does not match cross-section axis {nG} in {path}.")
 
+    # Sort in g
     g_sort = np.argsort(g_points)
     g_points = g_points[g_sort]
     g_weights = g_weights[g_sort]
@@ -301,12 +260,14 @@ def _load_ck_zarr(index: int, spec, path: str, obs: dict, use_full_grid: bool = 
     if g_points.min() < 0.0 or g_points.max() > 1.0:
         raise ValueError(f"Invalid c-k table {path}: g-points must lie within [0, 1].")
 
+    # Normalise the weights to 1
     g_weights = np.clip(g_weights, 0.0, None)
     wsum = float(np.sum(g_weights))
     if not np.isfinite(wsum) or wsum <= 0.0:
         raise ValueError(f"Invalid c-k table {path}: non-positive weight sum {wsum}.")
     g_weights = g_weights / wsum
 
+    # Keep only the wavelengths inside the data bins
     if not use_full_grid:
         wl_obs = np.asarray(obs["wl"], dtype=float)
         dwl_obs = np.asarray(obs["dwl"], dtype=float)
@@ -323,6 +284,7 @@ def _load_ck_zarr(index: int, spec, path: str, obs: dict, use_full_grid: bool = 
     else:
         print(f"[c-k] Using full wavelength grid for {name}: {wavelengths.size} bins")
 
+    # float32 for the table
     return CKRegistryEntry(
         name=name,
         idx=index,
@@ -336,19 +298,12 @@ def _load_ck_zarr(index: int, spec, path: str, obs: dict, use_full_grid: bool = 
 
 
 def _load_ck_npz(index: int, spec, path: str, obs: dict, use_full_grid: bool = False) -> CKRegistryEntry:
-    """
-    Load correlated-k opacity tables stored in the custom NPZ format.
+    """Read a k-table (.npz), cut to the observed bins.
 
-    Expected NPZ contents:
-        - molecule: species name (string or bytes; optional)
-        - pressure: pressure grid in bar (nP,)
-        - temperature: temperature grid in K (nT,)
-        - wavelength: wavelength grid in microns (nwl,)
-        - g_points: g-point locations (ng,)
-        - g_weights: quadrature weights (ng,)
-        - cross_section: log10 cross-sections (nT, nP, nwl, ng)
+    Contents: molecule, pressure [bar], temperature [K], wavelength [um], g_points, g_weights
+    and cross_section, log10 [cm2] (nT, nP, nwl, ng).
     """
-
+    # Read the table
     with np.load(path) as data:
         cross_section = np.asarray(data["cross_section"], dtype=float)
         name_raw = data.get("molecule", getattr(spec, "species", f"ck_{index}"))
@@ -360,6 +315,7 @@ def _load_ck_npz(index: int, spec, path: str, obs: dict, use_full_grid: bool = F
         default_weights = np.ones_like(g_points) / g_points.size if g_points.size > 0 else g_points
         g_weights = np.asarray(data.get("g_weights", default_weights), dtype=float)
 
+    # Species name
     if isinstance(name_raw, np.ndarray):
         name = name_raw.tolist()
         if isinstance(name, list):
@@ -370,6 +326,7 @@ def _load_ck_npz(index: int, spec, path: str, obs: dict, use_full_grid: bool = F
         name = name.decode("utf-8")
     name = str(name)
 
+    # Check the sizes
     if cross_section.ndim != 4:
         raise ValueError(f"Invalid cross_section shape {cross_section.shape} in {path}; expected 4D array.")
 
@@ -381,7 +338,7 @@ def _load_ck_npz(index: int, spec, path: str, obs: dict, use_full_grid: bool = F
     if g_weights.size != nG:
         raise ValueError(f"g_weight array length {g_weights.size} does not match cross-section axis {nG} in {path}.")
 
-    # Ensure g-points are strictly increasing and weights are aligned with the cross_section g-axis.
+    # Sort in g
     g_sort = np.argsort(g_points)
     g_points = g_points[g_sort]
     g_weights = g_weights[g_sort]
@@ -394,13 +351,14 @@ def _load_ck_npz(index: int, spec, path: str, obs: dict, use_full_grid: bool = F
     if g_points.min() < 0.0 or g_points.max() > 1.0:
         raise ValueError(f"Invalid c-k table {path}: g-points must lie within [0, 1].")
 
-    # Normalize quadrature weights (RT assumes sum(weights)=1).
+    # Normalise the weights to 1
     g_weights = np.clip(g_weights, 0.0, None)
     wsum = float(np.sum(g_weights))
     if not np.isfinite(wsum) or wsum <= 0.0:
         raise ValueError(f"Invalid c-k table {path}: non-positive weight sum {wsum}.")
     g_weights = g_weights / wsum
 
+    # Keep only the wavelengths inside the data bins
     if not use_full_grid:
         wl_obs = np.asarray(obs["wl"], dtype=float)
         dwl_obs = np.asarray(obs["dwl"], dtype=float)
@@ -417,8 +375,6 @@ def _load_ck_npz(index: int, spec, path: str, obs: dict, use_full_grid: bool = F
     else:
         print(f"[c-k] Using full wavelength grid for {name}: {wavelengths.size} bins")
 
-    # Return a dataclass with NumPy arrays (will be converted to JAX later)
-    # Mixed precision: float64 for grids, float32 for cross sections to save memory.
     return CKRegistryEntry(
         name=name,
         idx=index,
@@ -431,15 +387,12 @@ def _load_ck_npz(index: int, spec, path: str, obs: dict, use_full_grid: bool = F
     )
 
 
-# Pad the tables to a rectangle (in dimension) - usually only in T and g as wavelength and pressure grids are the same
-# Uses NumPy for preprocessing (CPU-based padding before sending to device)
+# Pad the temperature and g dimensions so that all tables have the same shape
 def _rectangularize_entries(entries: List[CKRegistryEntry]) -> Tuple[CKRegistryEntry, ...]:
-
-    # Return if zero c-k table
     if not entries:
         return ()
 
-    # Find the wavelength and pressure grid from the first tables (should be the same across all species)
+    # Wavelength, pressure and g grids must be the same for all species
     base_wavelengths = entries[0].wavelengths
     base_pressures = entries[0].pressures
     base_g_points = entries[0].g_points
@@ -455,17 +408,13 @@ def _rectangularize_entries(entries: List[CKRegistryEntry]) -> Tuple[CKRegistryE
         if entry.g_weights.shape != base_g_weights.shape or not np.allclose(entry.g_weights, base_g_weights):
             raise ValueError(f"c-k g-weight grids differ between {entries[0].name} and {entry.name}.")
 
-    # Find the max number of pressure points
+    # Largest size
     max_pressures = max(entry.pressures.shape[0] for entry in entries)
-    # Find the max number of temperature points
     max_temperatures = max(entry.temperatures.shape[0] for entry in entries)
-    # Find the max number of g-points
     max_g = max(entry.g_points.shape[0] for entry in entries)
 
-    # Start a new list for the padded cross section tables and pad the temperature and g arrays
     padded_entries: List[CKRegistryEntry] = []
     for entry in entries:
-        # Keep as NumPy arrays for preprocessing
         pressures = entry.pressures
         temperatures = entry.temperatures
         g_points = entry.g_points
@@ -479,17 +428,17 @@ def _rectangularize_entries(entries: List[CKRegistryEntry]) -> Tuple[CKRegistryE
         if current_pressures != max_pressures:
             raise ValueError(f"Species {entry.name} has nP={current_pressures}, expected {max_pressures} for common grid.")
 
-        # Pad temperatures (use NumPy padding)
+        # Pad in temperature
         pad_temperatures = max_temperatures - current_temperatures
         if pad_temperatures > 0:
             temperatures = np.pad(temperatures, (0, pad_temperatures), mode="edge")
             xs = np.pad(xs, ((0, pad_temperatures), (0, 0), (0, 0), (0, 0)), mode="edge")
 
-        # Pad g-points and g-weights (use NumPy padding)
+        # Pad in g, with zero weight
         pad_g = max_g - current_g
         if pad_g > 0:
             g_points = np.pad(g_points, (0, pad_g), mode="edge")
-            g_weights = np.pad(g_weights, (0, pad_g), constant_values=0.0)  # Pad weights with 0
+            g_weights = np.pad(g_weights, (0, pad_g), constant_values=0.0)
             xs = np.pad(xs, ((0, 0), (0, 0), (0, 0), (0, pad_g)), mode="edge")
 
         padded_entries.append(
@@ -507,24 +456,21 @@ def _rectangularize_entries(entries: List[CKRegistryEntry]) -> Tuple[CKRegistryE
     return tuple(padded_entries)
 
 
-# Read in and prepare the correlated-k data
+# Load all k-tables in the config
 def load_ck_registry(cfg, obs, lam_master: Optional[np.ndarray] = None, base_dir: Optional[Path] = None):
-
-    # Allocate the global scope caches
     global _CK_SPECIES_NAMES, _CK_SIGMA_CACHE, _CK_TEMPERATURE_CACHE, _CK_G_POINTS_CACHE, _CK_G_WEIGHTS_CACHE
     global _CK_WAVELENGTH_CACHE, _CK_PRESSURE_CACHE, _CK_LOG10_TEMPERATURE_CACHE, _CK_LOG10_PRESSURE_CACHE
     global _CK_RUNTIME_SPECIES_ORDER, _CK_G_POINTS_1D_CACHE, _CK_G_WEIGHTS_1D_CACHE
 
     entries: List[CKRegistryEntry] = []
 
-    # When cfg.opac.ck is True (boolean), species are listed in cfg.opac.line
-    # When cfg.opac.ck is a list, it contains the species directly
+    # Species are in opac.line if opac.ck is True, or in opac.ck itself
     ck_mode = getattr(cfg.opac, "ck", None)
     if not ck_mode:
         reset_registry()
         return
 
-    # Get species list: if ck is True/False, use cfg.opac.line; otherwise use ck itself
+    # Species in opac.ck, or in opac.line if ck is true
     if isinstance(ck_mode, bool):
         config = getattr(cfg.opac, "line", None)
     else:
@@ -534,11 +480,11 @@ def load_ck_registry(cfg, obs, lam_master: Optional[np.ndarray] = None, base_dir
         reset_registry()
         return
 
-    # Check if using full grid (from cfg.opac.full_grid)
     use_full_grid = getattr(cfg.opac, "full_grid", False)
 
-    # Read in the c-k data for each species given by the YAML file - add to the entries list
+    # Read every species
     for index, spec in enumerate(config):
+        # Path relative to the YAML file
         path = Path(spec.path).expanduser()
         if not path.is_absolute():
             if base_dir is not None:
@@ -548,7 +494,7 @@ def load_ck_registry(cfg, obs, lam_master: Optional[np.ndarray] = None, base_dir
         path_str = str(path)
         print("[c-k] Reading correlated-k xs for", spec.species, "@", path_str)
 
-        # Check file format
+        # Read npz, HDF5 or zarr
         if path_str.endswith(".npz"):
             entry = _load_ck_npz(index, spec, path_str, obs, use_full_grid=use_full_grid)
         elif path_str.endswith('.h5') or path_str.endswith('.hdf5'):
@@ -564,44 +510,32 @@ def load_ck_registry(cfg, obs, lam_master: Optional[np.ndarray] = None, base_dir
             raise ValueError(f"Unsupported file format for {path_str}. Expected .npz, .h5, .hdf5, .zarr or .zarr.zip")
         entries.append(entry)
 
-    # Now need to pad in the temperature and g dimensions to make all grids to the same size (for JAX)
+    # Same size for all species
     rectangularized_entries = _rectangularize_entries(entries)
     if not rectangularized_entries:
         reset_registry()
         return
 
-    # ============================================================================
-    # CRITICAL: Convert NumPy arrays to JAX arrays here (ONE transfer to device)
-    # ============================================================================
-    # All preprocessing is done in NumPy (CPU). Now we send the final data
-    # to the device (GPU/CPU as configured) for use in JIT-compiled forward model.
-    # Mixed precision strategy:
-    #   - float64 for grids (pressures, temperatures, wavelengths, g-points, g-weights) → better interpolation accuracy
-    #   - float32 for cross sections → halves memory usage (especially important with extra g dimension)
-    # ============================================================================
-
+    # Move to the device, float32 for the cross sections
     print(f"[CK] Transferring {len(rectangularized_entries)} species to device...")
 
-    # Stack cross sections: (n_species, nT, nP, nwl, ng) - already float32 from preprocessing
+    # Stack the species
     sigma_stacked = np.stack([entry.cross_sections for entry in rectangularized_entries], axis=0)
     _CK_SIGMA_CACHE = jnp.asarray(sigma_stacked, dtype=jnp.float32)
 
-    # Stack temperature grids: (n_species, nT) - keep as float64 for accuracy
     temp_stacked = np.stack([entry.temperatures for entry in rectangularized_entries], axis=0)
     _CK_TEMPERATURE_CACHE = jnp.asarray(temp_stacked, dtype=jnp.float64)
 
-    # Stack g-points: (n_species, ng) - keep as float64 for accuracy
     g_points_stacked = np.stack([entry.g_points for entry in rectangularized_entries], axis=0)
     _CK_G_POINTS_CACHE = jnp.asarray(g_points_stacked, dtype=jnp.float64)
 
-    # Stack g-weights: (n_species, ng) - keep as float64 for accuracy
     g_weights_stacked = np.stack([entry.g_weights for entry in rectangularized_entries], axis=0)
     _CK_G_WEIGHTS_CACHE = jnp.asarray(g_weights_stacked, dtype=jnp.float64)
 
     _CK_WAVELENGTH_CACHE = jnp.asarray(rectangularized_entries[0].wavelengths, dtype=jnp.float64)
     _CK_PRESSURE_CACHE = jnp.asarray(rectangularized_entries[0].pressures, dtype=jnp.float64)
 
-    # Pre-compute log10 of grids for efficient interpolation
+    # log10 grids for the interpolation
     _CK_LOG10_PRESSURE_CACHE = jnp.log10(_CK_PRESSURE_CACHE)
     _CK_LOG10_TEMPERATURE_CACHE = jnp.log10(_CK_TEMPERATURE_CACHE)
 
@@ -611,7 +545,7 @@ def load_ck_registry(cfg, obs, lam_master: Optional[np.ndarray] = None, base_dir
     print(f"[CK] G-weights cache: {_CK_G_WEIGHTS_CACHE.shape} (dtype: {_CK_G_WEIGHTS_CACHE.dtype})")
     print(f"[CK] Cached log10(P) and log10(T) grids for efficient interpolation")
 
-    # Estimate memory usage
+    # Memory use
     sigma_mb = _CK_SIGMA_CACHE.size * _CK_SIGMA_CACHE.itemsize / 1024**2
     temp_mb = _CK_TEMPERATURE_CACHE.size * _CK_TEMPERATURE_CACHE.itemsize / 1024**2
     g_points_mb = _CK_G_POINTS_CACHE.size * _CK_G_POINTS_CACHE.itemsize / 1024**2
@@ -619,21 +553,16 @@ def load_ck_registry(cfg, obs, lam_master: Optional[np.ndarray] = None, base_dir
     total_mb = sigma_mb + temp_mb + g_points_mb + g_weights_mb
     print(f"[CK] Estimated device memory: {total_mb:.1f} MB (σ: {sigma_mb:.1f} MB, T: {temp_mb:.2f} MB, g: {g_points_mb:.2f} MB, w: {g_weights_mb:.2f} MB)")
 
-    # Extract species names (lightweight: just strings)
+    # Species names and the common g-points
     _CK_SPECIES_NAMES = tuple(entry.name for entry in rectangularized_entries)
     _CK_RUNTIME_SPECIES_ORDER = _CK_SPECIES_NAMES
     _CK_G_POINTS_1D_CACHE = _CK_G_POINTS_CACHE[0] if _CK_G_POINTS_CACHE.ndim > 1 else _CK_G_POINTS_CACHE
     _CK_G_WEIGHTS_1D_CACHE = _CK_G_WEIGHTS_CACHE[0] if _CK_G_WEIGHTS_CACHE.ndim > 1 else _CK_G_WEIGHTS_CACHE
 
-    # Delete NumPy arrays to free memory (JAX caches now hold the data on device)
-    # This saves ~500+ MB for typical CK tables (biggest memory savings!)
     del rectangularized_entries, entries, sigma_stacked, temp_stacked, g_points_stacked, g_weights_stacked
     print(f"[CK] Freed NumPy temporary arrays from CPU memory")
 
     _clear_cache()
-
-### -- lru cached helper functions below --- ###
-
 @lru_cache(None)
 def ck_species_names() -> Tuple[str, ...]:
     if not _CK_SPECIES_NAMES:
@@ -724,7 +653,7 @@ def ck_g_weights_1d() -> jnp.ndarray:
 
 
 def runtime_cache() -> dict:
-    """Device arrays the opacity kernels read, keyed for the forward-model cache."""
+    """Arrays used by the forward model."""
     if not has_ck_data():
         return {}
     return {

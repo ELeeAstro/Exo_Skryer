@@ -1,15 +1,4 @@
-"""
-sampler_ultranest_NS.py
-=======================
-
-UltraNest nested sampler driver with internal prior transform and likelihood construction.
-
-- Prior transform: unit cube -> physical params (no redundant "logit" handling)
-- Uses scipy.special.ndtri for Normal / LogNormal transforms
-- Injects delta params and optional defaults (e.g. c=-99) into the forward-model dict
-- Log-likelihood computed on-device (JAX), single host sync per call (float(logL))
-- Avoids noisy per-call exception printing
-"""
+"""UltraNest nested sampling."""
 
 from __future__ import annotations
 from typing import Dict, Any, Tuple, List, Callable
@@ -38,12 +27,12 @@ __all__ = [
 ]
 
 
-
-_extract_offset_params = extract_offset_params   # shared: exo_skryer.likelihood
+_extract_offset_params = extract_offset_params
 
 
 def _prior_center_theta0(cfg, param_names: List[str]) -> np.ndarray:
-    """Compute prior-centered initial point for warmup compilation."""
+    """Middle of the prior, used to compile the likelihood."""
+    # Centre of each prior
     theta0 = np.zeros((len(param_names),), dtype=np.float64)
     name_to_param = {p.name: p for p in cfg.params}
     for i, name in enumerate(param_names):
@@ -67,7 +56,8 @@ def _build_offset_pack_arrays(
     delta_dict: Dict[str, float],
     optional_defaults_active: Dict[str, float],
 ) -> Tuple[jnp.ndarray, jnp.ndarray]:
-    """Precompute sampled/fixed offset metadata for packed offset lookup."""
+    """Index in the sampled parameters (-1 if fixed) and fixed value of each offset."""
+    # Index of each offset in the sampled parameters, or its fixed value
     name_to_idx = {name: i for i, name in enumerate(param_names)}
     sample_indices = []
     fixed_values = []
@@ -86,18 +76,14 @@ def _build_offset_pack_arrays(
 
 
 def build_prior_transform_ultranest(cfg) -> Tuple[Callable[[np.ndarray], np.ndarray], List[str]]:
-    """
-    Build UltraNest prior transform from cfg.params.
+    """Prior transform from the unit cube, for uniform, normal and lognormal priors, and the parameter names."""
+    from scipy.special import ndtri  # inverse normal CDF
 
-    Note: UltraNest supplies u ~ Uniform(0,1)^D already, so YAML 'transform: logit'
-    should NOT change prior_transform. (Keep 'transform' for JAX samplers only.)
-    """
-    from scipy.special import ndtri  # inverse standard normal CDF
-
+    # Sampled parameters
     params_cfg = [p for p in cfg.params if is_sampled(p)]
     param_names = [p.name for p in params_cfg]
 
-    # Pre-extract all parameter info to avoid closure issues and for safety
+    # Numbers of each prior
     param_info = []
     for p in params_cfg:
         dist_name = str(getattr(p, "dist", "")).lower()
@@ -118,11 +104,10 @@ def build_prior_transform_ultranest(cfg) -> Tuple[Callable[[np.ndarray], np.ndar
         param_info.append(info)
 
     def prior_transform(u: np.ndarray) -> np.ndarray:
+        """Unit cube to parameters."""
         u = np.asarray(u, dtype=np.float64)
 
-        # Handle both vectorized (2D) and non-vectorized (1D) inputs
-        # When vectorized=True, u has shape (n_samples, n_params)
-        # When vectorized=False, u has shape (n_params,)
+        # (n_samples, n_params) if vectorised, else (n_params,)
         is_batch = u.ndim == 2
 
         if is_batch:
@@ -140,19 +125,19 @@ def build_prior_transform_ultranest(cfg) -> Tuple[Callable[[np.ndarray], np.ndar
                     f"Parameter names: {[info['name'] for info in param_info]}"
                 )
 
+        # Avoid the limits of the inverse normal distribution
         theta = np.empty_like(u, dtype=np.float64)
 
         eps = 1e-300
         u_clipped = np.clip(u, eps, 1.0 - eps)
 
+        # Transform each parameter
         for i, info in enumerate(param_info):
             dist_name = info["dist"]
 
             if is_batch:
-                # Vectorized: u_clipped[:, i] has shape (n_samples,)
                 u_i = u_clipped[:, i]
             else:
-                # Non-vectorized: u_clipped[i] is a scalar
                 u_i = u_clipped[i]
 
             if dist_name == "uniform":
@@ -164,7 +149,6 @@ def build_prior_transform_ultranest(cfg) -> Tuple[Callable[[np.ndarray], np.ndar
             elif dist_name == "lognormal":
                 theta_i = np.exp(info["mu"] + info["sigma"] * ndtri(u_i))
 
-            # Assign to appropriate location
             if is_batch:
                 theta[:, i] = theta_i
             else:
@@ -176,19 +160,11 @@ def build_prior_transform_ultranest(cfg) -> Tuple[Callable[[np.ndarray], np.ndar
 
 
 def build_loglikelihood_ultranest(cfg, obs: dict, fm: Callable, param_names: List[str]) -> Callable[[np.ndarray], float]:
-    """
-    Build UltraNest log-likelihood function. The heavy lifting is done in JAX.
+    """Log likelihood function for UltraNest."""
 
-    Implements Gaussian + jitter likelihood:
-      - jitter uses c = log10(sigma_jit), sigma_jit^2 = 10^(2c)
-      - invalid mu / invalid ll -> LOG_FLOOR on host
-      - supports instrument offset parameters (offset_<group> in ppm)
-    """
-
-    # Extract offset parameters
     offset_param_names, offset_group_idx, has_offsets = _extract_offset_params(cfg, obs)
 
-    # Delta params (fixed) injected into theta_dict for consistency
+    # Delta parameters
     delta_dict: Dict[str, float] = {}
     for p in cfg.params:
         if str(getattr(p, "dist", "")).lower() == "delta":
@@ -196,17 +172,18 @@ def build_loglikelihood_ultranest(cfg, obs: dict, fm: Callable, param_names: Lis
             if val is not None:
                 delta_dict[p.name] = float(val)
 
-    # Optional defaults only if parameter name not present anywhere in YAML
+    # No error inflation if c is not in the config
     jitter_key = jitter_param_name(getattr(getattr(cfg, "physics", None), "rt_scheme", None))
     OPTIONAL_DEFAULTS: Dict[str, float] = {jitter_key: -99.0}
+    # Defaults of parameters that are not in the config
     cfg_names = {p.name for p in cfg.params}
     optional_defaults_active = {k: v for k, v in OPTIONAL_DEFAULTS.items() if k not in cfg_names}
     offset_sample_indices, offset_fixed_values = _build_offset_pack_arrays(
         param_names, offset_param_names, delta_dict, optional_defaults_active
     )
 
-    # Build a fixed-key dict inside jit
     def _vec_to_theta_dict(theta_vec: jnp.ndarray) -> Dict[str, jnp.ndarray]:
+        """Vector to dictionary, with the fixed parameters, defaults and offsets."""
         d = {name: theta_vec[i] for i, name in enumerate(param_names)}
         for k, v in delta_dict.items():
             d[k] = jnp.asarray(v, dtype=theta_vec.dtype)
@@ -223,7 +200,8 @@ def build_loglikelihood_ultranest(cfg, obs: dict, fm: Callable, param_names: Lis
             )
         return d
 
-    c_spec, o_spec = marginal_specs(cfg, obs)     # integrated out in the likelihood (None if nothing is)
+    # Likelihood
+    c_spec, o_spec = marginal_specs(cfg, obs)  # integrated out
     data_loglike = make_data_loglike(obs, jitter_key=jitter_key, offset_group_idx=offset_group_idx,
                                      has_offsets=has_offsets, c_spec=c_spec, o_spec=o_spec)
 
@@ -233,19 +211,20 @@ def build_loglikelihood_ultranest(cfg, obs: dict, fm: Callable, param_names: Lis
 
         return data_loglike(bind_runtime(fm, runtime)(theta_map), theta_map)
 
+    # Arrays of the forward model
     runtime_args = runtime_args_of(fm)
 
     def loglike_jax(theta_vec):
         return _loglike_jax(theta_vec, runtime_args)
 
-    # Warmup compilation with prior-centered theta
+    # Compile the likelihood
     theta0 = _prior_center_theta0(cfg, param_names)
     _ = float(loglike_jax(jnp.asarray(theta0)))
 
-    # Host callback UltraNest expects (non-vectorized)
     def loglikelihood(theta: np.ndarray) -> float:
+        """Log-likelihood for the sampler, with a floor for failed models."""
         theta_vec = jnp.asarray(theta, dtype=jnp.float64)
-        val = float(loglike_jax(theta_vec))  # one device sync
+        val = float(loglike_jax(theta_vec))
         if not np.isfinite(val):
             return LOG_FLOOR
         return val
@@ -259,12 +238,11 @@ def run_nested_ultranest(
     fm: Callable,
     exp_dir: Path,
 ) -> Tuple[Dict[str, np.ndarray], Dict[str, Any]]:
-    """
-    Run UltraNest nested sampling.
-    """
+    """Run UltraNest, returns the samples and the evidence."""
     if not ULTRANEST_AVAILABLE:
         raise ImportError("UltraNest is not installed. Install with: pip install ultranest")
 
+    # Settings
     un_cfg = getattr(cfg.sampling, "ultranest", None)
     if un_cfg is None:
         raise ValueError("Missing cfg.sampling.ultranest configuration.")
@@ -277,19 +255,22 @@ def run_nested_ultranest(
     show_status = bool(getattr(un_cfg, "show_status", True))
     verbose = bool(getattr(un_cfg, "verbose", True))
     resume = bool(getattr(un_cfg, "resume", False))
+    # Output folder
     log_dir = Path(getattr(un_cfg, "log_dir", "ultranest_run"))
     if not log_dir.is_absolute():
         log_dir = exp_dir / log_dir
+    # Step sampler
     use_stepsampler = bool(getattr(un_cfg, "use_stepsampler", False))
     stepsampler_nsteps = int(getattr(un_cfg, "stepsampler_nsteps", 30))
     stepsampler_direction = str(getattr(un_cfg, "stepsampler_direction", "mixture")).lower()
 
     exp_dir.mkdir(parents=True, exist_ok=True)
 
+    # Prior and likelihood
     prior_fn, param_names = build_prior_transform_ultranest(cfg)
     loglike_fn = build_loglikelihood_ultranest(cfg, obs, fm, param_names)
 
-    # Construct sampler (non-vectorized for simplicity and compatibility)
+    # Set up the sampler
     sampler = ReactiveNestedSampler(
         param_names,
         loglike_fn,
@@ -299,6 +280,7 @@ def run_nested_ultranest(
         resume="resume" if resume else "overwrite",
     )
 
+    # Print the settings
     print(f"[UltraNest] Running nested sampling...")
     print(f"[UltraNest] Free parameters: {len(param_names)}")
     print(f"[UltraNest] Parameter names: {param_names}")
@@ -310,6 +292,7 @@ def run_nested_ultranest(
     print(f"[UltraNest] resume: {resume}")
     print(f"[UltraNest] use_stepsampler: {use_stepsampler}")
 
+    # Options of the run
     run_kwargs = dict(
         min_num_live_points=min_num_live_points,
         dlogz=dlogz,
@@ -321,6 +304,7 @@ def run_nested_ultranest(
     if max_iters > 0:
         run_kwargs["max_iters"] = max_iters
 
+    # Step sampler, for many parameters
     if use_stepsampler:
         try:
             from ultranest.stepsampler import (
@@ -333,6 +317,7 @@ def run_nested_ultranest(
                 "UltraNest stepsampler support is not available in this installation."
             ) from e
 
+        # Direction of the steps
         if stepsampler_direction == "random":
             direction_fn = generate_random_direction
         elif stepsampler_direction == "mixture":
@@ -349,13 +334,13 @@ def run_nested_ultranest(
                 generate_direction=direction_fn,
             )
         except TypeError:
-            # Compatibility fallback for older UltraNest APIs.
+            # Older versions
             sampler.stepsampler = SliceSampler(stepsampler_nsteps, direction_fn)
 
     results = sampler.run(**run_kwargs)
     sampler.print_results()
 
-    # Save full results object
+    # Save the results
     import pickle
     results_path = exp_dir / "ultranest_results.pkl"
     with open(results_path, "wb") as f:
@@ -364,6 +349,7 @@ def run_nested_ultranest(
     if verbose:
         print(f"[UltraNest] Results saved to {results_path}")
 
+    # Evidence
     logz = float(results.get("logz", np.nan))
     logzerr = float(results.get("logzerr", np.nan))
 
@@ -383,7 +369,7 @@ def run_nested_ultranest(
         "resumed": resume,
     }
 
-    # Extract posterior samples
+    # Posterior samples
     if "samples" in results:
         samples = np.asarray(results["samples"], dtype=np.float64)
     elif "weighted_samples" in results and "points" in results["weighted_samples"]:
@@ -391,18 +377,18 @@ def run_nested_ultranest(
     else:
         raise RuntimeError("UltraNest results did not include posterior samples.")
 
+    # Number of samples
     n_samples = samples.shape[0]
 
-    # Add n_samples to evidence_info
     evidence_info["n_samples"] = n_samples
 
     if verbose:
         print(f"[UltraNest] Posterior samples: {n_samples}")
 
-    # Build samples_dict for consistency with other samplers
+    # Samples as a dictionary
     samples_dict: Dict[str, np.ndarray] = {name: samples[:, i] for i, name in enumerate(param_names)}
 
-    # Add fixed/delta parameters
+    # Delta parameters
     for param in cfg.params:
         name = param.name
         if name not in samples_dict:

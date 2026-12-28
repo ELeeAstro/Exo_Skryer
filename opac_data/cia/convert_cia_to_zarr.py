@@ -1,13 +1,5 @@
 #!/usr/bin/env python3
-"""
-convert_cia_to_zarr.py
-======================
-
-Overview:
-    Convert a legacy HITRAN-style CIA text table into a Zarr v3 directory
-    store containing the original temperature grid, wavenumber grid,
-    and opacity values without forcing the data onto a shared grid.
-"""
+"""Convert a HITRAN CIA text table to zarr, on its original temperature and wavenumber grid."""
 
 from __future__ import annotations
 
@@ -30,14 +22,17 @@ def _infer_species_and_suffix(path: Path) -> Tuple[str, str]:
 
 
 def _read_cia_block(stream) -> Tuple[np.ndarray, float]:
+    """Read one temperature of a CIA file."""
     header = stream.readline()
     if not header:
         return np.array([]), np.nan
+    # Number of rows and temperature
     parts = header.split()
     if len(parts) < 5:
         raise ValueError(f"Malformed CIA header line: {header.strip()}")
     nrec = int(parts[3])
     temperature = float(parts[4])
+    # Wavenumber and cross section
     wn = np.empty(nrec, dtype=float)
     sigma = np.empty(nrec, dtype=float)
     for idx in range(nrec):
@@ -53,12 +48,14 @@ def _read_cia_block(stream) -> Tuple[np.ndarray, float]:
 
 
 def _load_cia_text(path: Path) -> Tuple[str, str, np.ndarray, np.ndarray, np.ndarray]:
+    """Read all temperatures of a CIA file."""
     species, suffix = _infer_species_and_suffix(path)
     temperatures = []
     sigma_rows = []
     wn_master = None
 
     with path.open("r", encoding="utf-8") as handle:
+        # One block for each temperature
         while True:
             pos = handle.tell()
             header = handle.readline()
@@ -100,6 +97,7 @@ def main() -> None:
     )
     args = parser.parse_args()
 
+    # Read the table
     species, suffix, temps, wavenumbers, sigma = _load_cia_text(args.input)
     base = (
         args.output.with_suffix("") if args.output is not None
@@ -108,9 +106,11 @@ def main() -> None:
     zarr_dir = Path(str(base) + ".zarr")
     zip_path = Path(str(base) + ".zarr.zip")
 
+    # log10 cross section
     sigma = np.maximum(sigma, 1e-199)
     sigma = np.log10(sigma)
 
+    # Write as zarr, and as one zip file
     comp = BloscCodec(cname="lz4", clevel=1, shuffle=BloscShuffle.shuffle)
 
     arrays = dict(
@@ -119,14 +119,14 @@ def main() -> None:
         sig = (np.asarray(sigma,       np.float64), sigma.shape),
     )
 
-    # Directory store — fast local reads
+    # Folder
     root = zarr.open_group(str(zarr_dir), mode="w", zarr_format=3)
     root.attrs["mol"] = species
     for key, (data, chunks) in arrays.items():
         root.create_array(key, data=data, chunks=chunks, compressors=comp)
     print(f"[convert_cia_to_zarr] saved {zarr_dir}")
 
-    # Zip store — single file for sharing/archiving (Google Drive etc.)
+    # Zip file
     with ZipStore(str(zip_path), mode="w") as zstore:
         root_zip = zarr.open_group(store=zstore, mode="w", zarr_format=3)
         root_zip.attrs["mol"] = species

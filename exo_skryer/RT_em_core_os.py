@@ -1,11 +1,4 @@
-"""
-RT_em_core_os.py
-================
-
-Emission spectra with opacity-sampled (os) opacities (registry: emission_1d/os). The
-solvers (eaa, toon89, dda; ``physics.em_scheme``) are in ``RT_em_solvers``. The Planck
-function and flux scaling here are shared with ``RT_em_core_ck``.
-"""
+"""Emission spectra with opacity sampling (registry: emission_1d/os), and the Planck function and flux scaling."""
 
 from __future__ import annotations
 
@@ -28,6 +21,7 @@ def _sum_opacity_components_os(
     nlay = state["rho_lay"].shape[0]
     nwl = state["wl"].shape[0]
 
+    # No opacity, all zero
     if not opacity_components:
         return jnp.zeros((nlay, nwl))
 
@@ -63,19 +57,20 @@ def _compute_scattering_properties(
             return jnp.zeros(shape)
         return arr
 
+    # Scattering opacities
     base_shape = (nlay, nwl)
     k_ray = _get_component("rayleigh", base_shape)
     k_cloud_ext = _get_component("cloud", base_shape)
     cloud_ssa = _get_component("cloud_ssa", base_shape)
     cloud_g = _get_component("cloud_g", base_shape)
 
-    # Clamped because MADT can give a slightly negative Q_sca.
+    # MADT can give a slightly negative Q_sca
     k_cloud_scat = jnp.maximum(cloud_ssa * k_cloud_ext, 0.0)
     k_tot_scat = k_ray + k_cloud_scat
     k_tot_safe = jnp.maximum(k_tot, 1.0e-30)
 
     ssa = jnp.clip(k_tot_scat / k_tot_safe, 0.0, 0.99)
-    # Scattering-weighted asymmetry; Rayleigh contributes g = 0.
+    # Scattering-weighted asymmetry, g = 0 for Rayleigh
     g = k_cloud_scat * cloud_g / jnp.maximum(k_tot_scat, 1.0e-30)
     return ssa, g
 
@@ -86,11 +81,13 @@ def _scale_flux_ratio(
     params: Dict[str, jnp.ndarray],
 ) -> jnp.ndarray:
     dtype = flux.dtype
+    # Stellar flux from the data if given, otherwise from the F_star parameter
     stellar_flux = jnp.asarray(state.get("stellar_flux", jnp.ones_like(flux)), dtype=dtype)
     has_stellar_flux = jnp.asarray(state.get("has_stellar_flux", 0), dtype=jnp.int32)
     f_star_param = jnp.asarray(params.get("F_star", jnp.ones_like(stellar_flux)), dtype=dtype)
     use_stellar = has_stellar_flux != 0
     F_star = jnp.where(use_stellar, stellar_flux, f_star_param)
+    # Scale with the areas of the planet and star
     R0 = jnp.asarray(state["R0"], dtype=dtype)
     R_s = jnp.asarray(state["R_s"], dtype=dtype)
     scale = (R0**2) / (F_star * (R_s**2))
@@ -101,15 +98,17 @@ def compute_emission_spectrum_1d_os(
     state: Dict[str, jnp.ndarray],
     params: Dict[str, jnp.ndarray],
     opacity_components: Mapping[str, jnp.ndarray],
-    opac: Mapping[str, jnp.ndarray] | None = None,  # unused; shared RT signature
+    opac: Mapping[str, jnp.ndarray] | None = None,  # not used, shared RT signature
     emission_solver=solve_alpha_eaa,
 ) -> Tuple[jnp.ndarray, jnp.ndarray]:
+    # Column properties
     contri_func = state.get("contri_func", False)
     dtype = state["wl"].dtype
     wl_cm = jnp.asarray(state["wl"], dtype=dtype) * 1.0e-4
     T_lev = jnp.asarray(state["T_lev"], dtype=dtype)
     rho_lay = jnp.asarray(state["rho_lay"], dtype=dtype)
     dz = jnp.asarray(state["dz"], dtype=dtype)
+    # Planck function at the levels, and of the internal temperature
     be_levels = _planck_lambda(wl_cm[None, :], T_lev[:, None])
     if "T_int" in params:
         T_int = jnp.asarray(params["T_int"], dtype=dtype)
@@ -118,6 +117,7 @@ def compute_emission_spectrum_1d_os(
         be_internal = jnp.zeros_like(be_levels[-1])
 
     def _olr_for_components(components: Mapping[str, jnp.ndarray], k_tot_local: jnp.ndarray) -> Tuple[jnp.ndarray, jnp.ndarray]:
+        # Single scattering albedo, asymmetry and optical depth
         ssa_os, g_os = _compute_scattering_properties(
             components,
             state,
@@ -130,19 +130,23 @@ def compute_emission_spectrum_1d_os(
         )
         return olr_out, layer_contrib_out
 
+    # Flux of the cloudy column
     k_tot_cloud = _sum_opacity_components_os(state, opacity_components)
     olr_cloud, layer_contrib_cloud = _olr_for_components(opacity_components, k_tot_cloud)
 
+    # Partial cloud cover, mix with the flux of the clear column
     if "f_cloud" in params and "cloud" in opacity_components:
         f_cloud = jnp.clip(params["f_cloud"], 0.0, 1.0)
         k_tot_clear = k_tot_cloud - opacity_components["cloud"]
 
+        # Same opacities without the cloud
         zeros = jnp.zeros_like(opacity_components["cloud"])
         opacity_clear = dict(opacity_components)
         opacity_clear["cloud"] = zeros
         opacity_clear["cloud_ssa"] = zeros
         opacity_clear["cloud_g"] = zeros
 
+        # Flux of the clear column, and the average
         olr_clear, layer_contrib_clear = _olr_for_components(opacity_clear, k_tot_clear)
         olr = f_cloud * olr_cloud + (1.0 - f_cloud) * olr_clear
         layer_contrib_flux = f_cloud * layer_contrib_cloud + (1.0 - f_cloud) * layer_contrib_clear
@@ -150,8 +154,10 @@ def compute_emission_spectrum_1d_os(
         olr = olr_cloud
         layer_contrib_flux = layer_contrib_cloud
 
+    # Dilution factor
     s_dilute = jnp.asarray(params.get("s_dilute", 1.0))
-    top_flux = s_dilute * jnp.asarray(olr, dtype=float)     # scaled in float64: R^2 F_star nears the float32 range
+    top_flux = s_dilute * jnp.asarray(olr, dtype=float)  # float64: R^2 F_star is near the float32 limit
+    # Flux at the distance of a brown dwarf, or planet to star flux ratio
     if state.get("is_brown_dwarf", False):
         R0 = jnp.asarray(state["R0"], dtype=top_flux.dtype)
         D = params["D"]
@@ -161,6 +167,7 @@ def compute_emission_spectrum_1d_os(
     else:
         final_spectrum = _scale_flux_ratio(top_flux, state, params)
 
+    # Contribution function, normalised at each wavelength
     if contri_func:
         layer_contrib = jnp.clip(layer_contrib_flux, 0.0)
         contrib_func_norm = layer_contrib / jnp.maximum(layer_contrib.sum(axis=0, keepdims=True), 1e-30)

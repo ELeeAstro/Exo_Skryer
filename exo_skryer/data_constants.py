@@ -1,32 +1,28 @@
-"""
-data_constants.py
-=================
-"""
+"""Physical constants in cgs units, and species data."""
 
-R = 8.31446261815324e7
-kb = 1.380649e-16
-amu = 1.66053906892e-24
-G = 6.67430e-8
-h = 6.62607015e-27
-c_light = 2.99792458e10
-pc = 3.0856775814913673e18
-AU = 1.495978707e13
+R = 8.31446261815324e7  # gas constant [erg mol-1 K-1]
+kb = 1.380649e-16  # Boltzmann constant [erg K-1]
+amu = 1.66053906892e-24  # atomic mass unit [g]
+G = 6.67430e-8  # gravitational constant [cm3 g-1 s-2]
+h = 6.62607015e-27  # Planck constant [erg s]
+c_light = 2.99792458e10  # speed of light [cm s-1]
+pc = 3.0856775814913673e18  # [cm]
+AU = 1.495978707e13  # [cm]
 
-R_sun  = 6.957e10
-R_jup = 7.1492e9
-R_earth = 6.3781e8
+R_sun  = 6.957e10  # [cm]
+R_jup = 7.1492e9  # equatorial [cm]
+R_earth = 6.3781e8  # equatorial [cm]
 
-M_sun = 1.988416e33
-M_jup = 1.89813e30
-M_earth = 5.9722e27
+M_sun = 1.988416e33  # [g]
+M_jup = 1.89813e30  # [g]
+M_earth = 5.9722e27  # [g]
 
 
-bar = 1.0e6 # bar -> dyne
-pa = 10.0 # pa -> dyne
+bar = 1.0e6  # [dyne cm-2]
+pa = 10.0  # [dyne cm-2]
 
 
-
-# Species data adapted from the BeAR code (Kitzmann 2024) for quick global access.
+# Species data from BeAR (Kitzmann 2024), molecular weights in g mol-1
 CHEM_SPECIES_DATA = [
     {"id": "_H", "symbol": "H", "fastchem_symbol": "H", "molecular_weight": 1.00784},
     {"id": "_He", "symbol": "He", "fastchem_symbol": "He", "molecular_weight": 4.002602},

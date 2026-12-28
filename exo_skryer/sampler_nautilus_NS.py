@@ -1,9 +1,4 @@
-"""
-sampler_nautilus_NS.py
-======================
-
-Nautilus nested sampler driver with JAX forward-model integration.
-"""
+"""Nautilus nested sampling."""
 
 from __future__ import annotations
 from typing import Dict, Any, Tuple, List, Callable
@@ -35,14 +30,12 @@ __all__ = [
     "run_nested_nautilus",
 ]
 
-
-
-
-_extract_offset_params = extract_offset_params   # shared: exo_skryer.likelihood
+_extract_offset_params = extract_offset_params
 
 
 def _prior_center_theta0(cfg, param_names: List[str]) -> np.ndarray:
-    """Compute prior-centered initial point for warmup compilation."""
+    """Middle of the prior, used to compile the likelihood."""
+    # Centre of each prior
     theta0 = np.zeros((len(param_names),), dtype=np.float64)
     name_to_param = {p.name: p for p in cfg.params}
     for i, name in enumerate(param_names):
@@ -64,9 +57,8 @@ def _prior_center_theta0(cfg, param_names: List[str]) -> np.ndarray:
 
 
 def build_prior_nautilus(cfg) -> Tuple[Prior, List[str]]:
-    """
-    Build a Nautilus Prior from cfg.params and return (prior, free_param_names).
-    """
+    """Nautilus prior, and the parameter names."""
+    # Add the prior of each sampled parameter
     prior = Prior()
     param_names: List[str] = []
 
@@ -74,7 +66,7 @@ def build_prior_nautilus(cfg) -> Tuple[Prior, List[str]]:
         name = p.name
         dist = str(getattr(p, "dist", "")).lower()
         if not is_sampled(p):
-            continue        # fixed, or integrated inside the likelihood (likelihood_marginalise)
+            continue  # fixed or integrated out
 
         param_names.append(name)
 
@@ -97,14 +89,13 @@ def build_prior_nautilus(cfg) -> Tuple[Prior, List[str]]:
 
 def build_loglikelihood_nautilus(cfg, obs: dict, fm: Callable, param_names: List[str],
                                 vectorized: bool = False, batch_size: int = 32) -> Callable:
-    """
-    Build Nautilus log-likelihood callback: likelihood(theta_dict) -> float, or, with vectorized=True,
-    likelihood(dict of 1-D arrays) -> 1-D array, evaluated with a jitted vmap in chunks of batch_size.
-    """
+    """Log likelihood function for nautilus: one point, or with vectorized arrays of points in batches of batch_size."""
+    # Data and offsets
     y_obs = jnp.asarray(obs["y"])
 
     offset_param_names, offset_group_idx, has_offsets = _extract_offset_params(cfg, obs)
 
+    # Delta parameters
     delta_dict: Dict[str, float] = {}
     for p in cfg.params:
         if str(getattr(p, "dist", "")).lower() == "delta":
@@ -112,12 +103,14 @@ def build_loglikelihood_nautilus(cfg, obs: dict, fm: Callable, param_names: List
             if val is not None:
                 delta_dict[p.name] = float(val)
 
+    # Defaults of parameters that are not in the config
     jitter_key = jitter_param_name(getattr(getattr(cfg, "physics", None), "rt_scheme", None))
     OPTIONAL_DEFAULTS: Dict[str, float] = {jitter_key: -99.0}
     cfg_names = {p.name for p in cfg.params}
     optional_defaults_active = {k: v for k, v in OPTIONAL_DEFAULTS.items() if k not in cfg_names}
-    c_spec = c_marginal_spec(cfg, jitter_key)     # None unless the jitter has `marginalise: true`
-    o_spec = offset_marginal_spec(cfg, obs)       # None unless an offset has `marginalise: true | analytic`
+    c_spec = c_marginal_spec(cfg, jitter_key)  # integrated out, else None
+    o_spec = offset_marginal_spec(cfg, obs)  # integrated out, else None
+    # Parameters that are integrated out
     if c_spec is not None:
         print(f"[Nautilus] {c_spec.name} ({c_spec.model} jitter) marginalised on a {c_spec.c_grid.size}-point grid over "
               f"[{c_spec.low:g}, {c_spec.high:g}] (not sampled)")
@@ -125,6 +118,7 @@ def build_loglikelihood_nautilus(cfg, obs: dict, fm: Callable, param_names: List
         print(f"[Nautilus] offsets {', '.join(o_spec.names)} marginalised analytically (not sampled)")
 
     def _dict_to_theta_dict(theta_in: Dict[str, Any]) -> Dict[str, jnp.ndarray]:
+        """Add the fixed parameters, defaults and offsets."""
         dtype = y_obs.dtype
         d = {name: jnp.asarray(theta_in[name], dtype=dtype) for name in param_names}
         for k, v in delta_dict.items():
@@ -136,6 +130,7 @@ def build_loglikelihood_nautilus(cfg, obs: dict, fm: Callable, param_names: List
             d[OFFSET_VECTOR_KEY] = jnp.stack([d[name] for name in offset_param_names])
         return d
 
+    # Likelihood
     data_loglike = make_data_loglike(obs, jitter_key=jitter_key, offset_group_idx=offset_group_idx,
                                      has_offsets=has_offsets, c_spec=c_spec, o_spec=o_spec)
 
@@ -143,11 +138,13 @@ def build_loglikelihood_nautilus(cfg, obs: dict, fm: Callable, param_names: List
     def _loglike_jax(theta_map: Dict[str, jnp.ndarray], runtime) -> jnp.ndarray:
         return data_loglike(bind_runtime(fm, runtime)(theta_map), theta_map)
 
+    # Arrays of the forward model
     runtime_args = runtime_args_of(fm)
 
     def loglike_jax(theta_map):
         return _loglike_jax(theta_map, runtime_args)
 
+    # Compile the likelihood
     theta0 = _prior_center_theta0(cfg, param_names)
     theta0_map = {name: jnp.asarray(theta0[i], dtype=y_obs.dtype) for i, name in enumerate(param_names)}
     theta0_map.update({k: jnp.asarray(v, dtype=y_obs.dtype) for k, v in delta_dict.items()})
@@ -157,23 +154,25 @@ def build_loglikelihood_nautilus(cfg, obs: dict, fm: Callable, param_names: List
     _ = float(loglike_jax(theta0_map))
 
     if vectorized:
-        # Nautilus passes a dict of 1-D arrays (one entry per point). Evaluate in fixed-size, padded chunks with a
-        # jitted vmap, so the model compiles once whatever the batch length.
+        # Batches of one size, so that the model compiles once
         _loglike_batch = jax.jit(jax.vmap(_loglike_jax, in_axes=(0, None)))
         chunk = int(batch_size)
 
         def loglikelihood_batch(theta_dict: Dict[str, Any]) -> np.ndarray:
+            """Log-likelihood of many points."""
             n = int(np.shape(theta_dict[param_names[0]])[0])
             out = np.empty(n, dtype=np.float64)
             for start in range(0, n, chunk):
                 stop = min(start + chunk, n)
                 m = stop - start
+                # Fill the last batch by repeating the last point
                 rows = {}
                 for name in param_names:
                     a = np.asarray(theta_dict[name][start:stop], dtype=np.float64)
                     if m < chunk:
                         a = np.concatenate([a, np.repeat(a[-1:], chunk - m)])
                     rows[name] = a
+                # Add the fixed parameters, defaults and offsets
                 d = {name: jnp.asarray(rows[name], dtype=y_obs.dtype) for name in param_names}
                 for k, v in delta_dict.items():
                     d[k] = jnp.full((chunk,), v, dtype=y_obs.dtype)
@@ -182,15 +181,17 @@ def build_loglikelihood_nautilus(cfg, obs: dict, fm: Callable, param_names: List
                         d[k] = jnp.full((chunk,), v, dtype=y_obs.dtype)
                 if has_offsets:
                     d[OFFSET_VECTOR_KEY] = jnp.stack([d[name] for name in offset_param_names], axis=-1)
+                # Keep the real points only
                 out[start:stop] = np.asarray(_loglike_batch(d, runtime_args))[:m]
             out[~np.isfinite(out)] = LOG_FLOOR
             return out
 
-        # Compile the batched likelihood now, so the first sampler call is not counted as sampling time.
+        # Compile the likelihood
         _ = loglikelihood_batch({name: np.full(1, theta0[i]) for i, name in enumerate(param_names)})
         return loglikelihood_batch
 
     def loglikelihood(theta_dict: Dict[str, Any]) -> float:
+        """Log-likelihood of one point, with a floor for failed models."""
         theta_map = _dict_to_theta_dict(theta_dict)
         val = float(loglike_jax(theta_map))
         if not np.isfinite(val):
@@ -206,27 +207,27 @@ def run_nested_nautilus(
     fm: Callable,
     exp_dir: Path,
 ) -> Tuple[Dict[str, np.ndarray], Dict[str, Any]]:
-    """
-    Run Nautilus nested sampling and return (samples_dict, evidence_info).
-    """
+    """Run nautilus, returns the samples and the evidence."""
     if not NAUTILUS_AVAILABLE:
         raise ImportError("Nautilus is not installed. Install with: pip install nautilus-sampler")
 
+    # Settings
     ncfg = getattr(cfg.sampling, "nautilus", None)
     if ncfg is None:
         raise ValueError("Missing cfg.sampling.nautilus configuration.")
 
     exp_dir.mkdir(parents=True, exist_ok=True)
 
+    # Prior and likelihood
     prior, param_names = build_prior_nautilus(cfg)
     vectorized = bool(getattr(ncfg, "vectorized", False))
-    # CPU worker processes for nautilus' own work (network training, sampling the bounds). The likelihood always
-    # stays in this process (GPU), so the pool is passed as (likelihood pool, sampler pool) = (None, n).
+    # CPU processes for the sampler only, the likelihood stays in this process
     pool_sampler = getattr(ncfg, "pool", None)
     pool_sampler = int(pool_sampler) if pool_sampler not in (None, 0, 1) else None
     batch_size = int(getattr(ncfg, "batch_size", None) or 32)
     loglike_fn = build_loglikelihood_nautilus(cfg, obs, fm, param_names, vectorized=vectorized, batch_size=batch_size)
 
+    # Live points and neural networks
     n_live = int(getattr(ncfg, "n_live", 1000))
     n_update = getattr(ncfg, "n_update", None)
     if n_update is not None:
@@ -246,6 +247,7 @@ def run_nested_nautilus(
     resume = bool(getattr(ncfg, "resume", False))
     verbose = bool(getattr(ncfg, "verbose", True))
 
+    # When to stop
     f_live = float(getattr(ncfg, "f_live", 0.01))
     n_shell = int(getattr(ncfg, "n_shell", 1))
     n_eff = getattr(ncfg, "n_eff", None)
@@ -260,6 +262,7 @@ def run_nested_nautilus(
         timeout = float(timeout)
     equal_weight = bool(getattr(ncfg, "equal_weight", True))
 
+    # Checkpoint file
     if filepath is None:
         filepath_use = str(exp_dir / "nautilus_checkpoint.hdf5")
     else:
@@ -269,6 +272,7 @@ def run_nested_nautilus(
         filepath_use = str(filepath_path)
     Path(filepath_use).parent.mkdir(parents=True, exist_ok=True)
 
+    # Print the settings
     print(f"[Nautilus] Running nested sampling...")
     print(f"[Nautilus] Free parameters: {len(param_names)}")
     print(f"[Nautilus] Parameter names: {param_names}")
@@ -280,6 +284,7 @@ def run_nested_nautilus(
     print(f"[Nautilus] vectorized: {vectorized}" + (f" (batch_size {batch_size}, n_batch {n_batch})" if vectorized else ""))
     print(f"[Nautilus] sampler pool: {pool_sampler or 'none (single process)'}")
 
+    # Set up the sampler, from the checkpoint if resume is true
     sampler_kwargs: Dict[str, Any] = dict(
         prior=prior,
         likelihood=loglike_fn,
@@ -300,14 +305,15 @@ def run_nested_nautilus(
     try:
         sampler = Sampler(**sampler_kwargs)
     except TypeError:
-        # Compatibility fallback for versions without pass_dict.
+        # Older versions without pass_dict
         sampler_kwargs.pop("pass_dict", None)
         sampler = Sampler(**sampler_kwargs)
-    # Calls in the loaded checkpoint (> 0 only if one was loaded)
+    # Likelihood calls in the checkpoint
     n_like_resumed = int(getattr(sampler, "n_like", 0) or 0)
     resumed = bool(resume and checkpoint_existed and n_like_resumed > 0)
     print(f"[Nautilus] {'resumed from checkpoint at ' + format(n_like_resumed, ',') + ' calls' if resumed else 'fresh start'}")
 
+    # Run
     run_kwargs: Dict[str, Any] = dict(
         f_live=f_live,
         n_shell=n_shell,
@@ -323,10 +329,8 @@ def run_nested_nautilus(
 
     _ = sampler.run(**run_kwargs)
 
-    # Extract posterior samples. nautilus' equal-weight output keeps each point with probability
-    # w / max(w), i.e. ~sum(w) / max(w) samples, which one heavy point can collapse to a few hundred
-    # even at n_eff ~ 1e4. equal_weight_boost (default: n_eff / that count) resamples to ~n_eff
-    # equal-weight samples (with repeats), as dynesty's resample_equal does.
+    # Nautilus keeps a point with probability w / max(w), which can leave few samples. The boost resamples to about
+    # n_eff samples, with repeats
     post_kwargs: Dict[str, Any] = {}
     if equal_weight:
         _, log_w_all, _ = sampler.posterior(equal_weight=False)
@@ -337,9 +341,10 @@ def run_nested_nautilus(
         print(f"[Nautilus] equal-weight resampling: boost {boost:.1f} (~{n_plain * boost:.0f} samples, "
               f"n_eff {float(sampler.n_eff):.0f})")
     try:
+        # Posterior samples
         points, log_w, log_l = sampler.posterior(return_as_dict=True, equal_weight=equal_weight, **post_kwargs)
     except TypeError:
-        # Compatibility fallback for older versions lacking return_as_dict.
+        # Older versions without return_as_dict
         points, log_w, log_l = sampler.posterior(equal_weight=equal_weight)
         if not isinstance(points, dict):
             arr = np.asarray(points, dtype=np.float64)
@@ -347,22 +352,24 @@ def run_nested_nautilus(
 
     n_samples = len(next(iter(points.values()))) if len(points) > 0 else 0
 
+    # Samples as a dictionary
     samples_dict: Dict[str, np.ndarray] = {}
     for name in param_names:
         samples_dict[name] = np.asarray(points[name], dtype=np.float64)
 
-    # Add fixed/delta parameters
+    # Delta parameters
     for p in cfg.params:
         if str(getattr(p, "dist", "")).lower() == "delta":
             val = getattr(p, "value", getattr(p, "init", None))
             if val is not None:
                 samples_dict[p.name] = np.full((n_samples,), float(val), dtype=np.float64)
 
-    # Add optional defaults if active
+    # Defaults
     cfg_names = {p.name for p in cfg.params}
     if "c" not in cfg_names and "c" not in samples_dict:
         samples_dict["c"] = np.full((n_samples,), -99.0, dtype=np.float64)
 
+    # Evidence
     evidence_info: Dict[str, Any] = {
         "logZ": float(getattr(sampler, "log_z", np.nan)),
         "logZ_err": np.nan,
@@ -375,8 +382,8 @@ def run_nested_nautilus(
         "n_shell": n_shell,
         "checkpoint_file": filepath_use,
         "resume_requested": resume,
-        "resumed": resumed,                   # checkpoint loaded
-        "n_like_resumed": n_like_resumed,     # calls in checkpoint (included in n_like)
+        "resumed": resumed,  # checkpoint loaded
+        "n_like_resumed": n_like_resumed,  # calls in the checkpoint, included in n_like
     }
 
     if verbose:

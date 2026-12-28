@@ -1,17 +1,5 @@
 #!/usr/bin/env python3
-"""
-posterior_corner.py
-====================
-
-Overview:
-    Generate a corner-style plot (pairwise marginalized posterior) from an
-    ArviZ InferenceData NetCDF file produced by the retrieval pipeline.
-
-Sections to complete:
-    - Usage
-    - Key Functions
-    - Notes
-"""
+"""Corner plot from posterior.nc."""
 
 from __future__ import annotations
 
@@ -28,11 +16,7 @@ import yaml
 
 
 def _infer_scalar_params(data_vars: Iterable) -> List[str]:
-    """
-    Return parameter names that are scalar (chain/draw only) to keep the
-    corner plot manageable. Higher-dimensional parameters can be selected
-    manually via --params if desired.
-    """
+    """Names of the scalar parameters."""
     scalar_names: List[str] = []
     for name, var in data_vars.items():
         dims = tuple(var.dims)
@@ -43,13 +27,13 @@ def _infer_scalar_params(data_vars: Iterable) -> List[str]:
     return scalar_names
 
 
-# Derived parameters that can be computed from posterior samples
+# Derived parameters
 DERIVED_PARAMS = {"sqrt_f_p"}
 
 
 def _resolve_var_names(posterior_ds, requested: Sequence[str] | None) -> List[str]:
     if requested:
-        # Allow derived parameters in requested list
+        # Derived parameters are allowed
         missing = [v for v in requested if v not in posterior_ds.data_vars and v not in DERIVED_PARAMS]
         if missing:
             raise KeyError(f"Variables not found in posterior: {missing}")
@@ -64,7 +48,7 @@ def _resolve_var_names(posterior_ds, requested: Sequence[str] | None) -> List[st
 
 
 def _flatten_param(arr: np.ndarray) -> np.ndarray:
-    """Flatten (chain, draw[, ...]) arrays to a 1D vector."""
+    """Flatten (chain, draw[, ...]) to (N,)."""
     if arr.ndim == 1:
         return arr
     if arr.ndim == 2:
@@ -73,7 +57,7 @@ def _flatten_param(arr: np.ndarray) -> np.ndarray:
         tail = int(np.prod(arr.shape[2:]))
         if tail == 1:
             return arr.reshape(-1)
-        # Collapse extra dims, take first component for sanity
+        # First component
         reshaped = arr.reshape(arr.shape[0], arr.shape[1], tail)
         return reshaped[..., 0].reshape(-1)
     raise ValueError(f"Unsupported parameter shape {arr.shape}")
@@ -83,13 +67,7 @@ def _compute_derived_param(
     posterior_ds,
     name: str,
 ) -> np.ndarray | None:
-    """Compute derived parameters from posterior samples.
-
-    Supported derived parameters:
-        - sqrt_f_p: sqrt(f_p), radius proxy when f_p = (R_p/R_jup)^2
-
-    Returns None if name is not a derived parameter.
-    """
+    """Derived parameters: sqrt_f_p, the radius if f_p = (R_p/R_jup)^2. None for other names."""
     if name == "sqrt_f_p":
         if "f_p" not in posterior_ds.data_vars:
             raise KeyError("Cannot compute 'sqrt_f_p': 'f_p' not in posterior.")
@@ -103,9 +81,11 @@ def _build_sample_matrix(
     var_names: List[str],
     log_params: Set[str],
 ) -> np.ndarray:
+    """Samples of the plotted parameters, (n_samples, n_params)."""
     samples = []
+    # One column for each parameter
     for name in var_names:
-        # Check for derived parameters first
+        # Derived parameters
         derived = _compute_derived_param(posterior_ds, name)
         if derived is not None:
             vec = derived
@@ -210,27 +190,24 @@ def _update_histogram_quantile_styles(
     fig: plt.Figure,
     quantiles: Sequence[float],
 ) -> None:
-    """
-    Update the linestyles of quantile markers in diagonal histograms.
-    Dashed for median, dotted for credible intervals.
-    """
+    """Line styles of the quantiles: dashed for the median, dotted for the credible interval."""
     n_params = int(np.sqrt(len(fig.axes)))
     try:
         axes = np.array(fig.axes).reshape(n_params, n_params)
     except ValueError:
         return
 
+    # Panels on the diagonal
     for idx in range(n_params):
         ax = axes[idx, idx]
-        # Find vertical lines (quantile markers) in the histogram
+        # Quantile lines of the histogram
         for line in ax.get_lines():
             x_data = line.get_xdata()
-            if len(x_data) == 2 and x_data[0] == x_data[1]:  # Vertical line
+            if len(x_data) == 2 and x_data[0] == x_data[1]:  # vertical line
                 x_val = x_data[0]
-                # Check which quantile this line represents
+                # Quantile of the line
                 for q in quantiles:
-                    # The line might be slightly off due to binning, but should be close
-                    # We'll change style based on whether it's near the median
+                    # Median if close to it
                     if np.isclose(q, 0.5, atol=0.01):
                         line.set_linestyle("--")
                     else:
@@ -238,64 +215,55 @@ def _update_histogram_quantile_styles(
 
 
 def _rasterize_scatter_points(fig: plt.Figure, n_params: int) -> None:
-    """
-    Apply rasterization to scatter points in off-diagonal panels to reduce PDF file size.
-    Note: corner.py already sets rasterized=True by default, but we ensure it here.
-    """
+    """Rasterise the scatter points, for smaller PDF files."""
     try:
         axes = np.array(fig.axes).reshape(n_params, n_params)
     except ValueError:
         print("[posterior_corner] Could not reshape axes grid for point rasterization.")
         return
 
+    # Panels off the diagonal
     for i in range(n_params):
         for j in range(n_params):
             if i == j:
-                # Skip diagonal (1D histograms/KDEs)
+                # Skip the diagonal
                 continue
             if j > i:
-                # Skip upper triangle (not used by corner)
+                # Skip the upper triangle
                 continue
             ax = axes[i, j]
-            # Rasterize all line2d objects (scatter points plotted with 'o' marker)
+            # Scatter points
             for line in ax.get_lines():
                 line.set_rasterized(True)
 
 
 def _rasterize_density_plots(fig: plt.Figure, n_params: int) -> None:
-    """
-    Apply rasterization to density plots (2D histograms/contours) in off-diagonal panels
-    to reduce PDF file size.
-
-    Note: Contour lines (QuadContourSet) cannot be rasterized and will remain as vectors,
-    which is fine since they're efficient. We only rasterize PathCollections and images.
-    """
+    """Rasterise the density plots, for smaller PDF files. Contour lines stay as vectors."""
     try:
         axes = np.array(fig.axes).reshape(n_params, n_params)
     except ValueError:
         print("[posterior_corner] Could not reshape axes grid for rasterization.")
         return
 
+    # Panels off the diagonal
     for i in range(n_params):
         for j in range(n_params):
             if i == j:
-                # Skip diagonal (1D histograms/KDEs)
+                # Skip the diagonal
                 continue
             if j > i:
-                # Skip upper triangle (not used by corner)
+                # Skip the upper triangle
                 continue
             ax = axes[i, j]
-            # Rasterize PathCollections (filled regions, hexbins, etc.)
-            # but skip QuadContourSets (contour lines) which can't be rasterized
+            # Filled regions, contour lines cannot be rasterised
             for collection in ax.collections:
-                # Check if it's a rasterizable collection type
                 collection_type = type(collection).__name__
                 if collection_type != 'QuadContourSet':
                     try:
                         collection.set_rasterized(True)
                     except (AttributeError, ValueError):
-                        pass  # Silently skip non-rasterizable collections
-            # Rasterize images (if any 2D histograms are shown as images)
+                        pass  # cannot be rasterised
+            # Images
             for image in ax.images:
                 image.set_rasterized(True)
 
@@ -306,9 +274,7 @@ def _replace_diag_with_kde(
     quantiles: Sequence[float],
     color: str,
 ) -> None:
-    """
-    Swap the diagonal histograms for KDE curves while retaining quantile markers.
-    """
+    """Replace the histograms by KDE curves."""
     n_params = samples.shape[1]
     try:
         axes = np.array(fig.axes).reshape(n_params, n_params)
@@ -316,6 +282,7 @@ def _replace_diag_with_kde(
         print("[posterior_corner] Could not reshape axes grid for KDE replacement.")
         return
 
+    # Panels on the diagonal
     for idx in range(n_params):
         ax = axes[idx, idx]
         xlabel = ax.get_xlabel()
@@ -329,13 +296,14 @@ def _replace_diag_with_kde(
             alpha=0.25,
             bw_adjust=1.0,
         )
+        # Lines at the quantiles
         for q in quantiles:
             val = np.quantile(samples[:, idx], q)
-            # Use dashed line for median (0.5), dotted for credible intervals
+            # Dashed for the median, dotted for the credible interval
             linestyle = "--" if np.isclose(q, 0.5) else ":"
             ax.axvline(val, color=color, linestyle=linestyle, linewidth=1.0, alpha=0.9)
 
-        # Compute and add title with median and credible intervals
+        # Title with the median and credible interval
         if len(quantiles) >= 3:
             q_low, q_mid, q_high = np.quantile(samples[:, idx], [quantiles[0], quantiles[1], quantiles[2]])
             title = f"${q_mid:.3f}^{{+{q_high - q_mid:.3f}}}_{{-{q_mid - q_low:.3f}}}$"
@@ -352,7 +320,7 @@ def plot_corner(
     posterior_path: Path,
     params: Sequence[str] | None = None,
     outname: str = "posterior_corner",
-    quantiles: Sequence[float] = (0.1585, 0.5, 0.8415),  # 1σ for 1D Gaussian: 0.5 ± 0.341
+    quantiles: Sequence[float] = (0.1585, 0.5, 0.8415),  # 1 sigma
     config_path: Path | None = None,
     extra_log_params: Sequence[str] | None = None,
     label_map_path: Path | None = None,
@@ -362,23 +330,26 @@ def plot_corner(
     rasterize_points: bool = True,
     rasterize_density: bool = True,
 ) -> Path:
-    """
-    Load posterior.nc, select variables, and save a classic corner plot with
-    histograms, scatter points, and density contours.
+    """Make the corner plot.
 
-    Args:
-        rasterize_points: If True (default), rasterize scatter points to reduce PDF file size.
-        rasterize_density: If True (default), rasterize 2D density plots/contours to reduce PDF file size.
+    Parameters
+    ----------
+    rasterize_points : bool
+        Rasterise the scatter points.
+    rasterize_density : bool
+        Rasterise the density plots.
     """
+    # Posterior samples
     if not posterior_path.exists():
         raise FileNotFoundError(f"Could not find posterior file: {posterior_path}")
 
     idata = az.from_netcdf(posterior_path)
     posterior_ds = idata.posterior
 
-    # --- choose variables ---
+    # Parameters to plot
     var_names = _resolve_var_names(posterior_ds, params)
 
+    # Config and labels
     if config_path is None:
         default_cfg = posterior_path.parent / "retrieval_config.yaml"
         config_path = default_cfg if default_cfg.exists() else None
@@ -389,11 +360,12 @@ def plot_corner(
         label_map_path = default_label_yaml if default_label_yaml.exists() else None
     corner_cfg = _load_corner_config(label_map_path)
 
-    # Inject derived params that appear in the label map but aren't sampled variables
+    # Derived parameters in the label map
     for dp in DERIVED_PARAMS:
         if dp in corner_cfg and dp not in var_names:
             var_names.append(dp)
 
+    # Keep only the parameters with a label
     if enforce_label_map and corner_cfg:
         filtered = [name for name in var_names if name in corner_cfg]
         skipped = [name for name in var_names if name not in corner_cfg]
@@ -403,7 +375,7 @@ def plot_corner(
             raise ValueError("No variables remain after applying label-map filtering.")
         var_names = filtered
 
-    # plot_order from retrieval config + from corner_config.yaml
+    # Order from the config or corner_config.yaml
     order_map = _extract_plot_order(config_data, var_names)
     label_order_overrides = {
         name: cfg.get("order")
@@ -415,41 +387,40 @@ def plot_corner(
     if not var_names:
         raise ValueError("No parameters remain after applying plot_order filtering.")
 
-    # --- log10 handling ---
+    # log10
     log_params = _infer_log_params_from_config(config_data, var_names)
     if extra_log_params:
         log_params.update(extra_log_params)
     if log_params:
         print(f"[posterior_corner] Log-scaling parameters: {', '.join(sorted(log_params))}")
 
-    # --- sample matrix & labels ---
+    # Samples and labels
     samples = _build_sample_matrix(posterior_ds, var_names, log_params)
-    # Subsample to keep plots fast/lightweight.
+    # Random draws
     max_points = 5000
     if samples.shape[0] > max_points:
         rng = np.random.default_rng(0)
         idx = rng.choice(samples.shape[0], max_points, replace=False)
         samples = samples[idx]
 
+    # Labels
     labels = []
     for name in var_names:
         default_label = f"log10 {name}" if name in log_params else name
         labels.append(corner_cfg.get(name, {}).get("label", default_label))
     print(f"[posterior_corner] Plotting variables: {', '.join(labels)}")
 
-    # --- style & corner call ---
+    # Corner plot
     sns.set_theme(style="ticks", palette="colorblind")
     contour_color = sns.color_palette("colorblind", 1)[0]
     scatter_color = "#808080"
 
-    # Make contours visually strong
     contour_kwargs = {
         "colors": [contour_color],
         "linewidths": 1.6,
         "linestyles": "solid",
     }
 
-    # Slightly lighter scatter so contours stand out
     data_kwargs = {
         "alpha": 0.25,
         "ms": 2.0,
@@ -457,6 +428,7 @@ def plot_corner(
         "color": scatter_color,
     }
 
+    # Corner plot
     fig = corner.corner(
         samples,
         labels=labels,
@@ -466,10 +438,10 @@ def plot_corner(
         label_kwargs={"fontsize": 14, "labelpad": 8},
         title_kwargs={"fontsize": 14},
         plot_contours=True,
-        plot_density=True,   # <- explicit
+        plot_density=True,
         fill_contours=False,
         contour_kwargs=contour_kwargs,
-        # 2D Gaussian enclosed-probability levels for 1σ, 2σ, 3σ.
+        # 1, 2 and 3 sigma levels of a 2D Gaussian
         levels=[0.393, 0.864, 0.989],
         plot_datapoints=plot_points,
         data_kwargs=data_kwargs if plot_points else None,
@@ -482,23 +454,23 @@ def plot_corner(
     if fig is None:
         raise RuntimeError("corner.corner returned None; no plot generated.")
 
-    # Apply rasterization to reduce PDF file size
+    # Smaller PDF
     if rasterize_points:
         _rasterize_scatter_points(fig, len(var_names))
     if rasterize_density:
         _rasterize_density_plots(fig, len(var_names))
 
-    # Ensure bottom-row x-labels are set (sometimes corner hides one)
+    # x labels of the bottom row
     try:
         axes_grid = np.array(fig.axes).reshape(len(var_names), len(var_names))
-        # Uniform tick label size
+        # Tick label size
         for ax in axes_grid.flat:
             ax.tick_params(axis="both", labelsize=12)
         for col, lab in enumerate(labels):
             ax = axes_grid[-1, col]
             ax.set_xlabel(lab, fontsize=14, labelpad=8)
             ax.tick_params(axis="x", labelbottom=True)
-        # Explicitly set and keep the bottom-right (last parameter) label visible
+        # Label of the last parameter
         br_ax = axes_grid[-1, -1]
         br_ax.set_xlabel(labels[-1], fontsize=14, labelpad=8)
         br_ax.tick_params(axis="x", labelbottom=True)
@@ -520,18 +492,17 @@ def plot_corner(
     except ValueError:
         pass
 
-    # Update quantile line styles (dashed for median, dotted for bounds)
+    # Smooth curves on the diagonal
     if kde_diag:
         _replace_diag_with_kde(fig, samples, quantiles, contour_color)
     else:
         _update_histogram_quantile_styles(fig, quantiles)
 
-    # Tighten layout a bit
     fig.subplots_adjust(
         left=0.06, right=0.995, bottom=0.0525, top=0.985, wspace=0.04, hspace=0.04
     )
 
-    # Example of per-parameter axis tweaks (optional)
+    # Axis limits
     try:
         axes = np.array(fig.axes).reshape(len(var_names), len(var_names))
         if "R_p" in var_names:
@@ -544,9 +515,10 @@ def plot_corner(
             else:
                 diag_ax.set_xticklabels([])
     except ValueError:
-        # Not a square grid; just ignore
+        # Not a square grid
         pass
 
+    # Save the figure
     out_png = posterior_path.parent / f"{outname}.png"
     out_pdf = posterior_path.parent / f"{outname}.pdf"
     fig.savefig(out_png, dpi=200)
@@ -612,9 +584,11 @@ def main():
     )
     args = ap.parse_args()
 
+    # Paths
     posterior_path = Path(args.posterior).resolve()
     config_path = Path(args.config).resolve() if args.config else None
     label_map_path = Path(args.label_map).resolve() if args.label_map else None
+    # Plot
     plot_corner(
         posterior_path,
         params=args.params,

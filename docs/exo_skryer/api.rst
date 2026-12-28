@@ -2,10 +2,8 @@
 API
 ***
 
-This is the full API documentation for Exo_Skryer.
-
-Reference/API
-=============
+Exo Skryer
+==========
 
 .. automodapi:: exo_skryer.aux_functions
     :no-inheritance-diagram:

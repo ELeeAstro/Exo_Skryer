@@ -1,15 +1,9 @@
-"""Convert FastChem grids (.npz) and Mie optics grids (.h5) to .zarr.zip, verified bit-identical.
+"""Convert FastChem grids (.npz) and optics grids (.h5) to .zarr.zip.
 
     python convert_aux_to_zarr.py FILE [FILE ...] [--remove-original]
 
-- FastChem .npz: every array copied unchanged; the mixing-ratio cube gets one chunk per species
-  (the last axis), so a run reads only its species (~ms instead of ~2 s for the 5D grid).
-- Optics .h5: every dataset (with its path) and the file attributes copied unchanged.
-Strings are stored as fixed-width bytes (zarr v3); the readers decode them.
-Each output (<name>.zarr.zip next to the input) is re-read and compared with the input array by
-array (shape, dtype, values; strings compared as text). The input is removed only with
---remove-original and only if that check passes. Codec: Blosc lz4, clevel 1, shuffle.
-Loaders pick a .zarr.zip next to a configured .npz/.h5 automatically.
+Writes <name>.zarr.zip next to the input and checks it against the input. The input is only removed with
+--remove-original, if the check passes. The code reads a .zarr.zip next to a .npz or .h5 file automatically.
 """
 import argparse
 import os

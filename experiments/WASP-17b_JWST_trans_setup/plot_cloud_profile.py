@@ -1,25 +1,7 @@
 #!/usr/bin/env python3
-"""
-plot_cloud_profile.py
-=====================
+"""Plot the retrieved cloud profile q_c for the slab, f_sed or constant cloud scheme.
 
-Overview:
-    Plot the retrieved vertical cloud mass mixing ratio profile (q_c) for the
-    WASP-17b JWST transmission setup. The script reads posterior samples from
-    posterior.nc (ArviZ format), reconstructs the cloud profile for each draw
-    using the same equations as exo_skryer.vert_cloud, and summarizes the median
-    plus ±1σ (16th/84th) and ±2σ (2.5th/97.5th) envelopes versus pressure.
-
-    Supports multiple cloud profile types from vert_cloud.py:
-    - slab_profile: Uniform slab between P_top and P_bot
-    - f_sed (formerly exponential_decay_profile): power law in P with hard base cutoff
-    - const_profile: Constant q_c throughout atmosphere
-
-Usage:
-    python plot_cloud_profile.py \
-        --config retrieval_config.yaml \
-        --posterior posterior.nc \
-        --output cloud_profile.png
+    python plot_cloud_profile.py --config retrieval_config.yaml --posterior posterior.nc --output cloud_profile.png
 """
 
 from __future__ import annotations
@@ -33,7 +15,6 @@ import matplotlib.pyplot as plt
 import numpy as np
 import yaml
 
-# Local imports
 import sys
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -44,6 +25,7 @@ from exo_skryer.data_constants import bar  # noqa: E402
 
 
 def _parse_args() -> argparse.Namespace:
+    """Command line options."""
     parser = argparse.ArgumentParser(description="Plot vertical cloud profile quantiles.")
     parser.add_argument(
         "--config",
@@ -106,37 +88,30 @@ def _compute_slab_profiles(
     log10_dp_slab: np.ndarray,
     p_lay: np.ndarray,
 ) -> np.ndarray:
-    """Compute slab cloud profiles matching vert_cloud.slab_profile.
+    """q_c (n_draw, nlay) of the slab scheme.
 
     Parameters
     ----------
-    log10_q_c : (n_draw,)
-        Log10 cloud mass mixing ratio inside the slab.
-    log10_p_top_slab : (n_draw,)
-        Log10 pressure at top of slab in bar.
-    log10_dp_slab : (n_draw,)
-        Log10 pressure extent of slab (P_bot = P_top * 10^dp).
-    p_lay : (nlay,)
-        Layer pressures in dyne cm^-2.
-
-    Returns
-    -------
-    q_profiles : (n_draw, nlay)
-        Cloud mass mixing ratio profiles.
+    log10_q_c : array, shape (n_draw,)
+        log10 mass mixing ratio in the slab.
+    log10_p_top_slab : array, shape (n_draw,)
+        log10 pressure at the top of the slab [bar].
+    log10_dp_slab : array, shape (n_draw,)
+        log10 pressure range of the slab, P_bot = P_top * 10^dp.
+    p_lay : array, shape (nlay,)
+        Layer pressure [dyne cm-2].
     """
     q_c_slab = np.power(10.0, log10_q_c)  # (n_draw,)
 
-    # Slab boundaries in pressure (bars -> dyne cm^-2)
+    # Slab limits [dyne cm-2]
     P_top = np.power(10.0, log10_p_top_slab) * bar  # (n_draw,)
     P_bot = np.power(10.0, log10_p_top_slab + log10_dp_slab) * bar  # (n_draw,)
 
-    # Broadcast: p_lay (nlay,) vs P_top/P_bot (n_draw,)
-    # Result: (n_draw, nlay)
+    # (n_draw, nlay)
     p_lay_2d = p_lay[None, :]  # (1, nlay)
     P_top_2d = P_top[:, None]  # (n_draw, 1)
     P_bot_2d = P_bot[:, None]  # (n_draw, 1)
 
-    # Slab mask: 1 inside [P_top, P_bot], 0 outside
     slab_mask = (p_lay_2d >= P_top_2d) & (p_lay_2d <= P_bot_2d)
 
     q_profiles = q_c_slab[:, None] * slab_mask
@@ -149,37 +124,33 @@ def _compute_exponential_profiles(
     log10_p_base: np.ndarray,
     p_lay: np.ndarray,
 ) -> np.ndarray:
-    """Compute f_sed profiles matching vert_cloud.f_sed_profile (formerly exponential_decay_profile).
+    """q_c (n_draw, nlay) of the f_sed scheme.
 
     Parameters
     ----------
-    log10_q_c : (n_draw,)
-        Log10 cloud mass mixing ratio at base pressure.
-    log10_f_sed : (n_draw,)
-        Log10 pressure power-law exponent.
-    log10_p_base : (n_draw,)
-        Log10 base pressure in bar.
-    p_lay : (nlay,)
-        Layer pressures in dyne cm^-2.
-
-    Returns
-    -------
-    q_profiles : (n_draw, nlay)
-        Cloud mass mixing ratio profiles.
+    log10_q_c : array, shape (n_draw,)
+        log10 mass mixing ratio at the cloud base.
+    log10_f_sed : array, shape (n_draw,)
+        log10 power law exponent.
+    log10_p_base : array, shape (n_draw,)
+        log10 cloud base pressure [bar].
+    p_lay : array, shape (nlay,)
+        Layer pressure [dyne cm-2].
     """
+    # Cloud parameters
     q_c_0 = np.power(10.0, log10_q_c)  # (n_draw,)
     alpha = np.power(10.0, log10_f_sed)  # (n_draw,)
     p_base = np.power(10.0, log10_p_base) * bar  # (n_draw,)
 
+    # (n_draw, nlay)
     p_lay_2d = p_lay[None, :]  # (1, nlay)
     p_base_2d = np.maximum(p_base[:, None], 1e-30)  # (n_draw, 1)
     alpha_2d = alpha[:, None]  # (n_draw, 1)
     q_c_0_2d = q_c_0[:, None]  # (n_draw, 1)
 
-    # Hard cutoff: clouds only for P < P_base
+    # Cloud above the base only
     cloud_mask = p_lay_2d < p_base_2d
 
-    # Exponential profile
     q_c_profile = q_c_0_2d * (p_lay_2d / p_base_2d) ** alpha_2d
 
     q_profiles = np.where(cloud_mask, q_c_profile, 0.0)
@@ -190,19 +161,14 @@ def _compute_const_profiles(
     log10_q_c: np.ndarray,
     p_lay: np.ndarray,
 ) -> np.ndarray:
-    """Compute constant profiles matching vert_cloud.const_profile.
+    """q_c (n_draw, nlay) of the constant scheme.
 
     Parameters
     ----------
-    log10_q_c : (n_draw,)
-        Log10 cloud mass mixing ratio.
-    p_lay : (nlay,)
-        Layer pressures in dyne cm^-2.
-
-    Returns
-    -------
-    q_profiles : (n_draw, nlay)
-        Cloud mass mixing ratio profiles (constant at all layers).
+    log10_q_c : array, shape (n_draw,)
+        log10 mass mixing ratio.
+    p_lay : array, shape (nlay,)
+        Layer pressure [dyne cm-2].
     """
     q_c = np.power(10.0, log10_q_c)  # (n_draw,)
     nlay = len(p_lay)
@@ -214,6 +180,7 @@ def main() -> None:
     args = _parse_args()
     config_path = args.config.resolve()
     config_dir = config_path.parent
+    # Posterior samples
     posterior_path = args.posterior
     if not posterior_path.is_absolute():
         posterior_path = config_dir / posterior_path
@@ -223,10 +190,10 @@ def main() -> None:
 
     cfg = _load_yaml(config_path)
     params_lookup = _collect_param_defaults(cfg)
+    # Cloud scheme and pressure grid
     physics_cfg = cfg.get("physics", {})
     nlay = int(physics_cfg.get("nlay", 99))
 
-    # Get cloud profile type from config
     vert_cloud = physics_cfg.get("vert_cloud", "slab_profile")
     print(f"[plot_cloud_profile] Using vert_cloud model: {vert_cloud}")
 
@@ -238,7 +205,7 @@ def main() -> None:
 
     posterior = az.from_netcdf(posterior_path).posterior
 
-    # Compute profiles based on cloud model type
+    # Condensate profile of each draw
     if vert_cloud == "slab_profile":
         required = ["log_10_q_c", "log_10_p_top_slab", "log_10_dp_slab"]
         missing = [name for name in required if name not in posterior]
@@ -252,8 +219,7 @@ def main() -> None:
         q_profiles = _compute_slab_profiles(log10_q_c, log10_p_top_slab, log10_dp_slab, p_lay)
 
     elif vert_cloud in ("f_sed", "f_sed_profile", "exponential_decay_profile", "exponential", "exp_decay"):
-        # f_sed (formerly exponential_decay_profile): q_c0 (P/P_base)^f_sed above the base.
-        # Posteriors from before the rename store the exponent as log_10_alpha_cld.
+        # q_c = q_c0 (P/P_base)^f_sed, log_10_alpha_cld is the old parameter name
         exp_name = "log_10_f_sed" if "log_10_f_sed" in posterior else "log_10_alpha_cld"
         required = ["log_10_q_c", exp_name, "log_10_p_base"]
         missing = [name for name in required if name not in posterior]
@@ -282,18 +248,19 @@ def main() -> None:
     else:
         raise ValueError(f"Unknown vert_cloud model: {vert_cloud}")
 
-    # Compute quantiles
+    # Quantiles
     q16, q50, q84 = np.quantile(q_profiles, [0.16, 0.5, 0.84], axis=0)
     q025, q975 = np.quantile(q_profiles, [0.025, 0.975], axis=0)
 
     p_lay_bar = p_lay / bar
 
-    # Create plot
+    # Plot
     fig, ax = plt.subplots(figsize=(6, 6))
     ax.set_xscale("log")
     ax.set_yscale("log")
     ax.invert_yaxis()
 
+    # 1 and 2 sigma ranges
     ax.fill_betweenx(
         p_lay_bar,
         q025,
@@ -310,14 +277,17 @@ def main() -> None:
         alpha=0.35,
         label=r"$q_c$ ±1σ",
     )
+    # Median
     ax.plot(q50, p_lay_bar, color="tab:blue", linewidth=2.0, label=r"Median $q_c$")
 
+    # Axes
     ax.set_xlabel(r"Cloud mass mixing ratio $q_c$")
     ax.set_ylabel("Pressure [bar]")
     ax.set_title(f"WASP-17b Cloud Vertical Profile ({vert_cloud})")
     ax.legend()
     ax.grid(True, which="both", alpha=0.3)
 
+    # Save the figure
     output_path = args.output
     if not output_path.is_absolute():
         output_path = config_dir / output_path

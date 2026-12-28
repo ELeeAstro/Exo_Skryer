@@ -1,8 +1,7 @@
 """Equilibrium abundances from a trained Chemulator model.
 
-Vendored from Chemulator 1.0.1 (https://gitlab.com/enasedkin/chemulator, commit 153a4a0, MIT
-licence, see LICENSE in this directory). Changes from upstream: the default model is looked up
-in this package, and the model cache is keyed on the padding (see ``model.PAD_MULTIPLE``).
+Copied from Chemulator 1.0.1 (https://gitlab.com/enasedkin/chemulator, commit 153a4a0), MIT licence. Changes: the
+default model is in this package, and the loaded models depend on ``model.PAD_MULTIPLE``.
 """
 from functools import lru_cache
 from importlib.resources import files
@@ -13,7 +12,7 @@ import jax.numpy as jnp
 from . import model as _model
 from .model import Model, input_features, load_model, predict_log10
 
-DEFAULT_MODEL = "default.npz"   # in emulators/chemulator/models/
+DEFAULT_MODEL = "default.npz"  # in emulators/chemulator/models/
 
 
 @lru_cache(maxsize=8)
@@ -22,12 +21,12 @@ def _load_cached(path, pad_multiple):
 
 
 def default_model_path():
-    """Path of the model shipped with Exo Skryer."""
+    """Path of the bundled model."""
     return files(__package__) / "models" / DEFAULT_MODEL
 
 
 def get_model(model=None):
-    """Return a ``Model``: the packaged default, a file path, or an already loaded model."""
+    """Load a model: the bundled one, a file, or an already loaded one."""
     if isinstance(model, Model):
         return model
     if model is None:
@@ -43,38 +42,27 @@ def calculate_equilibrium_abundances(temperature, pressure, metallicity, c_to_o,
                                      clamp=True):
     """Equilibrium volume mixing ratios and mean molecular weight.
 
-    All inputs may be scalars or arrays of any broadcastable shape, for example a
-    temperature-pressure profile with one composition.
+    Inputs are scalars or arrays that can be broadcast together.
 
     Parameters
     ----------
     temperature : float or array
-        Temperature in K.
+        Temperature [K].
     pressure : float or array
-        Pressure in bar.
+        Pressure [bar].
     metallicity : float or array
-        [M/H] in dex (0 is solar).
+        [M/H] [dex].
     c_to_o, s_to_o, n_to_o : float or array
-        Absolute number ratios C/O, S/O and N/O (solar values are about 0.55,
-        0.027 and 0.14 for Asplund et al. 2009).
+        C/O, S/O and N/O number ratios.
     model : str, Path or Model, optional
-        Model file or loaded model. Defaults to the model bundled with Exo Skryer.
-    clamp : bool, default True
-        Replace inputs outside the valid ranges (``training_domain(model)``) by the
-        nearest valid value, so the result is that of the edge of the range. Beyond
-        a limit the result then no longer changes with that input (its derivative is
-        zero). With ``clamp=False`` the network extrapolates, which can give
-        unphysical results.
+        Model file or loaded model, default is the bundled model.
+    clamp : bool
+        Limit the inputs to the training range, the gradient is zero outside.
 
     Returns
     -------
     dict
-        Volume mixing ratio of each species (keys as in ``model.info["species"]``,
-        e.g. "H2O", "CO", "e-") and "MMW", the mean molecular weight in atomic mass
-        units. Mixing ratios are limited to the range [floor, 1], where the floor
-        (1e-30) is the smallest value the model was trained on.
-
-    The function uses JAX and can be used inside ``jax.jit`` and differentiated.
+        Volume mixing ratio of each species, from the floor (1e-30) to 1, and "MMW", the mean molecular weight [amu].
     """
     model = get_model(model)
     features = input_features(temperature, pressure, metallicity, c_to_o, s_to_o, n_to_o)
@@ -89,11 +77,7 @@ def calculate_equilibrium_abundances(temperature, pressure, metallicity, c_to_o,
 
 
 def training_domain(model=None):
-    """Input ranges covered by the training data, as physical quantities.
-
-    Returns a dict with (minimum, maximum) for temperature [K], pressure [bar],
-    metallicity [dex] and the C/O, S/O and N/O ratios.
-    """
+    """Range of the training data: temperature [K], pressure [bar], metallicity [dex], C/O, S/O and N/O."""
     bounds = get_model(model).info["bounds"]
     names = ("temperature", "pressure", "metallicity", "c_to_o", "s_to_o", "n_to_o")
     return {name: tuple(lo_hi) if name == "metallicity" else tuple(10.0 ** v for v in lo_hi)

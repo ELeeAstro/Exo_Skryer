@@ -1,13 +1,5 @@
 #!/usr/bin/env python3
-"""
-bestfit_chem.py
-===============
-
-Plot chemistry profiles (VMR vs pressure) at the median posterior parameters.
-
-This script is intentionally lightweight: it evaluates only the vertical
-structure and chemistry kernels (no radiative transfer / opacity convolution).
-"""
+"""Plot the VMR profiles at the median of the posterior."""
 
 from __future__ import annotations
 
@@ -40,6 +32,7 @@ def _read_cfg(path: Path):
 
 
 def _configure_runtime_from_cfg(cfg) -> None:
+    """Set the platform and memory options, before JAX starts."""
     runtime_cfg = getattr(cfg, "runtime", None)
     if runtime_cfg is None:
         return
@@ -101,12 +94,14 @@ def _median_params_from_posterior(cfg, posterior_ds) -> Dict[str, float]:
 
 
 def _build_param_draws_from_idata(cfg, posterior_ds):
-    """Return dict name->(N_total,) samples, filling fixed params with their constant value."""
+    """Samples (N,) of each parameter, delta parameters are constant."""
     params_cfg = getattr(cfg, "params", [])
     if "chain" not in posterior_ds.dims or "draw" not in posterior_ds.dims:
         raise ValueError("posterior.nc must have dims ('chain', 'draw').")
+    # Number of samples
     N_total = int(posterior_ds.sizes["chain"]) * int(posterior_ds.sizes["draw"])
     out: Dict[str, np.ndarray] = {}
+    # Samples of each parameter, fixed parameters as constant arrays
     for p in params_cfg:
         name = getattr(p, "name", None)
         if not name:
@@ -141,6 +136,7 @@ def _default_plot_species(vmr_lay: Dict[str, np.ndarray]) -> List[str]:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
+    # Options
     ap.add_argument("--config", required=True, help="Path to retrieval_config.yaml")
     ap.add_argument("--species", default=None, help="Comma-separated species list (default: config/all)")
     ap.add_argument("--outname", default="bestfit_chem", help="Output stem")
@@ -155,14 +151,16 @@ def main() -> None:
     cfg = _read_cfg(cfg_path)
     _configure_runtime_from_cfg(cfg)
 
-    # Import exo_skryer from repository root.
+    # Repository root, to import exo_skryer
     repo_root = (exp_dir / "../..").resolve()
     if str(repo_root) not in sys.path:
         sys.path.insert(0, str(repo_root))
 
+    # float64
     from jax import config as jax_config
     jax_config.update("jax_enable_x64", True)
 
+    # Exo Skryer, after the path is set
     from exo_skryer.data_constants import bar
     from exo_skryer import kernel_registry as KR
     from exo_skryer.build_chem import (
@@ -174,22 +172,25 @@ def main() -> None:
     )
     from exo_skryer.vert_mu import compute_mu
 
+    # Posterior samples
     posterior_path = exp_dir / "posterior.nc"
     if not posterior_path.exists():
         raise FileNotFoundError(f"Missing posterior file: {posterior_path}")
     posterior_ds = az.from_netcdf(posterior_path).posterior
 
     full_params = _median_params_from_posterior(cfg, posterior_ds)
+    # Pressure grid
     nlay = int(getattr(cfg.physics, "nlay", 99))
     p_bot = float(full_params["p_bot"])
     p_top = float(full_params["p_top"])
     p_lev, p_lay = _build_pressure_grid(nlay, p_bot, p_top, bar)
 
+    # T-p and chemistry schemes
     tp_name = getattr(cfg.physics, "vert_Tp", None) or getattr(cfg.physics, "vert_struct", None)
     Tp_kernel = KR.resolve(tp_name, KR.VERT_TP, "physics.vert_Tp")
     chemistry_kernel = KR.resolve(getattr(cfg.physics, "vert_chem", None), KR.VERT_CHEM, "physics.vert_chem")
 
-    # Initialize chemistry caches.
+    # Load the chemistry tables
     load_nasa9_if_needed(cfg, exp_dir)
     init_fastchem_grid_if_needed(cfg, exp_dir)
     init_element_potentials_if_needed(cfg, exp_dir)
@@ -203,9 +204,11 @@ def main() -> None:
     }
     chemistry_kernel, _trace_species = prepare_chemistry_kernel(cfg, chemistry_kernel, opacity_schemes)
 
+    # Profiles of the median parameters
     _T_lev, T_lay = Tp_kernel(p_lev, full_params)
     vmr_lay = chemistry_kernel(p_lay, T_lay, full_params, nlay)
 
+    # Species to plot
     requested_species = _parse_species_arg(args.species)
     if not requested_species:
         ep_cfg = getattr(cfg, "easychem_jax", None)
@@ -227,8 +230,9 @@ def main() -> None:
     p_bar = np.asarray(p_lay / bar)
     mu_lay = np.asarray(vmr_lay["__mu_lay__"]) if "__mu_lay__" in vmr_lay else np.asarray(compute_mu(vmr_lay))
 
-    # --- 1σ bands: sample posterior draws and evaluate chemistry for each ---
+    # 1 sigma bands from random draws
     param_draws, N_total = _build_param_draws_from_idata(cfg, posterior_ds)
+    # Random draws
     rng = np.random.default_rng(args.seed)
     max_s = args.max_samples
     if max_s > 0 and max_s < N_total:
@@ -237,6 +241,7 @@ def main() -> None:
         idx = np.arange(N_total)
     M = idx.size
 
+    # Chemistry of each draw
     vmr_samples: Dict[str, np.ndarray] = {sp: np.empty((M, nlay)) for sp in plot_species}
     mu_samples = np.empty((M, nlay))
 
@@ -250,6 +255,7 @@ def main() -> None:
         mu_k = np.asarray(vmr_k["__mu_lay__"]) if "__mu_lay__" in vmr_k else np.asarray(compute_mu(vmr_k))
         mu_samples[k] = mu_k
 
+    # 1 sigma ranges
     q1_lo, q1_hi = 0.15865525393145707, 0.8413447460685429
     vmr_q1_lo = {sp: np.quantile(vmr_samples[sp], q1_lo, axis=0) for sp in plot_species}
     vmr_q50   = {sp: np.quantile(vmr_samples[sp], 0.50,   axis=0) for sp in plot_species}
@@ -258,8 +264,9 @@ def main() -> None:
     mu_q50    = np.quantile(mu_samples, 0.50,   axis=0)
     mu_q1_hi  = np.quantile(mu_samples, q1_hi,  axis=0)
 
-    # --- VMR plot ---
+    # VMR
     palette = sns.color_palette("husl", len(plot_species))
+    # Plot the VMRs
     fig_vmr, ax_vmr = plt.subplots(figsize=(8.0, 6.0))
     for sp, color in zip(plot_species, palette):
         ax_vmr.fill_betweenx(p_bar, vmr_q1_lo[sp], vmr_q1_hi[sp],
@@ -277,7 +284,7 @@ def main() -> None:
     ax_vmr.legend(fontsize=8, ncol=2)
     fig_vmr.tight_layout()
 
-    # --- Mean molecular weight plot ---
+    # Mean molecular weight
     fig_mu, ax_mu = plt.subplots(figsize=(7.0, 6.0))
     ax_mu.fill_betweenx(p_bar, mu_q1_lo, mu_q1_hi, color="black", alpha=0.20)
     ax_mu.plot(mu_q50, p_bar, lw=2.0, color="black")
@@ -289,6 +296,7 @@ def main() -> None:
     ax_mu.grid(True, alpha=0.25)
     fig_mu.tight_layout()
 
+    # Save the figures and data
     out_vmr_png = exp_dir / f"{args.outname}_vmr.png"
     out_vmr_pdf = exp_dir / f"{args.outname}_vmr.pdf"
     out_mu_png = exp_dir / f"{args.outname}_mu.png"

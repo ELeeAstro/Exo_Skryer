@@ -1,12 +1,10 @@
 data:
-
   obs: None
   obs_east: None
   obs_west: None
   stellar: None
 
 physics:
-
   nlay: 99
 
   vert_Tp: Modified_Milne
@@ -29,7 +27,6 @@ physics:
   refraction: None
 
 opac:
-
   wl_master: ../../opac_data/ck/wl_ck_R250.txt
   full_grid: True
   ck: True
@@ -52,8 +49,7 @@ opac:
   cloud: None
 
 params:
-
-  # System parameters (R_s = 0 for brown dwarf, D = distance in parsecs)
+  # System parameters, R_s is not used for a brown dwarf, D is the distance [pc]
   - { name: R_s,          dist: delta, value: 0.0,    transform: identity, init: 0.0 }
   - { name: D,            dist: delta, value: 10.0,   transform: identity, init: 10.0 }
   - { name: p_bot,        dist: delta, value: 1000.0, transform: identity, init: 1000.0 }
@@ -62,19 +58,19 @@ params:
   - { name: R_p,          dist: delta, value: 1.0,    transform: identity, init: 1.0 }
   - { name: s_dilute,     dist: delta, value: 1.0,    transform: identity, init: 1.0 }
 
-  # Brown dwarf physical parameters
+  # Brown dwarf
   - { name: log_10_f_p,  dist: delta, value: 0.0,    transform: identity, init: 0.0 }
-  - { name: log_10_g,     dist: delta, value: 4.87,   transform: identity, init: 4.87 }  # M_p needs gravity; 4.87 gives R ~ 1 R_jup at 30 M_jup
+  - { name: log_10_g,     dist: delta, value: 4.87,   transform: identity, init: 4.87 }
   - { name: M_p,  dist: delta, value: 30.0,   transform: identity, init: 30.0 }
 
-  # Modified Milne T-P profile parameters
+  # T-p profile (modified_milne)
   - { name: T_ratio,      dist: delta, value: 0.5,    transform: identity, init: 0.5 }
   - { name: T_int,        dist: delta, value: 1000.0, transform: identity, init: 1000.0 }
   - { name: log_10_k_ir,  dist: delta, value: -1.0,   transform: identity, init: -1.0 }
   - { name: log_10_p_t,   dist: delta, value: 0.0,    transform: identity, init: 0.0 }
   - { name: beta,         dist: delta, value: 0.5,    transform: identity, init: 0.5 }
 
-  # Gas abundances (log10 VMR)
+  # Chemistry (log10 VMR)
   - { name: log_10_f_H2O, dist: delta, value: -3.0, transform: identity, init: -3.0 }
   - { name: log_10_f_CO,  dist: delta, value: -5.0, transform: identity, init: -5.0 }
   - { name: log_10_f_CH4, dist: delta, value: -3.0, transform: identity, init: -3.0 }
@@ -83,6 +79,6 @@ params:
   - { name: log_10_f_K,   dist: delta, value: -6.0, transform: identity, init: -6.0 }
 
 runtime:
-  platform: cpu                 # cpu | cuda | rocm (GPU: pixi run -e cuda / -e rocm)
+  platform: cpu  # cpu | cuda | rocm
   cuda_visible_devices: 0
   threads: 1

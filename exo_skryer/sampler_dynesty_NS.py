@@ -1,15 +1,4 @@
-"""
-sampler_dynesty_NS.py
-=====================
-
-Dynesty nested sampling driver with JAX forward model integration.
-
-Key points:
-- Prior transform: unit cube -> physical params (no redundant "logit" handling)
-- Gaussian likelihood + jitter (consistent with other samplers)
-- Log-likelihood is JAX-jitted on-device; single host sync per call
-- Delta parameters and optional defaults injected consistently
-"""
+"""Dynesty nested sampling."""
 
 from __future__ import annotations
 from typing import Dict, Any, Tuple, List, Callable
@@ -42,14 +31,12 @@ __all__ = [
     "run_nested_dynesty",
 ]
 
-
-
-
-_extract_offset_params = extract_offset_params   # shared: exo_skryer.likelihood
+_extract_offset_params = extract_offset_params
 
 
 def _prior_center_theta0(cfg, param_names: List[str]) -> np.ndarray:
-    """Compute prior-centered initial point for warmup compilation."""
+    """Middle of the prior, used to compile the likelihood."""
+    # Centre of each prior
     theta0 = np.zeros((len(param_names),), dtype=np.float64)
     name_to_param = {p.name: p for p in cfg.params}
     for i, name in enumerate(param_names):
@@ -73,7 +60,8 @@ def _build_offset_pack_arrays(
     delta_dict: Dict[str, float],
     optional_defaults_active: Dict[str, float],
 ) -> Tuple[jnp.ndarray, jnp.ndarray]:
-    """Precompute sampled/fixed offset metadata for packed offset lookup."""
+    """Index in the sampled parameters (-1 if fixed) and fixed value of each offset."""
+    # Index of each offset in the sampled parameters, or its fixed value
     name_to_idx = {name: i for i, name in enumerate(param_names)}
     sample_indices = []
     fixed_values = []
@@ -92,19 +80,8 @@ def _build_offset_pack_arrays(
 
 
 def build_prior_transform_dynesty(cfg) -> Tuple[Callable[[np.ndarray], np.ndarray], List[str]]:
-    """
-    Build Dynesty prior transform from cfg.params.
-
-    Supports:
-      - uniform(low, high)
-      - normal(mu, sigma)
-      - lognormal(mu, sigma) where underlying normal is N(mu, sigma)
-      - delta parameters are excluded (handled separately)
-
-    Returns:
-      prior_transform(u)->theta, param_names
-    """
-    from scipy.special import ndtri  # inverse standard normal CDF
+    """Prior transform from the unit cube, for uniform, normal and lognormal priors, and the parameter names."""
+    from scipy.special import ndtri  # inverse normal CDF
 
     params_cfg = [p for p in cfg.params if is_sampled(p)]
     param_names = [p.name for p in params_cfg]
@@ -112,17 +89,17 @@ def build_prior_transform_dynesty(cfg) -> Tuple[Callable[[np.ndarray], np.ndarra
     def prior_transform(u: np.ndarray) -> np.ndarray:
         theta = np.empty_like(u, dtype=np.float64)
 
-        # Avoid ndtri(0/1) -> +/- inf
+        # Avoid infinite ndtri
         eps = 1e-300
         u = np.clip(u, eps, 1.0 - eps)
 
+        # Transform each parameter
         for i, p in enumerate(params_cfg):
             dist_name = str(getattr(p, "dist", "")).lower()
 
             if dist_name == "uniform":
                 low = float(getattr(p, "low"))
                 high = float(getattr(p, "high"))
-                # NOTE: dynesty already samples u ~ Uniform(0,1). Any "logit" field is irrelevant here.
                 theta[i] = low + u[i] * (high - low)
 
             elif dist_name in ("gaussian", "normal"):
@@ -144,20 +121,10 @@ def build_prior_transform_dynesty(cfg) -> Tuple[Callable[[np.ndarray], np.ndarra
 
 
 def build_loglikelihood_dynesty(cfg, obs: dict, fm: Callable, param_names: List[str]) -> Callable[[np.ndarray], float]:
-    """
-    Build Dynesty log-likelihood function that wraps a JAX-jitted loglike.
-
-    Implements Gaussian + jitter model:
-      - residual r = y_obs - mu
-      - inflate via sigma_jit^2 = 10^(2c) (c in log10 space)
-      - reject NaNs/Infs via -inf on device, and return LOG_FLOOR on host
-      - supports instrument offset parameters (offset_<group> in ppm)
-    """
-
-    # Extract offset parameters
+    """Log likelihood function for dynesty."""
     offset_param_names, offset_group_idx, has_offsets = _extract_offset_params(cfg, obs)
 
-    # Collect delta params once
+    # Delta parameters
     delta_dict: Dict[str, float] = {}
     for p in cfg.params:
         if str(getattr(p, "dist", "")).lower() == "delta":
@@ -165,25 +132,23 @@ def build_loglikelihood_dynesty(cfg, obs: dict, fm: Callable, param_names: List[
             if val is not None:
                 delta_dict[p.name] = float(val)
 
-    # Silent defaults that only apply if the parameter is NOT present in YAML at all
+    # No error inflation if c is not in the config
     jitter_key = jitter_param_name(getattr(getattr(cfg, "physics", None), "rt_scheme", None))
     OPTIONAL_DEFAULTS: Dict[str, float] = {
         jitter_key: -99.0,
     }
+    # Defaults of parameters that are not in the config
     cfg_names = {p.name for p in cfg.params}
     optional_defaults_active = {k: v for k, v in OPTIONAL_DEFAULTS.items() if k not in cfg_names}
     offset_sample_indices, offset_fixed_values = _build_offset_pack_arrays(
         param_names, offset_param_names, delta_dict, optional_defaults_active
     )
 
-    # Make static-key dict builder for JIT: keys are fixed at trace time.
-    # theta_vec is (D,) JAX array.
     def _vec_to_theta_dict(theta_vec: jnp.ndarray) -> Dict[str, jnp.ndarray]:
+        """Vector to dictionary, with the fixed parameters, defaults and offsets."""
         d = {name: theta_vec[i] for i, name in enumerate(param_names)}
-        # Inject deltas as JAX scalars (static values)
         for k, v in delta_dict.items():
             d[k] = jnp.asarray(v, dtype=theta_vec.dtype)
-        # Inject optional defaults only if not explicitly configured in YAML
         for k, v in optional_defaults_active.items():
             if k not in d:
                 d[k] = jnp.asarray(v, dtype=theta_vec.dtype)
@@ -197,8 +162,8 @@ def build_loglikelihood_dynesty(cfg, obs: dict, fm: Callable, param_names: List[
             )
         return d
 
-    # 'c' is guaranteed present in the theta dict: in YAML (sampled/delta) or the injected default
-    c_spec, o_spec = marginal_specs(cfg, obs)     # integrated out in the likelihood (None if nothing is)
+    # Likelihood
+    c_spec, o_spec = marginal_specs(cfg, obs)  # integrated out
     data_loglike = make_data_loglike(obs, jitter_key=jitter_key, offset_group_idx=offset_group_idx,
                                      has_offsets=has_offsets, c_spec=c_spec, o_spec=o_spec)
 
@@ -207,20 +172,21 @@ def build_loglikelihood_dynesty(cfg, obs: dict, fm: Callable, param_names: List[
         params = _vec_to_theta_dict(theta_vec)
         return data_loglike(bind_runtime(fm, runtime)(params), params)
 
+    # Arrays of the forward model
     runtime_args = runtime_args_of(fm)
 
     def loglike_jax(theta_vec):
         return _loglike_jax(theta_vec, runtime_args)
 
-    # Warmup compilation with prior-centered theta
+    # Compile the likelihood
     theta0 = _prior_center_theta0(cfg, param_names)
     _ = float(loglike_jax(jnp.asarray(theta0)))
 
     def loglikelihood(theta: np.ndarray) -> float:
-        # dynesty passes numpy float array
+        """Log-likelihood for the sampler, with a floor for failed models."""
         theta_vec = jnp.asarray(theta, dtype=jnp.float64)
         ll = loglike_jax(theta_vec)
-        val = float(ll)  # single device sync per call
+        val = float(ll)
         if not np.isfinite(val):
             return LOG_FLOOR
         return val
@@ -234,12 +200,11 @@ def run_nested_dynesty(
     fm: Callable,
     exp_dir: Path,
 ) -> Tuple[Dict[str, np.ndarray], Dict[str, Any]]:
-    """
-    Run Dynesty nested sampling and return (samples_dict, evidence_info).
-    """
+    """Run dynesty, returns the samples and the evidence."""
     if not DYNESTY_AVAILABLE:
         raise ImportError("Dynesty is not installed. Install with: pip install dynesty")
 
+    # Settings
     dy_cfg = cfg.sampling.dynesty
 
     nlive = int(getattr(dy_cfg, "nlive", 500))
@@ -257,10 +222,12 @@ def run_nested_dynesty(
 
     exp_dir.mkdir(parents=True, exist_ok=True)
 
+    # Prior and likelihood
     prior_fn, param_names = build_prior_transform_dynesty(cfg)
     loglike_fn = build_loglikelihood_dynesty(cfg, obs, fm, param_names)
     ndim = len(param_names)
 
+    # Print the settings
     print(f"[Dynesty] Running nested sampling...")
     print(f"[Dynesty] Free parameters: {ndim}")
     print(f"[Dynesty] Parameter names: {param_names}")
@@ -270,6 +237,7 @@ def run_nested_dynesty(
     print(f"[Dynesty] dlogz: {dlogz}")
     print(f"[Dynesty] dynamic: {dynamic}")
 
+    # Run the dynamic or static sampler
     rstate = np.random.default_rng(seed)
 
     if dynamic:
@@ -306,15 +274,17 @@ def run_nested_dynesty(
             print_progress=print_progress,
         )
 
+    # Results
     results = sampler.results
 
-    # Dynesty stores ncall per iteration; sum it for total likelihood calls.
+    # Number of likelihood calls
     n_like = int(np.sum(results.ncall)) if hasattr(results, "ncall") else None
 
-    # Kish effective sample size of the importance weights (dynesty does not store one).
+    # Effective sample size of the weights
     _w = np.exp(results.logwt - np.max(results.logwt))
     ess = float(np.sum(_w) ** 2 / np.sum(_w ** 2))
 
+    # Evidence
     evidence_info: Dict[str, Any] = {
         "logZ": float(results.logz[-1]),
         "logZ_err": float(results.logzerr[-1]),
@@ -331,13 +301,13 @@ def run_nested_dynesty(
         print(f"[Dynesty] Likelihood evaluations: {n_like}")
     print(f"[Dynesty] ESS: {evidence_info['ESS']}")
 
-    # Save full results object
+    # Save the results
     results_path = exp_dir / "dynesty_results.pkl"
     with open(results_path, "wb") as f:
         pickle.dump(results, f)
     evidence_info["results_file"] = str(results_path)
 
-    # Equal-weight posterior samples (numerically stable weights)
+    # Equal weight samples
     logw = results.logwt - results.logz[-1]
     logw = logw - np.max(logw)
     w = np.exp(logw)
@@ -345,12 +315,12 @@ def run_nested_dynesty(
     samples = dyutils.resample_equal(results.samples, w)
     n_samples = samples.shape[0]
 
-    # Add n_samples to evidence_info
     evidence_info["n_samples"] = n_samples
 
+    # Samples as a dictionary
     samples_dict: Dict[str, np.ndarray] = {}
 
-    # Free parameters
+    # Sampled parameters
     for i, name in enumerate(param_names):
         samples_dict[name] = samples[:, i]
 

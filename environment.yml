@@ -1,11 +1,9 @@
-# CPU / Apple Silicon conda environment for Exo_Skryer.
+# Conda environment, CPU and Apple Silicon
 #   conda env create -f environment.yml
 #   conda activate exo_skryer
 #
-# Mirrors the pixi default environment: compiled, JAX-independent libraries come
-# from conda-forge; JAX and everything that depends on it (numpyro, jaxns,
-# distrax, optimistix, ...) comes from PyPI via the editable install, so no
-# conda-forge jax is pulled in alongside the PyPI one.
+# Compiled libraries are from conda-forge. JAX and the packages that need it are from PyPI (pip install -e .), do not
+# mix it with JAX from conda-forge
 name: exo_skryer
 channels:
   - conda-forge
@@ -25,9 +23,9 @@ dependencies:
   - dynesty
   - ultranest
   - nautilus-sampler
-  # The compiled library PyMultiNest loads at runtime; pip cannot provide it.
+  # MultiNest library, not available with pip
   - multinest
-  # pocoMC and nessai need PyTorch: take both from conda-forge so PyTorch shares OpenMP with NumPy.
+  # pocoMC and nessai need PyTorch, from conda-forge so that it uses the same OpenMP as NumPy
   - pytorch
   - nessai
   - pip:

@@ -1,39 +1,41 @@
 **********
-Exo_Skryer
+Exo Skryer
 **********
 
-A JAX accelerated retrieval code.
+A JAX accelerated retrieval code for exoplanet and brown dwarf atmospheres. The code is on
+`GitHub <https://github.com/ELeeAstro/Exo_Skryer>`__.
 
-The repository can be found here: https://github.com/ELeeAstro/Exo_Skryer
+Start with :doc:`exo_skryer/install` and :doc:`exo_skryer/gettingstarted`. All options are in
+:doc:`exo_skryer/yaml_configuration`.
 
 
 .. toctree::
   :maxdepth: 1
 
-  exo_skryer/install.rst
-  exo_skryer/gettingstarted.rst
-  exo_skryer/yaml_configuration.rst
-  exo_skryer/vert_Tp.rst
-  exo_skryer/vert_alt.rst
-  exo_skryer/vert_chem.rst
-  exo_skryer/vert_mu.rst
-  exo_skryer/vert_cloud.rst
-  exo_skryer/radiative_transfer.rst
-  exo_skryer/RT_trans.rst
-  exo_skryer/RT_em.rst
-  exo_skryer/RT_alb.rst
-  exo_skryer/dace_tools.rst
-  exo_skryer/opacity_line.rst
-  exo_skryer/opacity_ck.rst
-  exo_skryer/ck_mix_PRAS.rst
-  exo_skryer/ck_mix_RORR.rst
-  exo_skryer/ck_mix_TRANS.rst
-  exo_skryer/opacity_rayleigh.rst
-  exo_skryer/opacity_cia.rst
-  exo_skryer/opacity_cloud.rst
-  exo_skryer/opacity_special.rst
-  exo_skryer/preparing_obs_data.rst
-  exo_skryer/samplers.rst
-  exo_skryer/testing_forward_model.rst
-  exo_skryer/postprocessing.rst
-  exo_skryer/api.rst
+  exo_skryer/install
+  exo_skryer/gettingstarted
+  exo_skryer/testing_forward_model
+  exo_skryer/preparing_obs_data
+  exo_skryer/yaml_configuration
+  exo_skryer/vert_Tp
+  exo_skryer/vert_alt
+  exo_skryer/vert_chem
+  exo_skryer/vert_mu
+  exo_skryer/vert_cloud
+  exo_skryer/radiative_transfer
+  exo_skryer/RT_trans
+  exo_skryer/RT_em
+  exo_skryer/RT_alb
+  exo_skryer/opacity_line
+  exo_skryer/opacity_ck
+  exo_skryer/ck_mix_RORR
+  exo_skryer/ck_mix_PRAS
+  exo_skryer/ck_mix_TRANS
+  exo_skryer/opacity_rayleigh
+  exo_skryer/opacity_cia
+  exo_skryer/opacity_cloud
+  exo_skryer/opacity_special
+  exo_skryer/dace_tools
+  exo_skryer/samplers
+  exo_skryer/postprocessing
+  exo_skryer/api

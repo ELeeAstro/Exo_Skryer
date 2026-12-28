@@ -1,7 +1,4 @@
-"""
-read_obs.py
-===========
-"""
+"""Read the observational data."""
 
 from pathlib import Path
 from typing import Any, Optional
@@ -11,37 +8,22 @@ __all__ = ['resolve_obs_path', 'read_obs_data', 'attach_obs_covariance']
 
 
 def _is_missing_obs_path(value: Any) -> bool:
-    """Return whether an observation-path config entry should be treated as unset."""
+    """True if the path is not set."""
     if value is None:
         return True
     return str(value).strip().lower() in {"", "none", "null", "~"}
 
 
 def resolve_obs_path(cfg: Any) -> Any:
-    """Resolve the observational data path from configuration.
-
-    Parameters
-    ----------
-    cfg : config object
-        Parsed YAML configuration object with `cfg.data.obs` attribute.
-
-    Returns
-    -------
-    Any
-        Observational data spec. Either a single path string (``data.obs``) or a
-        dict ``{"east": ..., "west": ...}`` for separate limb spectra.
-
-    Raises
-    ------
-    ValueError
-        If no observational data path is present in the configuration.
-    """
+    """Path of the data (data.obs), or {"east", "west"} for separate limb spectra (data.obs_east, data.obs_west)."""
+    # Single spectrum
     data_cfg = getattr(cfg, "data", None)
     rel_obs_path: Optional[str] = None
 
     if data_cfg is not None:
         rel_obs_path = getattr(data_cfg, "obs", None)
 
+    # Spectra of the two limbs, both are needed
     obs_east = getattr(data_cfg, "obs_east", None) if data_cfg is not None else None
     obs_west = getattr(data_cfg, "obs_west", None) if data_cfg is not None else None
     has_east = not _is_missing_obs_path(obs_east)
@@ -63,10 +45,7 @@ def resolve_obs_path(cfg: Any) -> Any:
 
 
 def _load_columns(path: str) -> np.ndarray:
-    '''
-      Input: path to observational data file
-      Output: raw data from the data file
-    '''
+    """Read the columns of a text file as strings."""
 
     raw = np.genfromtxt(path, dtype=str, comments="#", autostrip=True)
     if raw.ndim == 1:
@@ -86,6 +65,7 @@ def _resolve_path(path, base_dir=None) -> Path:
 
 
 def _read_single_obs_data(path, base_dir=None):
+    # Read the file
     path_obj = _resolve_path(path, base_dir=base_dir)
     print(f"[info] Reading observational data from: {path_obj}")
 
@@ -93,6 +73,7 @@ def _read_single_obs_data(path, base_dir=None):
     if raw.shape[1] < 4:
         raise ValueError(f"[error] Observational file '{path}' must have at least four columns (wl,dwl,y,dy).")
 
+    # Number of numeric columns, 4 or 5
     max_numeric = min(raw.shape[1], 5)
     floats = None
     for ncols in range(max_numeric, 3, -1):
@@ -105,16 +86,19 @@ def _read_single_obs_data(path, base_dir=None):
     if floats is None:
         raise ValueError(f"[error] Could not parse numeric columns from '{path}'.")
 
+    # Wavelength, half width, depth or flux, and error
     wl = floats[:, 0]
     dwl = floats[:, 1]
     y = floats[:, 2]
     dy_plus = floats[:, 3]
+    # Use the larger error if they are different
     if numeric_cols >= 5:
         dy_minus = floats[:, 4]
         dy_sym = np.maximum(dy_plus, dy_minus)
     else:
         dy_minus = dy_plus.copy()
         dy_sym = dy_plus.copy()
+    # Response function of each bin
     if raw.shape[1] > numeric_cols:
         response_mode = raw[:, numeric_cols]
         print('[info] Using custom wavelength convolution functions for each band')
@@ -122,6 +106,7 @@ def _read_single_obs_data(path, base_dir=None):
         response_mode = np.full(wl.shape, "boxcar", dtype="<U16")
         print('[info] All bands have been defaulted to boxcar convolution')
 
+    # Offset group of each bin
     offset_group_col = numeric_cols + 1
     if raw.shape[1] > offset_group_col:
         offset_group = raw[:, offset_group_col].astype("<U32")
@@ -136,6 +121,7 @@ def _read_single_obs_data(path, base_dir=None):
     else:
         offset_group = np.full(wl.shape, "__no_offset__", dtype="<U32")
 
+    # Index of the group of each bin
     unique_groups, offset_group_idx = np.unique(offset_group, return_inverse=True)
     return {
         "wl": wl,
@@ -150,6 +136,7 @@ def _read_single_obs_data(path, base_dir=None):
 
 
 def _combine_limb_obs(east_obs: dict, west_obs: dict) -> dict:
+    """Join the evening and morning spectra."""
     y = np.concatenate([east_obs["y"], west_obs["y"]])
     dy = np.concatenate([east_obs["dy"], west_obs["dy"]])
     wl = np.concatenate([east_obs["wl"], west_obs["wl"]])
@@ -158,9 +145,11 @@ def _combine_limb_obs(east_obs: dict, west_obs: dict) -> dict:
     offset_group = np.concatenate([east_obs["offset_group"], west_obs["offset_group"]]).astype("<U32")
     unique_groups, offset_group_idx = np.unique(offset_group, return_inverse=True)
 
+    # Slices of each limb in the joined arrays
     n_east = east_obs["y"].shape[0]
     n_west = west_obs["y"].shape[0]
 
+    # Joined data, and the data of each limb
     return {
         "wl": wl,
         "dwl": dwl,
@@ -189,11 +178,24 @@ def _combine_limb_obs(east_obs: dict, west_obs: dict) -> dict:
 
 
 def read_obs_data(path, base_dir=None):
-    '''
-      Input: path to observational data file
-      Output: Dictionary containing observational data
-    '''
+    """Read the observational data.
 
+    Columns: wl [um], dwl (half width) [um], y, dy, optional lower dy, optional response mode, optional offset group.
+
+    Parameters
+    ----------
+    path : str or dict
+        Path to the data, or {"east", "west"} paths.
+    base_dir : path, optional
+        Folder of relative paths.
+
+    Returns
+    -------
+    dict
+        wl, dwl, y, dy, response_mode, offset_group, offset_group_idx, offset_group_names and has_limb_observations.
+    """
+
+    # Two limbs
     if isinstance(path, dict):
         if set(path.keys()) >= {"east", "west"}:
             east_obs = _read_single_obs_data(path["east"], base_dir=base_dir)
@@ -205,6 +207,7 @@ def read_obs_data(path, base_dir=None):
             return _combine_limb_obs(east_obs, west_obs)
         raise ValueError("Observational dict specs must contain 'east' and 'west' keys.")
 
+    # One spectrum
     obs_dict = _read_single_obs_data(path, base_dir=base_dir)
     obs_dict["has_limb_observations"] = False
     return obs_dict
@@ -224,15 +227,15 @@ def _load_covariance(path_obj: Path) -> np.ndarray:
 
 
 def attach_obs_covariance(obs: dict, path, base_dir=None) -> dict:
-    """Attach a data covariance matrix to ``obs`` (``cfg.data.obs_cov``).
+    """Add the covariance matrix (data.obs_cov) to obs.
 
-    C is (N, N) in the order of ``obs["y"]`` (limbs: ``obs_east`` rows, then ``obs_west``), data units squared.
-    Formats: ``.npy``, FITS image or text table. Each independent block (connected non-zero entries) is
-    diagonalised, C = V diag(lam) V^T; the likelihood uses V^T r with variances lam.
-    ``obs["dy"]`` -> sqrt(diag C); file column kept as ``obs["dy_file"]``.
+    C is (N, N) in the order of the data (east then west for limbs), in data units squared, from .npy, FITS or text.
+    Independent blocks are diagonalised, C = V diag(lam) V^T. obs["dy"] becomes sqrt(diag C), the uncertainty of the
+    data file is kept as obs["dy_file"].
     """
     from scipy.sparse.csgraph import connected_components
 
+    # Read the covariance matrix and check it
     if _is_missing_obs_path(path):
         return obs
     path_obj = _resolve_path(path, base_dir=base_dir)
@@ -250,6 +253,7 @@ def attach_obs_covariance(obs: dict, path, base_dir=None) -> dict:
     if np.any(np.diag(C) <= 0.0):
         raise ValueError(f"[error] Covariance '{path}' has non-positive variances on the diagonal.")
 
+    # Eigenvalues of each independent block
     n_blocks, label = connected_components(C != 0.0, directed=False)
     V = np.zeros_like(C)
     lam = np.empty(n)
@@ -261,6 +265,7 @@ def attach_obs_covariance(obs: dict, path, base_dir=None) -> dict:
         V[np.ix_(idx, idx)] = v
         lam[idx] = w
 
+    # Compare with the errors in the data file
     dy_cov = np.sqrt(np.diag(C))
     ratio = dy_cov / np.asarray(obs["dy"], dtype=np.float64)
     corr = C / np.outer(dy_cov, dy_cov)
@@ -271,6 +276,7 @@ def attach_obs_covariance(obs: dict, path, base_dir=None) -> dict:
     print(f"[info]   -> sqrt(diag C) / file uncertainty: median {np.median(ratio):.3f}, "
           f"range {ratio.min():.3f} - {ratio.max():.3f}; the likelihood uses the covariance")
 
+    # Errors from the covariance
     obs["dy_file"] = np.asarray(obs["dy"], dtype=np.float64)
     obs["dy"] = dy_cov
     if obs.get("has_limb_observations", False):

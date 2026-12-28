@@ -1,11 +1,8 @@
-"""Compare an upstream Chemulator checkout with the copy bundled in emulators/chemulator.
+"""Compare a Chemulator checkout with the copy in emulators/chemulator.
 
     python emulators/sync_chemulator.py /path/to/chemulator
 
-Prints the upstream commit, whether the default model changed, and a diff of model.py and
-emulator.py against the bundled copy. Nothing is modified: apply changes by hand, keep the
-layer padding, then update the commit and md5 in the bundled README.md / __init__.py and check
-that the padded model matches the unpadded one (``model.PAD_MULTIPLE = 0``).
+Prints the commit, if the default model changed, and the differences in model.py and emulator.py. Nothing is changed.
 """
 import difflib
 import hashlib
@@ -21,6 +18,8 @@ def md5(path):
 
 
 def main(checkout):
+    """Compare the copy with a checkout of Chemulator."""
+    # Versions
     up = Path(checkout).expanduser().resolve()
     src = up / "src" / "chemulator"
     if not src.is_dir():
@@ -35,9 +34,11 @@ def main(checkout):
                         if l.startswith("UPSTREAM_COMMIT")), "?")
     print(f"bundled:  {bundled_ver}")
 
+    # Network weights
     a, b = md5(src / "models" / "default.npz"), md5(BUNDLED / "models" / "default.npz")
     print(f"default.npz: {'unchanged' if a == b else f'CHANGED (upstream {a}, bundled {b})'}")
 
+    # Source files
     for name in ("model.py", "emulator.py"):
         diff = list(difflib.unified_diff((BUNDLED / name).read_text().splitlines(),
                                          (src / name).read_text().splitlines(),

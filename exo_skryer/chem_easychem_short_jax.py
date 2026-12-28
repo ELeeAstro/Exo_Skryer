@@ -1,21 +1,4 @@
-"""
-chem_easychem_short_jax.py
-==========================
-
-JAX implementation of the EasyChem Fortran ``SHORT`` gas-phase solver for the
-restricted case of:
-
-- gas phase only
-- no condensates
-- no ions/electrons
-
-The public API mirrors the existing Exo_Skryer chemistry backends:
-
-- ``EasyChemShortModel.from_nasa9_dir(...)``
-- ``solve_one_TP(...)``
-- ``solve_profile_scan(...)``
-- ``solve_profile_vmap(...)``
-"""
+"""Gibbs minimisation of the EasyChem SHORT solver in JAX: gas phase only, no condensates or ions."""
 
 from __future__ import annotations
 
@@ -88,6 +71,7 @@ def load_nasa9_coeff_arrays(
     *,
     default_t_switch: float = 1000.0,
 ) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+    """NASA-9 coefficients of all species, below and above T_mid."""
     from .chem_rate_jax import load_nasa9_cache
 
     thermo = load_nasa9_cache(str(nasa9_dir))
@@ -106,6 +90,8 @@ def nasa9_g0_over_RT(
     coeff_high: jnp.ndarray,
     T_mid: jnp.ndarray,
 ) -> jnp.ndarray:
+    """Gibbs energy g / RT from the NASA-9 polynomials."""
+    # Coefficients for the temperature range
     T = jnp.asarray(T)
     lnT = jnp.log(T)
 
@@ -113,6 +99,7 @@ def nasa9_g0_over_RT(
     a = jnp.where(use_low[:, None], coeff_low, coeff_high)
     a1, a2, a3, a4, a5, a6, a7, a8, a9, a10 = [a[:, k] for k in range(10)]
 
+    # Powers of T
     t = T
     t2 = t * t
     t3 = t2 * t
@@ -121,6 +108,7 @@ def nasa9_g0_over_RT(
     invt = 1.0 / t
     invt2 = invt * invt
 
+    # Enthalpy and entropy
     h_over_RT = (
         -a1 * invt2
         + (a2 * lnT) * invt
@@ -197,15 +185,19 @@ class EasyChemShortModel:
         element_budgets: Mapping[str, float] | None = None,
         P0_bar: float = 1.0,
     ) -> "EasyChemShortModel":
+        """Model from a folder of NASA-9 files."""
+        # Species and elements
         nasa9_dir = Path(nasa9_dir)
         sp = tuple(species) if species is not None else list_nasa9_species(nasa9_dir)
         el = tuple(elements) if elements is not None else infer_elements(sp)
 
+        # Element abundances
         if element_budgets is None:
             b = jnp.ones((len(el),), dtype=jnp.float64)
         else:
             b = jnp.asarray([float(element_budgets.get(e, 0.0)) for e in el], dtype=jnp.float64)
 
+        # Stoichiometry and coefficients
         A = build_stoich_matrix(sp, el)
         coeff_low, coeff_high, T_mid = load_nasa9_coeff_arrays(nasa9_dir, sp)
         inp = EasyChemShortInputs(
@@ -238,9 +230,11 @@ def _mu_over_RT(
 def initial_guess_from_budgets(
     inp: EasyChemShortInputs,
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+    """Starting composition: every element in its simplest species."""
     A = inp.A
     b = inp.b
     nelem, nspecies = A.shape
+    # Small amount of every species
     n_seed = jnp.maximum(jnp.sum(jnp.maximum(b, 0.0)), 1.0)
     ns_floor = n_seed * TRACE_FLOOR_FRAC
     n_spec = jnp.full((nspecies,), ns_floor, dtype=jnp.float64)
@@ -248,6 +242,7 @@ def initial_guess_from_budgets(
     nonzero = jnp.sum(A > 0, axis=0)
 
     def add_element_seed(e_idx, ns_acc):
+        """Put one element in the species with the fewest atoms."""
         a_e = A[e_idx, :]
         mask = a_e > 0
         score = jnp.where(
@@ -259,6 +254,7 @@ def initial_guess_from_budgets(
         add = b[e_idx] / jnp.maximum(a_e[s_idx], 1.0)
         return ns_acc.at[s_idx].add(jnp.maximum(add, 0.0))
 
+    # Add all elements, then the total
     n_spec = lax.fori_loop(0, nelem, add_element_seed, n_spec)
     n_spec = jnp.maximum(n_spec, ns_floor)
     n = jnp.sum(n_spec) * 1.1
@@ -274,22 +270,27 @@ def _assemble_matrix_and_vector(
     log_ns: jnp.ndarray,
     inp: EasyChemShortInputs,
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+    """Linear system of the Newton step, for the element potentials and the total."""
     A = inp.A.T
+    # Chemical potentials
     g0_rt = _gibbs_terms(T, inp)
     log_n = jnp.log(jnp.maximum(n, EPS))
     mu_over_rt = _mu_over_RT(p_bar, log_ns, log_n, g0_rt, inp)
 
+    # Atoms from each species
     weighted_A = A * n_spec[:, None]
     atom_block = weighted_A.T @ A
     atom_total = jnp.sum(weighted_A, axis=0)
     neq = inp.n_elements + 1
 
+    # Matrix: elements first, total last
     matrix = jnp.zeros((neq, neq), dtype=jnp.float64)
     matrix = matrix.at[: inp.n_elements, : inp.n_elements].set(atom_block)
     matrix = matrix.at[: inp.n_elements, inp.n_elements].set(atom_total)
     matrix = matrix.at[inp.n_elements, : inp.n_elements].set(atom_total)
     matrix = matrix.at[inp.n_elements, inp.n_elements].set(jnp.sum(n_spec) - n)
 
+    # Right hand side: element balance and total
     b = inp.A @ n_spec
     vector_atoms = inp.b - b + jnp.sum(weighted_A * mu_over_rt[:, None], axis=0)
     vector_total = n - jnp.sum(n_spec) + jnp.sum(n_spec * mu_over_rt)
@@ -316,15 +317,18 @@ def _compute_lambda(
     inp: EasyChemShortInputs,
     relax_limit: float,
 ) -> jnp.ndarray:
+    """Largest safe step."""
     del relax_limit
     log_ratio = jnp.log(jnp.maximum(n_spec / jnp.maximum(n, EPS), EPS))
     dlogn = solution_vector[inp.n_elements]
 
+    # Limit for abundant species
     mask1 = log_ratio > -SIZE_LIMIT
     denom1 = jnp.maximum(5.0 * jnp.abs(dlogn), jnp.abs(delta_log_n_gas))
     lambda1_each = jnp.where(mask1, 2.0 / jnp.maximum(denom1, EPS), jnp.inf)
     lambda1 = jnp.min(lambda1_each)
 
+    # Limit for trace species that grow
     mask2 = jnp.logical_and(log_ratio <= -SIZE_LIMIT, delta_log_n_gas >= 0.0)
     numer2 = -log_ratio - 9.2103404
     denom2 = delta_log_n_gas - dlogn
@@ -332,6 +336,7 @@ def _compute_lambda(
     lambda2_each = jnp.where(mask2, jnp.abs(safe_ratio), jnp.inf)
     lambda2 = jnp.min(lambda2_each)
 
+    # Never more than a full step
     lambda_all = jnp.minimum(1.0, jnp.minimum(lambda1, lambda2))
     return jnp.where(jnp.isfinite(lambda_all), lambda_all, 1.0)
 
@@ -362,15 +367,19 @@ def compute_modified_residual(
     P_bar: jnp.ndarray,
     inp: EasyChemShortInputs,
 ) -> jnp.ndarray:
+    """Residual of the equilibrium, element balance and total."""
     ne = inp.n_elements
     ns = inp.n_species
+    # Unpack the state
     pi_atom = packed_state[:ne]
     log_ns = packed_state[ne : ne + ns]
     log_n = packed_state[ne + ns]
     n_spec = jnp.exp(log_ns)
     n = jnp.exp(log_n)
+    # Chemical potentials
     g0_rt = _gibbs_terms(T, inp)
     mu_over_rt = _mu_over_RT(P_bar, log_ns, log_n, g0_rt, inp)
+    # Three parts of the residual
     species_metric = n_spec * (mu_over_rt - inp.A.T @ pi_atom)
     mass_metric = inp.A @ n_spec - inp.b
     total_metric = jnp.asarray([n - jnp.sum(n_spec)], dtype=jnp.float64)
@@ -396,6 +405,8 @@ def solve_one_TP(
     tol: float = TOL_DEFAULT,
     relax_limit: float = RELAX_LIMIT_DEFAULT,
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+    """Equilibrium of one layer."""
+    # Starting composition
     if state0 is None:
         state0 = initial_guess_from_budgets(inp)
 
@@ -403,12 +414,15 @@ def solve_one_TP(
     solution0 = jnp.zeros((inp.n_elements + 1,), dtype=jnp.float64)
 
     def step(carry, _):
+        """One iteration, no change once converged."""
         n_spec, log_ns, n, pi_atom, n_spec_old, converged, solution_prev = carry
 
         def _frozen(__):
             return carry, None
 
         def _iterate(__):
+            """Newton step."""
+            # Solve the linear system
             matrix, vector, mu_over_rt, A_species = _assemble_matrix_and_vector(P_bar, T, n, n_spec, log_ns, inp)
             solution = jnp.linalg.solve(matrix, vector)
             good = jnp.all(jnp.isfinite(solution))
@@ -417,6 +431,8 @@ def solve_one_TP(
                 return (n_spec, log_ns, n, pi_atom, n_spec_old, False, solution_prev), None
 
             def _good(___):
+                """Update the composition."""
+                # Limited step in log space
                 delta_gas = _delta_log_n_gas(solution, mu_over_rt, A_species, inp)
                 lam = _compute_lambda(solution, delta_gas, n_spec, n, inp, relax_limit)
                 n_spec_new = jnp.maximum(n_spec * jnp.exp(lam * delta_gas), EPS)
@@ -424,6 +440,7 @@ def solve_one_TP(
                 pi_new = solution[: inp.n_elements]
                 n_new = n * jnp.exp(lam * solution[inp.n_elements])
 
+                # Convergence of the gas, total, elements and potentials
                 gas_good = jnp.all((n_spec_new * jnp.abs(delta_gas) / jnp.maximum(jnp.sum(n_spec_new), EPS)) <= tol)
                 total_good = (n_new * jnp.abs(solution[inp.n_elements]) / jnp.maximum(jnp.sum(n_spec_new), EPS)) <= tol
                 mass_good_raw = _mass_balance_ok(n_spec_new, inp)
@@ -438,9 +455,11 @@ def solve_one_TP(
 
         return lax.cond(converged, _frozen, _iterate, operand=None)
 
+    # Fixed number of iterations
     init = (n_spec0, log_ns0, n0, pi0, n_spec0, False, solution0)
     final_carry, _ = lax.scan(step, init, xs=None, length=max_steps)
     n_spec_f, log_ns_f, n_f, pi_f, _n_spec_prev, converged_f, solution_f = final_carry
+    # VMRs and packed state
     y_f = n_spec_f / jnp.maximum(jnp.sum(n_spec_f), EPS)
     packed = _pack_state(pi_f, log_ns_f, jnp.log(jnp.maximum(n_f, EPS)), solution_f)
     result_code = jnp.where(converged_f, jnp.asarray(0, dtype=jnp.int32), jnp.asarray(1, dtype=jnp.int32))
@@ -457,10 +476,12 @@ def solve_profile_scan(
     tol: float = TOL_DEFAULT,
     relax_limit: float = RELAX_LIMIT_DEFAULT,
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+    """Equilibrium of all layers, each starting from the one before."""
     if state_init is None:
         state_init = initial_guess_from_budgets(inp)
 
     def step(state_prev, tp):
+        """Solve one layer."""
         T, P = tp
         packed, y, ns_over_n, result = solve_one_TP(
             T,
@@ -471,6 +492,7 @@ def solve_profile_scan(
             tol=tol,
             relax_limit=relax_limit,
         )
+        # Solution is the start of the next layer
         ne = inp.n_elements
         ns = inp.n_species
         log_ns = packed[ne : ne + ns]

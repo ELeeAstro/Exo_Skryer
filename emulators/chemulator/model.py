@@ -1,19 +1,10 @@
-"""The emulator: a neural network mapping six inputs to equilibrium abundances.
+"""The Chemulator neural network, from six inputs to equilibrium abundances.
 
-Vendored from Chemulator 1.0.1 (https://gitlab.com/enasedkin/chemulator, commit 153a4a0, MIT
-licence, see LICENSE in this directory); inference only. Change from upstream: the first and
-last network layers are zero-padded to a multiple of ``PAD_MULTIPLE`` when a model is loaded
-(see :func:`pad_layers`). The padding does not change the results.
+Copied from Chemulator 1.0.1 (https://gitlab.com/enasedkin/chemulator, commit 153a4a0), MIT licence. Change: the first
+and last layers are padded with zeros to a multiple of ``PAD_MULTIPLE``.
 
-A model is a ``Model`` tuple of plain arrays (``weights``) and a description
-(``info``): species names, the solar C+N+O+S budget, the abundance floor, the
-training domain and the network size. Models are stored as ``.npz`` files.
-
-Inputs are given to the network as
-``[log10 T/K, log10 P/bar, [M/H], log10 C/O, log10 S/O, log10 N/O]``,
-complemented by 1/T and the log10 C, N, O and S abundances implied by the
-metallicity prescription. Outputs are log10 volume mixing ratios of each species,
-followed by log10 of the mean molecular weight.
+Inputs are log10 T [K], log10 p [bar], [M/H], log10 C/O, log10 S/O and log10 N/O. 1/T and the log10 C, N, O and S
+abundances are added. Outputs are the log10 volume mixing ratios and the log10 mean molecular weight.
 """
 import json
 import math
@@ -25,19 +16,17 @@ import numpy as np
 
 INPUT_NAMES = ("log10_T", "log10_P", "metallicity", "log10_C_O", "log10_S_O", "log10_N_O")
 
-# XLA's GPU compiler on AMD MI300A (ROCm) hangs or segfaults on matrix products with awkward sizes,
-# such as the network's 11 inputs and 41 outputs. Padding these to a multiple of 16 avoids it.
-# 0 or 1 disables the padding.
+# The XLA compiler for AMD MI300A (ROCm) fails for some matrix sizes, so pad to a multiple of 16. 0 or 1 is no padding
 PAD_MULTIPLE = 16
 
 
 class Model(NamedTuple):
-    weights: dict   # arrays: network layers and input/output scaling
-    info: dict      # species, cnos_budget, vmr_floor, bounds, width, depth, training notes
+    weights: dict  # network layers and scaling
+    info: dict  # species, cnos_budget, vmr_floor, bounds, width, depth
 
 
 def input_features(temperature, pressure, metallicity, c_to_o, s_to_o, n_to_o):
-    """Stack physical inputs into the network's six log-space inputs, shape (..., 6)."""
+    """The six inputs in log space (..., 6)."""
     values = jnp.broadcast_arrays(*(jnp.asarray(v, dtype=jnp.float32) for v in
                                     (temperature, pressure, metallicity, c_to_o, s_to_o, n_to_o)))
     t, p, mh, co, so, no = values
@@ -45,7 +34,7 @@ def input_features(temperature, pressure, metallicity, c_to_o, s_to_o, n_to_o):
 
 
 def encode(features, cnos_budget):
-    """Add 1/T and the log10 C, N, O and S abundances to the six inputs, shape (..., 11)."""
+    """Add 1/T and the log10 C, N, O and S abundances (..., 11)."""
     log_t, mh, log_co, log_so, log_no = (features[..., i] for i in (0, 2, 3, 4, 5))
     ratios = jnp.stack([jnp.zeros_like(log_co), log_co, log_so, log_no], axis=-1)
     log_oxygen = mh + jnp.log10(cnos_budget) - jax.scipy.special.logsumexp(ratios * math.log(10), axis=-1) / math.log(10)
@@ -54,8 +43,8 @@ def encode(features, cnos_budget):
 
 
 def network(layers, x):
-    """Residual network: input layer, blocks of two layers with a skip connection, output layer."""
-    # Full float32 matrix products: GPUs otherwise default to a lower-precision mode.
+    """Residual network: input layer, blocks of two layers, output layer."""
+    # GPUs use a lower precision by default
     dense = lambda layer, h: jnp.matmul(h, layer[0].T, precision="highest") + layer[1]
     h = jax.nn.silu(dense(layers["input"], x))
     for first, second in zip(layers["hidden"][0::2], layers["hidden"][1::2]):
@@ -68,12 +57,7 @@ def _round_up(n, multiple):
 
 
 def pad_layers(layers, multiple=PAD_MULTIPLE):
-    """Zero-pad the input layer's inputs and the output layer's outputs to a multiple of ``multiple``.
-
-    The extra input columns multiply inputs that are always zero, and the extra outputs are
-    discarded by :func:`predict_log10`, so the network's results are unchanged. Hidden layers
-    (512 wide) already have friendly sizes.
-    """
+    """Pad the inputs of the first layer and the outputs of the last layer with zeros."""
     w_in, b_in = layers["input"]
     w_out, b_out = layers["output"]
     n_in, n_out = w_in.shape[1], w_out.shape[0]
@@ -89,29 +73,20 @@ def pad_layers(layers, multiple=PAD_MULTIPLE):
 def _predict(weights, features, cnos_budget):
     z = (encode(features, cnos_budget) - weights["x_mean"]) / weights["x_scale"]
     layers = weights["layers"]
-    n_in = layers["input"][0].shape[1]           # padded input size (static under jit)
-    n_out = weights["y_mean"].shape[-1]          # true number of outputs
+    n_in = layers["input"][0].shape[1]  # size with padding
+    n_out = weights["y_mean"].shape[-1]  # number of outputs
     z = jnp.pad(z, [(0, 0)] * (z.ndim - 1) + [(0, n_in - z.shape[-1])])
     return network(layers, z)[..., :n_out] * weights["y_scale"] + weights["y_mean"]
 
 
 def predict_log10(model, features):
-    """log10 volume mixing ratios and log10 mean molecular weight, shape (..., n_species + 1).
-
-    Values are the network's raw output: they are not limited to the abundance
-    floor or to a mixing ratio of one.
-    """
+    """log10 volume mixing ratios and log10 mean molecular weight (..., n_species + 1), without limits."""
     return _predict(model.weights, jnp.asarray(features, dtype=jnp.float32), model.info["cnos_budget"])
 
 
 def load_model(path, pad_multiple=PAD_MULTIPLE):
-    """Read a Chemulator ``.npz`` model, padding the first and last layers (see :func:`pad_layers`).
-
-    Safe to call inside ``jax.jit``: the weights are always concrete arrays, so the
-    model can be kept and reused after the trace (e.g. by ``get_model``'s cache).
-    """
-    # Inside a jit trace, jnp operations are recorded instead of evaluated and would
-    # return tracers that become invalid once the trace ends.
+    """Read a model (.npz) and pad it. Can be used inside jit."""
+    # Without this the arrays would be tracers inside jit
     with np.load(path, allow_pickle=False) as f, jax.ensure_compile_time_eval():
         info = json.loads(str(f["info"]))
         n = info["depth"] + 1

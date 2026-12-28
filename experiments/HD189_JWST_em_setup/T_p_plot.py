@@ -1,34 +1,5 @@
 #!/usr/bin/env python3
-"""
-plot_Tp_band.py — plot median temperature–pressure profile and 95% credible band.
-
-Expected layout (experiment directory):
-  - config.yaml           (YAML configuration, including physics + params)
-  - posterior.nc          (ArviZ InferenceData with posterior group)
-
-Source layout:
-  - ../../exo_skryer/vert_Tp.py
-
-with functions like:
-    isothermal(p_lev, params_dict)
-    Milne(p_lev, params_dict)
-    Guillot(p_lev, params_dict)
-
-This script:
-  - reads the YAML config,
-  - reads nlay from cfg.physics.nlay,
-  - reads p_top and p_bot from params (delta/fixed),
-  - builds log-spaced pressure levels between p_top and p_bot,
-  - selects T–p model from cfg.physics.vert_stuct (e.g. "Milne"),
-  - draws parameter samples from posterior.nc,
-  - evaluates T(p) for those samples,
-  - computes median and 95% credible interval,
-  - plots T vs p with the band shaded.
-
-Outputs (in experiment directory):
-  - Tp_band.png / Tp_band.pdf
-  - Tp_band_quantiles.npz (T_p02_5, T_p50, T_p97_5, p_lay, p_lev, draw_idx)
-"""
+"""Plot the median T-p profile and its credible bands from posterior.nc."""
 
 from __future__ import annotations
 import argparse
@@ -46,7 +17,6 @@ import arviz as az
 from jax import config as jax_config
 jax_config.update("jax_enable_x64", True)
 
-# ---------------- YAML / cfg helpers ----------------
 
 def _to_ns(x):
     if isinstance(x, list):
@@ -77,16 +47,8 @@ def _fixed_value_param(p):
     return None
 
 
-# ---------------- chain handling (ArviZ posterior.nc) ----------------
-
 def _flatten_param(a: np.ndarray) -> np.ndarray:
-    """
-    Flatten chains/draws to 1D (N,) vector.
-
-    - 2D: (chain, draw) -> flatten
-    - 1D: already flattened
-    - >=3D: treat as vector/tensor param; take first component politely.
-    """
+    """Flatten chains and draws to (N,), first component of vector parameters."""
     arr = np.asarray(a)
     if arr.ndim == 1:
         return arr
@@ -98,7 +60,7 @@ def _flatten_param(a: np.ndarray) -> np.ndarray:
         tail = arr.shape[2:]
         if np.prod(tail) == 1:
             return arr.reshape(-1)
-        # Collapse tail and take first component
+        # First component
         return arr.reshape(arr.shape[0], arr.shape[1], -1)[..., 0].reshape(-1)
     raise ValueError(f"Unsupported param shape {arr.shape} for flattening")
 
@@ -107,20 +69,17 @@ def _build_param_draws_from_idata(
     posterior_ds,
     params_cfg: List[SimpleNamespace],
 ):
-    """
-    Build dict name->(N_total,) samples for each param in cfg.params, filling
-    fixed/delta params from their value/init if missing in posterior.
-
-    posterior_ds: idata.posterior (xarray.Dataset)
-    """
+    """Samples (N,) of each parameter, delta parameters are constant."""
     out: Dict[str, np.ndarray] = {}
 
     if "chain" not in posterior_ds.dims or "draw" not in posterior_ds.dims:
         raise ValueError("posterior.nc must have dims ('chain', 'draw').")
+    # Number of samples
     n_chain = int(posterior_ds.sizes["chain"])
     n_draw = int(posterior_ds.sizes["draw"])
     N_total = n_chain * n_draw
 
+    # Samples of each parameter, fixed parameters as constant arrays
     for p in params_cfg:
         name = getattr(p, "name", None)
         if not name:
@@ -137,20 +96,15 @@ def _build_param_draws_from_idata(
         else:
             raise KeyError(f"Free parameter '{name}' not found in posterior.nc.")
 
+    # All must have the same length
     lengths = {k: v.shape[0] for k, v in out.items()}
     if len(set(lengths.values())) != 1:
         raise ValueError(f"Inconsistent parameter lengths: {lengths}")
     return out, N_total
 
 
-# ---------------- T–p grid helpers ----------------
-
 def _get_fixed_param_value_from_cfg(cfg, name: str) -> float:
-    """
-    Look up a parameter by name in cfg.params and return its fixed/value/init.
-
-    We assume p_top and p_bot are delta/fixed params (as in the YAML example).
-    """
+    """Value of a fixed parameter in the config."""
     params_cfg = getattr(cfg, "params", [])
     for p in params_cfg:
         if getattr(p, "name", None) == name:
@@ -167,46 +121,35 @@ def _get_fixed_param_value_from_cfg(cfg, name: str) -> float:
 
 
 def _build_pressure_grid(cfg):
-    """
-    Construct pressure levels p_lev and layer-mean p_lay from cfg.
-
-    Uses:
-      - cfg.physics.nlay       (number of layers)
-      - p_top, p_bot from cfg.params (delta/fixed), in bar
-      - log-spaced in pressure between p_top and p_bot
-    """
+    """Pressure levels and layers from nlay, p_bot and p_top [bar], log spaced."""
     phys = getattr(cfg, "physics", None)
     if phys is None:
         raise ValueError("cfg.physics missing; please add it to your YAML.")
 
     n_lay = int(getattr(phys, "nlay", 50))
 
-    # p_top, p_bot in bar from params
+    # Pressure limits [bar]
     p_top = _get_fixed_param_value_from_cfg(cfg, "p_top")
     p_bot = _get_fixed_param_value_from_cfg(cfg, "p_bot")
 
     if p_top <= 0.0 or p_bot <= 0.0:
         raise ValueError(f"p_top and p_bot must be > 0, got p_top={p_top}, p_bot={p_bot}")
 
-    # Ensure ordering (top < bottom)
+    # Top pressure below bottom pressure
     p_min = min(p_top, p_bot)
     p_max = max(p_top, p_bot)
 
-    # Interface pressures (levels), log-spaced in bar
+    # Levels, log spaced [bar]
     p_lev = np.logspace(np.log10(p_max), np.log10(p_min), n_lay + 1) * 1e6
 
-    # Layer-mean pressures (simple arithmetic mean in p)
+    # Layers, mean of the levels
     p_lay = 0.5 * (p_lev[:-1] + p_lev[1:])
 
     return n_lay, p_lev, p_lay
 
 
 def _choose_vert_struct_model(cfg) -> str:
-    """
-    Decide which vertical structure function to use.
-
-    Uses cfg.physics.vert_Tp (preferred) falling back to vert_stuct/vert_struct.
-    """
+    """T-p scheme from physics.vert_Tp (or the old name vert_struct)."""
     phys = getattr(cfg, "physics", None)
     if phys is None:
         raise ValueError("cfg.physics missing; cannot pick T–p model.")
@@ -225,15 +168,7 @@ def _choose_vert_struct_model(cfg) -> str:
 
 
 def _resolve_vert_struct_fn(vs_mod, requested_name: str):
-    """
-    Resolve a vertical-structure function name robustly.
-
-    Supports:
-      - exact attribute match,
-      - case-insensitive match,
-      - normalized match (drop non-alnum chars),
-      - a few explicit aliases for legacy naming.
-    """
+    """T-p scheme by name: exact, ignoring case and underscores, or an old name."""
     if hasattr(vs_mod, requested_name):
         return getattr(vs_mod, requested_name), requested_name
 
@@ -242,7 +177,7 @@ def _resolve_vert_struct_fn(vs_mod, requested_name: str):
         if callable(obj) and not name.startswith("_")
     }
 
-    # Common aliases used in configs
+    # Old names
     alias_map = {
         "modified_guillot": "Modified_Guillot",
         "guillot_modified": "Modified_Guillot",
@@ -252,6 +187,7 @@ def _resolve_vert_struct_fn(vs_mod, requested_name: str):
     if alias_target and alias_target in attrs:
         return attrs[alias_target], alias_target
 
+    # Same name in lower case
     req_lower = requested_name.lower()
     for name, fn in attrs.items():
         if name.lower() == req_lower:
@@ -260,6 +196,7 @@ def _resolve_vert_struct_fn(vs_mod, requested_name: str):
     def _norm(s: str) -> str:
         return "".join(ch for ch in s.lower() if ch.isalnum())
 
+    # Same name without underscores
     req_norm = _norm(requested_name)
     for name, fn in attrs.items():
         if _norm(name) == req_norm:
@@ -272,8 +209,6 @@ def _resolve_vert_struct_fn(vs_mod, requested_name: str):
     )
 
 
-# ---------------- main plotting logic ----------------
-
 def plot_Tp_band(
     config_path: str,
     outname: str = "Tp_band",
@@ -281,15 +216,16 @@ def plot_Tp_band(
     random_seed: int = 123,
     show_plot: bool = True,
 ):
+    """Plot the median T-p profile with the 1 and 2 sigma ranges."""
     cfg_path = Path(config_path).resolve()
     exp_dir = cfg_path.parent
 
-    # Add repository root to sys.path so we can import exo_skryer package
+    # Repository root, to import exo_skryer
     repo_root = (exp_dir / "../..").resolve()
     if str(repo_root) not in sys.path:
         sys.path.insert(0, str(repo_root))
 
-    # Prefer vert_Tp (current home) but allow legacy module names
+    # Old module names
     vs_mod = None
     last_err = None
     for mod_name in ("exo_skryer.vert_Tp", "exo_skryer.vert_struct", "exo_skryer.phys_vert_struct"):
@@ -311,17 +247,15 @@ def plot_Tp_band(
             f"Could not import data_constants from exo_skryer package at {repo_root}."
         ) from e
 
-    # Load cfg as SimpleNamespace
     cfg = _read_cfg(cfg_path)
 
-    # Build pressure grid from physics + params
+    # Pressure grid and T-p scheme
     n_lay, p_lev, p_lay = _build_pressure_grid(cfg)
 
-    # Select vertical structure model
     model_name = _choose_vert_struct_model(cfg)
     vert_struct_fn, resolved_model_name = _resolve_vert_struct_fn(vs_mod, model_name)
 
-    # Load posterior from ArviZ NetCDF
+    # Posterior samples
     posterior_path = exp_dir / "posterior.nc"
     if not posterior_path.exists():
         raise FileNotFoundError(
@@ -330,7 +264,6 @@ def plot_Tp_band(
     idata = az.from_netcdf(posterior_path)
     posterior_ds = idata.posterior
 
-    # Build param draws (name -> (N_total,))
     params_cfg = getattr(cfg, "params", [])
     if not params_cfg:
         raise ValueError(
@@ -338,7 +271,7 @@ def plot_Tp_band(
         )
     param_draws, N_total = _build_param_draws_from_idata(posterior_ds, params_cfg)
 
-    # Sub-sample draws for model evaluation
+    # Random draws
     rng = np.random.default_rng(random_seed)
     if max_samples is not None and max_samples > 0 and max_samples < N_total:
         idx = np.sort(rng.choice(N_total, size=max_samples, replace=False))
@@ -346,7 +279,7 @@ def plot_Tp_band(
         idx = np.arange(N_total)
     M = idx.size
 
-    # Evaluate T(p) for each selected draw
+    # T-p profile of each draw
     T_lay_samples = np.empty((M, n_lay), dtype=float)
     T_lev_samples = np.empty((M, n_lay + 1), dtype=float)
 
@@ -357,6 +290,7 @@ def plot_Tp_band(
             if not name:
                 continue
             pars[name] = float(param_draws[name][ii])
+        # Gravity from the mass and radius
         if "log_10_g" not in pars:
             if "M_p" in pars and "R_p" in pars:
                 Mp = pars["M_p"] * M_jup
@@ -369,6 +303,7 @@ def plot_Tp_band(
                     "to reconstruct log_10_g for T(p) evaluation."
                 )
 
+        # Profile
         T_lev, T_lay = vert_struct_fn(p_lev, pars)
         T_lev = np.asarray(T_lev, dtype=float)
         T_lay = np.asarray(T_lay, dtype=float)
@@ -385,9 +320,7 @@ def plot_Tp_band(
         T_lev_samples[k, :] = T_lev
         T_lay_samples[k, :] = T_lay
 
-    # Pointwise quantiles in T at each layer/level
-    # Central Gaussian-equivalent intervals:
-    # 1σ: 15.8655% .. 84.1345%, 2σ: 2.2750% .. 97.7250%
+    # 1 and 2 sigma quantiles
     q1_lo, q1_hi = 0.15865525393145707, 0.8413447460685429
     q2_lo, q2_hi = 0.02275013194817921, 0.9772498680518208
 
@@ -403,7 +336,7 @@ def plot_Tp_band(
     T_lev_q2_lo = np.quantile(T_lev_samples, q2_lo, axis=0)
     T_lev_q2_hi = np.quantile(T_lev_samples, q2_hi, axis=0)
 
-    # Optional comparison: standard Guillot profile at median parameter values
+    # Guillot profile for comparison
     guillot_T_lay_median_params = None
     if resolved_model_name == "Modified_Guillot" and hasattr(vs_mod, "Guillot"):
         median_pars: Dict[str, float] = {}
@@ -413,7 +346,7 @@ def plot_Tp_band(
                 continue
             median_pars[name] = float(np.median(param_draws[name][idx]))
 
-        # Ensure log_10_g exists (same reconstruction logic as the sampling loop)
+        # log_10_g from the mass and radius if not a parameter
         if "log_10_g" not in median_pars:
             if "M_p" in median_pars and "R_p" in median_pars:
                 Mp = median_pars["M_p"] * M_jup
@@ -437,7 +370,7 @@ def plot_Tp_band(
         _, guillot_T_lay_median_params = vs_mod.Guillot(p_lev, median_pars)
         guillot_T_lay_median_params = np.asarray(guillot_T_lay_median_params, dtype=float)
 
-    # Save quantiles
+    # Save the quantiles
     np.savez_compressed(
         exp_dir / f"{outname}_quantiles.npz",
         p_lev=p_lev,
@@ -455,12 +388,12 @@ def plot_Tp_band(
         draw_idx=idx,
     )
 
-    # Plot T–p profile with credible band
+    # Plot
     #sns.set_theme(style="whitegrid")
     palette = sns.color_palette("colorblind", 4)
     fig, ax = plt.subplots(figsize=(5, 6))
 
-    # Shaded credible bands (2σ underneath, then 1σ)
+    # 2 and 1 sigma bands
     ax.fill_betweenx(
         p_lay/1e6,
         T_lay_q2_lo,
@@ -477,7 +410,7 @@ def plot_Tp_band(
         label=r"1$\sigma$",
         color=palette[1],
     )
-    # Median profile (acts as "best-fit" summary)
+    # Median
     ax.plot(T_lay_q50, p_lay/1e6, lw=2, label="Median", color=palette[3])
     if guillot_T_lay_median_params is not None:
         ax.plot(
@@ -490,7 +423,7 @@ def plot_Tp_band(
         )
 
     ax.set_yscale("log")
-    ax.invert_yaxis()  # low pressures at top
+    ax.invert_yaxis()  # low pressure at the top
     ax.yaxis.set_major_locator(mticker.LogLocator(base=10.0))
     ax.yaxis.set_major_formatter(mticker.LogFormatterMathtext(base=10.0))
     ax.yaxis.set_minor_locator(mticker.LogLocator(base=10.0, subs=np.arange(2, 10) * 0.1))
@@ -512,6 +445,7 @@ def plot_Tp_band(
         handlelength=2.2,
         handletextpad=0.8,
     )
+    # Save the figure
     fig.tight_layout()
 
     png = exp_dir / f"{outname}.png"
@@ -551,8 +485,10 @@ def main():
     )
     args = ap.parse_args()
 
+    # Number of draws
     max_samples = None if args.max_samples <= 0 else args.max_samples
 
+    # Plot
     plot_Tp_band(
         args.config,
         outname=args.outname,

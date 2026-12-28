@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sanity check of the optics grids in grids.txt: shapes, finiteness, physical ranges, n,k source.
+"""Check the optics grids in grids.txt: shapes, finite values, ranges and n,k source.
 
     python check_grids.py [names ...]
 """
@@ -24,7 +24,7 @@ for n in names:
     fin = all(np.all(np.isfinite(a)) for a in (ce, cs, ca, w, g))
     ok = fin and ce.min() > 0 and np.allclose(ce, cs + ca, rtol=1e-6) and w.min() >= 0 and w.max() <= 1 + 1e-9 \
         and g.min() >= -1 and g.max() <= 1 and bool(np.all(np.asarray(z["computed"][:])))
-    qmax = float(np.median(ce[-1, 0, :20] / geo[-1, 0]))  # largest single size, shortest wavelengths: -> ~2
+    qmax = float(np.median(ce[-1, 0, :20] / geo[-1, 0]))  # about 2 for large size parameters
     bad += not ok
     print(f"{n:16s} {str(ce.shape):>14s} {str(fin):>6s} [{w.min():.3f},{w.max():.3f}] [{g.min():+.2f},{g.max():+.2f}] "
           f"{qmax:10.2f} {f.stat().st_size / 1e6:5.1f}  {Path(z.attrs.get('setting_nk', z.attrs.get('nk_file', '?'))).name}"

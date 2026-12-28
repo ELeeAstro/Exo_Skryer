@@ -1,7 +1,4 @@
-"""
-help_print.py
-=============
-"""
+"""Print the config."""
 
 from types import SimpleNamespace
 from typing import Any, Dict, List
@@ -13,18 +10,7 @@ __all__ = [
 ]
 
 def format_duration(seconds: float) -> str:
-    """Format a duration in seconds into a human-readable string.
-
-    Parameters
-    ----------
-    seconds : float
-        Duration in seconds.
-
-    Returns
-    -------
-    str
-        Formatted duration as ``"<d>d <h>h <m>m <s>s"``.
-    """
+    """Duration [s] as "<d>d <h>h <m>m <s>s"."""
     days, rem = divmod(seconds, 24 * 3600)
     hours, rem = divmod(rem, 3600)
     minutes, seconds_final = divmod(rem, 60)
@@ -33,16 +19,20 @@ def format_duration(seconds: float) -> str:
 
 
 def _format_value(value: Any) -> str:
+    """Value as a short string."""
+    # Single values
     if value is None:
         return "None"
     if isinstance(value, bool):
         return str(value).lower()
+    # Sections of the config
     if isinstance(value, SimpleNamespace):
         entries = [f"{k}={_format_value(v)}" for k, v in vars(value).items()]
         return ", ".join(entries) if entries else "{}"
     if isinstance(value, dict):
         entries = [f"{k}={_format_value(v)}" for k, v in value.items()]
         return ", ".join(entries) if entries else "{}"
+    # Lists, written out if short
     if isinstance(value, (list, tuple)):
         if not value:
             return "[]"
@@ -57,7 +47,7 @@ def _format_value(value: Any) -> str:
 
 
 def _print_kv_table(title: str, data: Dict[str, Any]) -> None:
-    """Print a simple key/value table."""
+    """Print a key and value table."""
     print()
     print("=" * 60)
     print(title)
@@ -73,7 +63,7 @@ def _print_kv_table(title: str, data: Dict[str, Any]) -> None:
 
 
 def _print_params_table(params: List[SimpleNamespace]) -> None:
-    """Print the params section as a compact table."""
+    """Print the parameters."""
     print()
     print("=" * 60)
     print("PARAMETERS")
@@ -86,6 +76,7 @@ def _print_params_table(params: List[SimpleNamespace]) -> None:
     header = ["name", "dist", "transform", "value/low", "high", "init"]
     rows: List[List[str]] = []
 
+    # One row for each parameter
     for p in params:
         name = str(getattr(p, "name", ""))
         dist = str(getattr(p, "dist", ""))
@@ -106,14 +97,13 @@ def _print_params_table(params: List[SimpleNamespace]) -> None:
 
         rows.append([name, dist, transform, low_str, high_str, init_str])
 
-    # column widths
+    # Column widths
     cols = list(zip(header, *rows))
     widths = [max(len(str(x)) for x in col) for col in cols]
 
     def fmt_row(row):
         return "  ".join(str(x).ljust(w) for x, w in zip(row, widths))
 
-    # print
     print(fmt_row(header))
     print("  ".join("-" * w for w in widths))
     for r in rows:
@@ -121,7 +111,7 @@ def _print_params_table(params: List[SimpleNamespace]) -> None:
 
 
 def _print_opac_list(title: str, items: List[SimpleNamespace]) -> None:
-    """Print an opacity category (line/cia/ray/cloud) as a small table."""
+    """Print the entries of one opacity type."""
     print()
     print("=" * 60)
     print(title)
@@ -131,30 +121,30 @@ def _print_opac_list(title: str, items: List[SimpleNamespace]) -> None:
         print("(none)")
         return
 
-    # Collect all keys present across items
+    # Keys of all entries
     all_keys = set()
     for it in items:
         all_keys.update(vars(it).keys())
 
-    # We prefer to show 'species' and 'path' first if they exist
+    # species and path first
     preferred = ["species", "path"]
     keys = [k for k in preferred if k in all_keys] + \
            [k for k in sorted(all_keys) if k not in preferred]
 
     header = keys
+    # One row for each entry
     rows: List[List[str]] = []
     for it in items:
         d = vars(it)
         rows.append([_format_value(d.get(k, "")) for k in keys])
 
-    # column widths
+    # Column widths
     cols = list(zip(header, *rows))
     widths = [max(len(str(x)) for x in col) for col in cols]
 
     def fmt_row(row):
         return "  ".join(str(x).ljust(w) for x, w in zip(row, widths))
 
-    # print
     print(fmt_row(header))
     print("  ".join("-" * w for w in widths))
     for r in rows:
@@ -162,48 +152,35 @@ def _print_opac_list(title: str, items: List[SimpleNamespace]) -> None:
 
 
 def print_cfg(cfg: SimpleNamespace) -> None:
-    """
-    Pretty-print the entire configuration (SimpleNamespace tree)
-    in a compact, table-like format.
-
-    Sections:
-      - obs
-      - physics
-      - opac (with per-category tables)
-      - params
-      - sampling (only chosen engine)
-      - runtime
-    """
+    """Print the config: data, physics, opac, params, sampling (chosen engine only) and runtime."""
 
     print("=" * 60)
     print("CONFIGURATION SUMMARY")
     print("=" * 60)
 
-    # -------- DATA (observations) --------
+    # Data
     data = getattr(cfg, "data", SimpleNamespace())
     _print_kv_table(
         "DATA",
         {k: v for k, v in vars(data).items()},
     )
 
-    # -------- PHYSICS --------
+    # Physics
     physics = getattr(cfg, "physics", SimpleNamespace())
     _print_kv_table(
         "PHYSICS",
         {k: v for k, v in vars(physics).items()},
     )
 
-    # -------- OPAC CONFIG --------
+    # Opacities
     opac = getattr(cfg, "opac", SimpleNamespace())
 
-    # Top-level opac keys as a quick overview
     _print_kv_table(
         "OPACITY CONFIG (overview)",
         {k: v for k, v in vars(opac).items()},
     )
 
-    # Per-category detailed tables
-    # LINE
+    # Line
     line_cfg = getattr(opac, "line", None)
     if isinstance(line_cfg, list):
         _print_opac_list("OPACITY [line]", line_cfg)
@@ -217,59 +194,56 @@ def print_cfg(cfg: SimpleNamespace) -> None:
     else:
         _print_kv_table("OPACITY [cia]", {"cia": cia_cfg})
 
-    # RAY
+    # Rayleigh
     ray_cfg = getattr(opac, "ray", None)
     if isinstance(ray_cfg, list):
         _print_opac_list("OPACITY [ray]", ray_cfg)
     else:
         _print_kv_table("OPACITY [ray]", {"ray": ray_cfg})
 
-    # CLOUD
+    # Cloud
     cld_cfg = getattr(opac, "cloud", None)
     if isinstance(cld_cfg, list):
         _print_opac_list("OPACITY [cloud]", cld_cfg)
     else:
         _print_kv_table("OPACITY [cloud]", {"cloud": cld_cfg})
 
-    # -------- PARAMS (table) --------
+    # Parameters
     params = getattr(cfg, "params", []) or []
     _print_params_table(params)
 
-    # -------- SAMPLING (only chosen engine) --------
+    # Sampling, chosen engine only
     sampling = getattr(cfg, "sampling", SimpleNamespace())
     if vars(sampling):
         engine = getattr(sampling, "engine", None)
 
-        # Global engine choice
         _print_kv_table(
             "SAMPLING (ENGINE CHOICE)",
             {"engine": engine} if engine is not None else {},
         )
 
+        # Settings of the chosen sampler only
         if engine is not None:
             chosen = getattr(sampling, engine, None)
 
             if isinstance(chosen, SimpleNamespace):
                 chosen_dict = vars(chosen).copy()
 
-                # Special handling for jaxns.termination
+                # jaxns.termination is its own table
                 if engine == "jaxns":
                     term = chosen_dict.pop("termination", None)
 
-                    # Main jaxns settings (without termination)
                     _print_kv_table(
                         f"SAMPLING [{engine}]",
                         chosen_dict,
                     )
 
-                    # Termination as its own sub-section
                     if isinstance(term, SimpleNamespace):
                         _print_kv_table(
                             "SAMPLING [jaxns] - termination",
                             vars(term),
                         )
                 else:
-                    # Simple engine: print its config as a flat table
                     _print_kv_table(
                         f"SAMPLING [{engine}]",
                         chosen_dict,
@@ -282,7 +256,7 @@ def print_cfg(cfg: SimpleNamespace) -> None:
     else:
         _print_kv_table("SAMPLING", {})
 
-    # -------- RUNTIME --------
+    # Runtime
     runtime = getattr(cfg, "runtime", SimpleNamespace())
     _print_kv_table(
         "RUNTIME",

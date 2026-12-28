@@ -1,25 +1,14 @@
-"""
-build_model_trans.py
-====================
+"""Forward model for transmission spectra.
 
-Forward model for transmission spectra (``physics.rt_scheme``: ``transit_1d``, ``transit_1_5d``,
-``transit_1_5d_map``, ``transit_2d``, ``transit_3d``).
+1. A column scheme (``trans_schemes.select_column_scheme``) sets the atmosphere of every column, on a grid of
+   azimuth sectors x zenith slices:
 
-1. Columns: a column scheme (``trans_schemes.select_column_scheme``) builds every column of the
-   zone grid (azimuth sectors x zenith slices, sector-major):
+   - ``trans_scheme_limb`` (transit_1d, transit_1_5d): one atmosphere per limb
+   - ``trans_scheme_field`` (transit_1_5d_map, transit_2d, transit_3d): isothermal columns from a horizontal
+     field (``physics.T_field``), or two reference atmospheres mixed by weight maps
 
-   - limb (``trans_scheme_limb``; transit_1d / 1_5d): one atmosphere per limb;
-   - field (``trans_scheme_field``; transit_1_5d_map / 2d / 3d): isothermal zone columns from a
-     horizontal field (``physics.T_field``, default kelp; ``shallow_water``), or two reference
-     atmospheres mixed by weight maps.
-
-   Each column is a full 1D atmosphere built with the ``build_common`` kernels; columns are vmapped.
-
-2. RT and output, shared by all schemes: multi-column core (``RT_trans_core_os.sector_dR2`` /
-   ``RT_trans_core_ck.sector_dR2_ro``) on one ray grid (``RT_trans_geometry``); Iceberg clouds
-   (``physics.iceberg_cloud``) and partial cloud cover (``f_cloud``, transit_1d / 1_5d / 1_5d_map).
-   Limb scheme: east / west columns; field and Iceberg: evening / morning spectra from
-   azimuthal weights (``RT_trans_geometry.azimuth_weights``).
+2. The RT (``RT_trans_core_os``, ``RT_trans_core_ck``) uses one ray grid for all columns (``RT_trans_geometry``).
+   Partial cloud cover: ``f_cloud`` (transit_1d, transit_1_5d, transit_1_5d_map) or ``physics.iceberg_cloud``.
 """
 
 from __future__ import annotations
@@ -63,13 +52,10 @@ def _flag(raw) -> bool:
 
 
 def iceberg_dtau(states, params):
-    """Grey Iceberg-cloud optical depth (ncol, nlay) of every column (Eq. 47).
+    """Grey Iceberg cloud optical depth (ncol, nlay) of every column (MacDonald & Lewis 2022, Eq. 47).
 
-    kappa_cld = 10**log_10_k_cld [m^-1] fills P >= P_cld (P_cld = 10**log_10_p_cld bar).
-    A layer cut by P_cld gets its fraction (in log P) below P_cld, so a P_cld on a level
-    reproduces POSEIDON's layer-centre switch. Pressures in the state are dyne cm^-2,
-    dz in cm (kappa converted to cm^-1).
-    """
+    kappa_cld = 10**log_10_k_cld [m^-1] at P >= 10**log_10_p_cld [bar]. A layer cut by P_cld gets its fraction
+    in log P below P_cld."""
     kappa = 10.0 ** params["log_10_k_cld"] * 1.0e-2
     lp = jnp.log(states["p_lev"])                                       # (ncol, nlev), bottom first
     lp_cld = jnp.log(10.0 ** params["log_10_p_cld"] * bar)
@@ -90,13 +76,12 @@ def build_forward_model_trans(
     return_highres: bool = False,
     exp_dir: Optional[Path] = None,
 ) -> Callable[[Dict[str, jnp.ndarray]], Union[jnp.ndarray, Dict[str, jnp.ndarray]]]:
-    """Build the JIT-compiled transmission forward model (see module docstring).
+    """Build the JIT-compiled transmission forward model.
 
-    Returns ``forward_model(params)`` giving the binned spectrum the likelihood uses
-    (for 1.5D with limb observations: the evening then morning half-annulus spectra), or
-    with ``return_highres`` a dict of high-resolution and binned spectra and diagnostics.
-    """
-    del stellar_flux  # transmission does not use the stellar spectrum
+    ``forward_model(params)`` gives the binned spectrum used by the likelihood. With limb observations this is the
+    evening then the morning spectrum. With ``return_highres`` it gives a dict of spectra and diagnostics."""
+    del stellar_flux  # not used in transmission
+    # Schemes, chemistry and opacity tables
     rt_scheme = str(cfg.physics.rt_scheme).strip().lower()
     geometry = TRANSIT_GEOMETRY.get(rt_scheme, "1d")
     spec = select_model(cfg, geometry)
@@ -104,34 +89,34 @@ def build_forward_model_trans(
     opac_cache = XS.runtime_opacity_cache()
     validate_model(cfg, spec, opac_cache)
 
-    # Column scheme (limb or field): sets the zone grid
+    # The column scheme sets the grid of columns
     scheme = select_column_scheme(cfg, geometry, spec)
     n_sector, n_slice = scheme.n_sector, scheme.n_slice
     azimuth_output = scheme.azimuth_output
     iceberg = _flag(getattr(cfg.physics, "iceberg_cloud", False))
-    # Iceberg cloud opacity: the POSEIDON grey deck (log_10_k_cld [m^-1], benchmarks) or, by default,
-    # the column's own cloud scheme (e.g. vert_cloud: slab + opac_cloud: grey_profile) masked in angle.
+    # Iceberg opacity: the POSEIDON grey deck (log_10_k_cld [m^-1]) or the cloud scheme of the column
     iceberg_deck = iceberg and any(q.name in ("log_10_k_cld", "log_10_k_cld_joint") for q in cfg.params)
     has_limb_obs = (geometry in ("1_5d", "3d") or azimuth_output) and bool(obs.get("has_limb_observations", False))
     mode = "os" if not spec.ck else ("ck_trans" if spec.ck_mix is CkMix.TRANS else "ck")
     want_contrib = spec.contri_func
-    # Sectors in parallel (vmap, default) or one at a time (map, less memory).
+    # Sectors all at once (vmap) or one at a time (map, less memory)
     sector_loop = str(getattr(cfg.physics, "sector_loop", "vmap")).strip().lower()
     if sector_loop not in SECTOR_LOOPS:
         raise ValueError(f"physics.sector_loop must be one of {SECTOR_LOOPS}, got {sector_loop!r}.")
-    # Precision of the opacity sums and the RT: float32 (default) or float64 (physics.rt_precision).
+    # Precision of the opacity sums and the RT
     rt_precision = parse_rt_precision(cfg, "float32")
 
     nlay = int(getattr(cfg.physics, "nlay", 99))
-    # Diagnostics only: limb-average band full width [deg], capped at the scheme's band (None: scheme's).
-    # Default 20 deg: slant tau is concentrated within ~sqrt(H / R) of the terminator (|theta| <~ 10 deg).
+    # Full width of the terminator band for the limb-average diagnostics [deg], None: width of the scheme
     raw_band = getattr(cfg.physics, "limb_band_deg", 20.0)
     limb_band_diag = (None if raw_band is None or str(raw_band).strip().lower() in ("none", "off", "false")
                       else float(raw_band))
     if limb_band_diag is not None and not 0.0 < limb_band_diag <= 180.0:
         raise ValueError(f"physics.limb_band_deg must be in (0, 180] degrees or None, got {raw_band!r}.")
+    # Fixed inputs: wavelengths and bandpasses
     wl_hi = jnp.asarray(np.asarray(XS.master_wavelength_cut(), dtype=float))
     bandpass_cache = get_bandpass_cache()
+    # Kernels of the column
     chem, trace_species = prepare_chemistry_kernel(cfg, spec.chem, spec.opacity_schemes())
     mu_kernel = make_mu_kernel(cfg, spec, trace_species)
     atmosphere = make_atmosphere_fn(spec, chem, mu_kernel, nlay)
@@ -142,16 +127,18 @@ def build_forward_model_trans(
 
     @jax.jit
     def _forward_model_impl(params, wl, opac, bandpass):
+        """Transit spectrum of all columns."""
+        # Parameters of each column
         all_params = {**fixed_params, **params}
         joint, anchors = scheme.split_params(all_params)
 
-        # State and opacities in one vmapped function: static fields of the state (nlay, nwl,
-        # flags) are traced once they leave a vmap, and the opacity kernels need them static.
+        # State and opacities stay in one vmapped function, as the opacity kernels need the static state fields
         def with_opacities(state, p):
             if rt_precision == "float32":
-                state = {**state, "opac_float32": 1}     # opacity sums in float32 (aux_functions.opac_dtype)
+                state = {**state, "opac_float32": 1}  # see aux_functions.opac_dtype
             return state, p, opacities(state, p, opac)
 
+        # Atmosphere and opacities of every column
         ctx = ColumnContext(
             column=lambda prof, p: with_opacities(*column(prof, p, wl, opac)),
             atmosphere=None if atmosphere is None else (lambda p: with_opacities(*atmosphere(p, wl, opac))),
@@ -160,7 +147,7 @@ def build_forward_model_trans(
         states, col_params, comps = cols.states, cols.col_params, cols.comps
         theta_edges, w_night, frac_all = cols.theta_edges, cols.w_night, cols.sector_frac
 
-        # Columns are sector-major: (nsector * nslice, ...) -> (nsector, nslice, ...).
+        # Sector-major columns: (nsector * nslice, ...) -> (nsector, nslice, ...)
         grid = lambda x: x.reshape((n_sector, n_slice) + x.shape[1:])
         R_s = states["R_s"][0]
         r_low = grid(states["R0"][:, None] + states["z_lev"][:, :-1])
@@ -168,7 +155,7 @@ def build_forward_model_trans(
         g_weights = _get_ck_weights(opac)[: comps["line"].shape[-1]] if mode == "ck" else None
         partial_cloud = "f_cloud" in col_params and "cloud" in comps
 
-        # With rt_precision float32 the RT inputs are built in float32 (half the memory traffic).
+        # RT inputs in float32 to save memory
         rt_dtype = jnp.float32 if rt_precision == "float32" else None
         lowp = (lambda x: x) if rt_dtype is None else (lambda x: x.astype(rt_dtype))
 
@@ -184,10 +171,9 @@ def build_forward_model_trans(
         def areas(dt, edges, zone=None, cloud=None, cloudy=None):
             """Per-sector absorbing area (nsector, nwl[, ng]), per-cell contribution, R_base.
 
-            ``edges`` may be zone edges with ``zone`` (nslice',) the column of each zone (an
-            inserted zone edge). With ``cloud`` (nsector, nslice, nlay[, nwl]), a per-column
-            cloud optical depth present in the ``cloudy`` zones, the area is (nsector, 2, nwl[, ng]):
-            clear and cloudy from one gas pass.
+            ``zone`` (nslice',) is the column of each zone in ``edges``. With ``cloud``, an optical depth
+            (nsector, nslice, nlay[, nwl]) in the ``cloudy`` zones, the area is (nsector, 2, nwl[, ng]) for
+            clear and cloudy.
             """
             cloud_fn = None if cloud is None else (lambda j: cloud[j])
             if mode == "ck_trans":
@@ -198,11 +184,10 @@ def build_forward_model_trans(
             return sector_dR2(r_low, r_up, edges, lambda j: dt[j], g_weights, want_contrib, sector_loop, cloud_fn,
                               rt_precision, zone, cloudy)
 
-        # With an Iceberg mask on the column clouds the base columns are clear.
+        # With an Iceberg mask on the column clouds, the base columns are clear
         dtau = column_dtau(clear=iceberg and not iceberg_deck)
         if iceberg:
-            # Clear and cloudy areas of every sector from one gas pass on the zone grid with
-            # theta_0 inserted; the cloud optical depth is added only in the cloudy zones.
+            # Clear and cloudy areas of every sector, on the slices with theta_0 inserted
             W = azimuth_weights(cols.phi_edges, jnp.deg2rad(joint.get("phi_0_cld", -90.0)),
                                 joint.get("f_cld", 1.0), cloud=True)                  # (nsec, 2, 2)
             edges_c, zone_c, cloudy_zone = insert_zone_edge(
@@ -225,18 +210,18 @@ def build_forward_model_trans(
                 contrib = fc * contrib + (1.0 - fc) * contrib_clear
 
         def limb_block():
-            """Per-column profiles and evening / morning limb weights (see ``limb_summary``).
+            """Column profiles and evening / morning limb weights, for ``limb_summary``.
 
-            weights (ncol, 2): column share of each limb (sums to 1), azimuthal share x slice overlap
-            with the terminator band (``cols.limb_band``, capped at ``physics.limb_band_deg``).
-            cloud_cover (ncol, nlay): slab cover x condensation mask x maps.cloud amount x f_cloud.
-            """
+            weights (ncol, 2): share of each column in each limb, inside the terminator band.
+            cloud_cover (ncol, nlay): slab cover x condensation mask x cloud amount x f_cloud."""
+            # Weights in latitude, evening and morning
             if azimuth_output:
                 a = azimuth_weights(cols.phi_edges)[:, 0, :]
             elif n_sector == 2:
                 a = jnp.eye(2)                                                # east = evening, west = morning
             else:
                 a = jnp.ones((1, 2))
+            # Weights along the ray, inside the band
             if n_slice == 1 or cols.limb_band is None:
                 s = jnp.ones(n_slice)
             else:
@@ -244,8 +229,10 @@ def build_forward_model_trans(
                     cols.limb_band, jnp.deg2rad(limb_band_diag))
                 b = 0.5 * band
                 s = jnp.clip(jnp.minimum(theta_edges[1:], b) - jnp.maximum(theta_edges[:-1], -b), 0.0, None)
+            # Weights of each column
             w = (a[:, None, :] * s[None, :, None]).reshape(n_sector * n_slice, 2)
             w = w / jnp.sum(w, axis=0, keepdims=True)
+            # Cloud cover of each column
             cover = states.get("cloud_cover_lay", jnp.zeros_like(states["T_lay"]))
             if cols.cloud_amount is not None:
                 cover = cover * cols.cloud_amount[:, None]
@@ -255,12 +242,12 @@ def build_forward_model_trans(
                     "vmr": {k: v for k, v in states["vmr_lay"].items() if not k.startswith("__")}}
 
         def depth(dR2_s):
-            """Full-circle-equivalent depth of each sector (nsector, nwl), g-weighted."""
+            """Depth of each sector as if it covered the full circle (nsector, nwl)."""
             D = (R_base**2 + dR2_s) / (R_s**2)
             return jnp.sum(D * g_weights.astype(D.dtype), axis=-1) if g_weights is not None else D
 
         if azimuth_output or iceberg:
-            # Shares of the full annulus per (sector, clear/cloudy, evening/morning).
+            # Shares of the annulus per (sector, clear/cloudy, evening/morning)
             if iceberg:
                 D_cs = depth(dR2_cs)                                          # (nsec, 2, nwl)
             else:
@@ -272,13 +259,14 @@ def build_forward_model_trans(
             if not azimuth_output and n_sector == 2:
                 D_sector = D_limb                                             # east = evening, west = morning
         else:
-            # Each sector's share of the transit depth; they sum to the total.
+            # Share of the transit depth of each sector
             frac = frac_all.reshape((-1,) + (1,) * (dR2.ndim - 1))
             D_sector = frac * (R_base**2 + dR2) / (R_s**2)                   # (nsector, nwl[, ng])
             if g_weights is not None:
                 D_sector = jnp.sum(D_sector * g_weights.astype(D_sector.dtype), axis=-1)
             D_hires = jnp.sum(D_sector, axis=0)
 
+        # One column
         if geometry == "1d" and not azimuth_output:
             D_bin = apply_response_functions_cached(D_hires, bandpass)
             if not return_highres:
@@ -289,9 +277,11 @@ def build_forward_model_trans(
             atm = {k: state0[k] for k in ("p_lev", "T_lev", "p_lay", "T_lay", "mu_lay", "q_c_lay", "Kzz_lay")
                    if k in state0}
             atm["vmr"] = {k: v for k, v in state0["vmr_lay"].items() if not k.startswith("__")}
+            # Extra output for plots
             result["atm"] = atm
             if spec.cloud is not None:
                 result["cloud_optics"] = {k: comps0[k] for k in ("cloud", "cloud_ssa", "cloud_g")}
+            # Contribution function
             if want_contrib:
                 dR2_w = jnp.sum(dR2 * g_weights, axis=-1) if g_weights is not None else dR2
                 result["contrib_func"] = contrib[0, 0] / jnp.maximum(dR2_w[0][None, :], 1e-30)
@@ -299,7 +289,7 @@ def build_forward_model_trans(
             return result
 
         if azimuth_output:
-            # Evening / morning half-annulus shares (each a 1/2 of the annulus), like 1.5D east / west.
+            # Evening and morning shares, each half of the annulus
             binned_limb = jax.vmap(lambda d: apply_response_functions_cached(d, bandpass))(D_limb)
             D_bin = jnp.sum(binned_limb, axis=0)
             if has_limb_obs:
@@ -308,6 +298,7 @@ def build_forward_model_trans(
                 likelihood = D_bin
             if not return_highres:
                 return likelihood
+            # Extra output for plots
             diag = {"r_low_columns": r_low, "r_up_columns": r_up, "sector_frac": frac_all, "azimuth_weights": W}
             if mode == "os":
                 diag["dtau_columns"] = dtau
@@ -325,9 +316,10 @@ def build_forward_model_trans(
                 "z_lev_columns": states["z_lev"], "limb": limb_block(), **diag,
             }
 
-        # 1.5D / 3D: sector j's depth is its half-annulus share (= 0.5 x its full-circle depth).
+        # Each limb contributes its share of the annulus
         binned_sector = jax.vmap(lambda d: apply_response_functions_cached(d, bandpass))(D_sector)
         binned_combined = jnp.sum(binned_sector, axis=0)
+        # Order of the limb data in the likelihood
         if has_limb_obs:
             binned_likelihood = jnp.concatenate(
                 [binned_sector[0][obs["east_slice"]], binned_sector[1][obs["west_slice"]]], axis=0)
@@ -335,10 +327,12 @@ def build_forward_model_trans(
             binned_likelihood = binned_combined
         if not return_highres:
             return binned_likelihood
+        # Diagnostics
         extra = {}
         if geometry == "3d":
             extra = {"theta_edges": theta_edges, "night_weight": w_night,
                      "T_lay_columns": grid(states["T_lay"]), "z_lev_columns": grid(states["z_lev"])}
+        # Full limb depths, and _scaled for their share of the annulus
         return {**extra,
             "hires_east": D_sector[0] / scheme.fracs[0], "hires_west": D_sector[1] / scheme.fracs[1],
             "hires_combined": D_hires,
@@ -352,6 +346,7 @@ def build_forward_model_trans(
             "limb": limb_block(),
         }
 
+    # Trace once to find errors, then return the model
     runtime_args = (wl_hi, opac_cache, bandpass_cache)
     check_model_traces(cfg, _forward_model_impl, *runtime_args)
 

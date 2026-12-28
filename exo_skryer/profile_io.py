@@ -1,26 +1,13 @@
-"""
-profile_io.py
-=============
+"""Read T-p, VMR and cloud profiles from text files, for the ``file`` schemes.
 
-User-supplied 1D atmospheric profiles for forward models: T-p-mu-Kzz,
-volume mixing ratios and condensate clouds, read from text files and used by
-the ``file`` kernels (``vert_Tp: file``, ``vert_mu: file``, ``vert_chem:
-file``, ``vert_cloud: file``, ``opac_cloud: file``).
+Whitespace separated columns with a header line, pressure in bar, rows in any order:
 
-Files are whitespace-separated text with a header line naming the columns
-(it may start with ``#``; other ``#`` lines are comments). Pressure is in bar
-(``p_bar``). Rows may be in any order.
+- T-p file: ``p_bar  T_K  [mu_amu]  [Kzz_cm2s]``. Its pressures are the model layers.
+- VMR file: ``p_bar  <species> ...``
+- Cloud file: ``p_bar  species  q_c  reff_um  [sigma]``, one row per layer and species, with q_c the mass mixing
+  ratio, reff_um the effective radius [um] and sigma the lognormal width.
 
-- T-p-mu-Kzz file, one row per layer: ``p_bar  T_K  [mu_amu]  [Kzz_cm2s]``,
-  mu the mean molecular weight (g/mol), Kzz in cm^2 s^-1. Its pressures are
-  the model layers. ``vert_mu: file`` uses its mu column.
-- VMR file, one row per layer: ``p_bar  <species> ...``.
-- Cloud file, long format, one row per layer and species:
-  ``p_bar  species  q_c  reff_um  [sigma]``, with q_c the condensate mass per
-  mass of gas, reff_um the effective (area-weighted mean) radius in microns and
-  sigma the lognormal geometric width.
-
-Config (``profile:`` section)::
+Config::
 
     profile:
       tp_file: ../../profiles/my_TpmuKzz.txt
@@ -28,22 +15,16 @@ Config (``profile:`` section)::
       cloud_file: ../../profiles/my_clouds.txt
       cloud_method: lxmie       # lxmie | madt | f18
       cloud_dist: lognormal     # lognormal | mono
-      cloud_sigma: 2.0          # width where the cloud file has no sigma column
-      cloud_nr: 400             # radii in the lognormal efficiency table (cloud_quad: table)
-      cloud_quad: table         # table | trapz | grid (lognormal size integral, see _load_cloud)
-      cloud_nz: 101             # z points per layer for cloud_quad: trapz
+      cloud_sigma: 2.0          # width if the file has no sigma column
+      cloud_nr: 400             # radii in the efficiency table (cloud_quad: table)
+      cloud_quad: table         # table | trapz | grid, lognormal size integral
+      cloud_nz: 101             # points per layer (cloud_quad: trapz)
       f18: {Q0: 20.0, Q1: 1.0, a: 4.0}
 
-and per cloud species in ``opac.cloud``: ``{species, rho, path}`` (``path``,
-the n,k file, for lxmie/madt; optional ``Q0``/``Q1``/``a`` override ``profile.f18``).
+Each cloud species needs an ``opac.cloud`` entry ``{species, rho, path}``, with path the n,k file.
 
-All profile data are loaded once at setup. The VMR and cloud profiles are
-interpolated onto the model layers in log p with monotone cubic (PCHIP)
-interpolation of log values (mixing ratios spanning decades interpolate
-sensibly, with no overshoot between file pressures). Outside a file's pressure range the
-VMRs keep their end values, and the clouds are zero. The cloud optical properties (per gram of condensate)
-are computed once at setup on the cloud file's pressures; each forward-model
-call only interpolates them to the layers and sums the species.
+VMR and clouds are interpolated to the layers in log p (PCHIP). Outside the pressures of the file the VMRs keep their
+end values and the clouds are zero.
 """
 
 from __future__ import annotations
@@ -78,8 +59,8 @@ __all__ = [
     "CLOUD_CACHE_KEYS",
 ]
 
-_LOG_FLOOR = 1.0e-30           # floor for log interpolation of VMR / q_c (zeros stay zero)
-_LOGNORMAL_N_NODES = 41        # as opacity_cloud._lognormal_cloud
+_LOG_FLOOR = 1.0e-30  # smallest VMR and q_c for the log interpolation
+_LOGNORMAL_N_NODES = 41  # same as opacity_cloud._lognormal_cloud
 _LOGNORMAL_Z_MAX = 5.0
 
 CLOUD_CACHE_KEYS = ("profile_cloud_kext", "profile_cloud_ksca", "profile_cloud_kscag")
@@ -87,9 +68,6 @@ CLOUD_CACHE_KEYS = ("profile_cloud_kext", "profile_cloud_ksca", "profile_cloud_k
 _STATE: Dict[str, object] = {}
 
 
-# ---------------------------------------------------------------------------
-# File reading
-# ---------------------------------------------------------------------------
 def _is_number(tok: str) -> bool:
     try:
         float(tok)
@@ -99,16 +77,16 @@ def _is_number(tok: str) -> bool:
 
 
 def read_table(path: Path) -> Dict[str, np.ndarray]:
-    """Read a whitespace table with a header line; returns {column: array}.
+    """Read a table with a header line, returns {column: array}.
 
-    The header is the first non-comment line if it is not numeric, else the
-    last ``#`` line before the data. Numeric columns become float arrays,
-    others string arrays.
+    The header is the first line that is not a number, or the last # line before the data.
     """
+    # Read the lines
     lines = [line.strip() for line in Path(path).read_text().splitlines()]
     header = None
     last_comment = None
     rows = []
+    # Header is the first text line, or the last comment before the data
     for line in lines:
         if not line:
             continue
@@ -125,6 +103,7 @@ def read_table(path: Path) -> Dict[str, np.ndarray]:
         header = last_comment.split() if last_comment else None
     if header is None:
         raise ValueError(f"{path}: no header line naming the columns.")
+    # Check the rows
     if not rows:
         raise ValueError(f"{path}: no data rows.")
     if any(len(r) != len(header) for r in rows):
@@ -132,6 +111,7 @@ def read_table(path: Path) -> Dict[str, np.ndarray]:
         raise ValueError(f"{path}: data row {bad + 1} has {len(rows[bad])} values, header has {len(header)} columns.")
     if len(set(header)) != len(header):
         raise ValueError(f"{path}: duplicate column names in header {header}.")
+    # Columns as numbers, or as text
     cols = {}
     for j, name in enumerate(header):
         vals = [r[j] for r in rows]
@@ -161,10 +141,9 @@ def _pressure(cols, path) -> np.ndarray:
     return p
 
 
-# ---------------------------------------------------------------------------
-# Loading (setup)
-# ---------------------------------------------------------------------------
 def _load_tp(path: Path) -> None:
+    """Read the T-p profile file, with optional mu and Kzz."""
+    # Read and check the columns
     cols = read_table(path)
     p = _pressure(cols, path)
     if "T_K" not in cols:
@@ -173,7 +152,8 @@ def _load_tp(path: Path) -> None:
     if unknown:
         raise ValueError(f"{path}: unknown columns {sorted(unknown)} "
                          "(expected p_bar, T_K, optional mu_amu and Kzz_cm2s).")
-    order = np.argsort(-p)                      # bottom (high p) first, as the model grid
+    # Sort from the bottom
+    order = np.argsort(-p)  # bottom first
     p_lay = p[order]
     if np.any(np.diff(p_lay) >= 0):
         raise ValueError(f"{path}: duplicate pressures.")
@@ -183,9 +163,7 @@ def _load_tp(path: Path) -> None:
     if np.any(~np.isfinite(T_lay)) or np.any(T_lay <= 0):
         raise ValueError(f"{path}: T_K must be positive.")
 
-    # Levels: geometric means between layers; the two end levels half a layer
-    # beyond the end layers in log p. T on the levels: PCHIP in log p inside,
-    # linear extrapolation from the end layers at the two end levels.
+    # Levels halfway between the layers in log p, end levels half a layer outside
     lp = np.log(p_lay)
     lp_lev = np.empty(len(lp) + 1)
     lp_lev[1:-1] = 0.5 * (lp[:-1] + lp[1:])
@@ -193,7 +171,7 @@ def _load_tp(path: Path) -> None:
     lp_lev[-1] = lp[-1] + 0.5 * (lp[-1] - lp[-2])
     T_lev = np.empty_like(lp_lev)
     if len(lp) >= 3:
-        # Monotone cubic (PCHIP) in log p: no overshoot, closer than linear for smooth profiles
+        # PCHIP in log p
         from scipy.interpolate import PchipInterpolator
         T_lev[1:-1] = PchipInterpolator(lp[::-1], T_lay[::-1])(lp_lev[1:-1])
     else:
@@ -202,18 +180,21 @@ def _load_tp(path: Path) -> None:
     T_lev[-1] = T_lay[-1] + (T_lay[-1] - T_lay[-2]) * (lp_lev[-1] - lp[-1]) / (lp[-1] - lp[-2])
     T_lev = np.maximum(T_lev, 1.0)
 
+    # Kzz [cm2 s-1]
     kzz = None
     if "Kzz_cm2s" in cols:
         kzz = cols["Kzz_cm2s"][order]
         if np.any(~np.isfinite(kzz)) or np.any(kzz <= 0):
             raise ValueError(f"{path}: Kzz_cm2s must be positive.")
 
+    # Mean molecular weight [g mol-1]
     mu = None
     if "mu_amu" in cols:
         mu = cols["mu_amu"][order]
         if np.any(~np.isfinite(mu)) or np.any(mu <= 0):
             raise ValueError(f"{path}: mu_amu must be positive.")
 
+    # Keep for the forward model
     _STATE["tp"] = {
         "p_lay": p_lay * bar, "p_lev": np.exp(lp_lev) * bar,
         "T_lay": T_lay, "T_lev": T_lev, "mu_lay": mu, "Kzz_lay": kzz, "path": str(path),
@@ -229,6 +210,7 @@ def _load_vmr(path: Path) -> None:
     cols = read_table(path)
     p = _pressure(cols, path)
     order = np.argsort(p)                       # increasing p for interpolation
+    # One column for each species
     vmr = {}
     for name, v in cols.items():
         if name == "p_bar":
@@ -244,6 +226,7 @@ def _load_vmr(path: Path) -> None:
         vmr[name] = v
     if not vmr:
         raise ValueError(f"{path}: no species columns.")
+    # Fill with H2 and He if both are missing
     total = sum(vmr.values())
     if np.any(total > 1.0 + 1e-6):
         raise ValueError(f"{path}: VMRs sum to more than 1 (max {total.max():.6f}).")
@@ -268,7 +251,7 @@ def _nk_on_grid(path: Path, wl: np.ndarray):
 
 
 def _efficiency_table(method: str, wl: np.ndarray, r_cm: np.ndarray, n=None, k=None, f18=None):
-    """(Q_ext, Q_sca, g), each (nr, nwl), from the chosen method at radii r_cm."""
+    """(Q_ext, Q_sca, g) at radii r_cm, each (nr, nwl)."""
     from .opacity_cloud import compute_cloud_efficiencies
 
     wl_j = jnp.asarray(wl)
@@ -283,12 +266,7 @@ def _efficiency_table(method: str, wl: np.ndarray, r_cm: np.ndarray, n=None, k=N
 
 
 def _interp_logr(table: np.ndarray, log_r_tab: np.ndarray, log_r: np.ndarray, log_values: bool) -> np.ndarray:
-    """Interpolate (nr, nwl) tables in log r at points log_r (m,) -> (m, nwl), monotone cubic (PCHIP).
-
-    With ``log_values`` the interpolation is in log Q (exact for power laws such
-    as the small-particle Q ~ r^4 regime) for every wavelength whose column is
-    positive; otherwise (and for g) in Q. Points outside the table are clamped.
-    """
+    """Interpolate (nr, nwl) tables in log r (PCHIP), in log Q with log_values. Clamped to the table."""
     from scipy.interpolate import PchipInterpolator
     x = np.clip(log_r, log_r_tab[0], log_r_tab[-1])
     if len(log_r_tab) < 2:
@@ -302,11 +280,11 @@ def _interp_logr(table: np.ndarray, log_r_tab: np.ndarray, log_r: np.ndarray, lo
 
 
 def _read_optics_grid(path: Path) -> Dict[str, np.ndarray]:
-    """Raw optics grid (zarr.zip or HDF5): log10 r_g, sigma_g, log10 wavelength and the
-    (3, nr, ns, nwl) table [log10 C_ext/<V>, log10 C_sca/<V>, g], as registry_cloud builds it."""
+    """Read an optics grid: log10 r_g [um], sigma_g, log10 wl [um] and log10 C_ext/<V>, log10 C_sca/<V>, g."""
     keys = ("r_g_micron", "sigma_g", "wavelength_micron", "c_ext_cm2", "c_sca_cm2",
             "asymmetry_parameter", "mean_particle_volume_cm3")
     path = Path(path)
+    # Read zarr or HDF5
     if path.name.endswith(".zarr.zip"):
         import zarr
         from zarr.storage import ZipStore
@@ -316,6 +294,7 @@ def _read_optics_grid(path: Path) -> Dict[str, np.ndarray]:
         import h5py
         with h5py.File(path, "r") as f:
             a = {k: np.asarray(f[k][()], dtype=np.float64) for k in keys}
+    # Cross sections per particle volume, in log10
     vol = a["mean_particle_volume_cm3"][:, :, None]
     floor = 1e-300
     table = np.stack([np.log10(np.maximum(a["c_ext_cm2"] / vol, floor)),
@@ -326,6 +305,8 @@ def _read_optics_grid(path: Path) -> Dict[str, np.ndarray]:
 
 
 def _load_cloud(path: Path, cfg, wl: np.ndarray) -> None:
+    """Optical properties of the cloud in the profile file."""
+    # Settings
     pcfg = getattr(cfg, "profile", None)
     method = str(getattr(pcfg, "cloud_method", "lxmie")).strip().lower()
     if method not in ("lxmie", "madt", "f18"):
@@ -345,6 +326,7 @@ def _load_cloud(path: Path, cfg, wl: np.ndarray) -> None:
         raise ValueError("profile.cloud_nz must be >= 3.")
     f18_default = getattr(pcfg, "f18", None)
 
+    # Read and check the columns
     cols = read_table(path)
     p = _pressure(cols, path)
     for need in ("species", "q_c", "reff_um"):
@@ -363,29 +345,34 @@ def _load_cloud(path: Path, cfg, wl: np.ndarray) -> None:
     if np.any(sigma < 1.0):
         raise ValueError(f"{path}: sigma must be >= 1.")
 
-    p_all = np.unique(p)                        # increasing
+    # All pressures and species
+    p_all = np.unique(p)
     species = [str(s) for s in dict.fromkeys(species_col)]
     spec_cfg = _cloud_species_cfg(cfg)
     missing = [s for s in species if s not in spec_cfg]
     if missing:
         raise ValueError(f"{path}: cloud species {missing} have no opac.cloud entry (rho, and n,k path for {method}).")
 
+    # Arrays of the condensate and opacities
     nsp, npres, nwl = len(species), len(p_all), len(wl)
     qc_grid = np.zeros((nsp, npres))
     kext = np.zeros((nsp, npres, nwl))
     ksca = np.zeros((nsp, npres, nwl))
     kscag = np.zeros((nsp, npres, nwl))
+    # Nodes and weights of the lognormal distribution
     z = np.linspace(-_LOGNORMAL_Z_MAX, _LOGNORMAL_Z_MAX, _LOGNORMAL_N_NODES)
     w = np.exp(-z ** 2) * (z[1] - z[0]) / np.sqrt(np.pi)
     w[[0, -1]] *= 0.5
 
     t0 = time.perf_counter()
+    # One species at a time
     for si, s in enumerate(species):
         e = spec_cfg[s]
         rho = getattr(e, "rho", None)
         if rho is None:
             raise ValueError(f"opac.cloud entry for '{s}' needs 'rho' (bulk density, g cm^-3).")
         rho = float(rho)
+        # Rows of this species, sorted in pressure
         sel = species_col == s
         ps, qs, rs, sg = p[sel], q_c[sel], reff[sel], sigma[sel]
         if len(np.unique(ps)) != len(ps):
@@ -393,14 +380,15 @@ def _load_cloud(path: Path, cfg, wl: np.ndarray) -> None:
         o = np.argsort(ps)
         ps, qs, rs, sg = ps[o], qs[o], rs[o], sg[o]
         ln_s = np.log(sg)
-        # Effective radius -> lognormal median radius
+        # Effective to median radius
         r_g_um = rs * np.exp(-2.5 * ln_s ** 2) if dist == "lognormal" else rs
         r_g = r_g_um * 1e-4
         if dist == "lognormal":
-            r_nodes = r_g[:, None] * np.exp(np.sqrt(2.0) * ln_s[:, None] * z[None, :])   # (m, nz)
+            r_nodes = r_g[:, None] * np.exp(np.sqrt(2.0) * ln_s[:, None] * z[None, :])  # (m, nz)
         else:
             r_nodes = r_g[:, None]
 
+        # Optical constants or fit parameters
         f18 = None
         n = k = None
         if method == "f18":
@@ -409,7 +397,7 @@ def _load_cloud(path: Path, cfg, wl: np.ndarray) -> None:
                               if f18_default is not None else {"Q0": 20.0, "Q1": 1.0, "a": 4.0}[key])
                    for key in ("Q0", "Q1", "a")}
         elif quad == "grid":
-            pass   # optics from the precomputed grid (opac.cloud 'grid'); no n,k needed
+            pass  # optics from the grid, no n,k
         else:
             nk_path = getattr(e, "path", None)
             if nk_path is None:
@@ -417,19 +405,17 @@ def _load_cloud(path: Path, cfg, wl: np.ndarray) -> None:
             n, k = _nk_on_grid(_resolve(nk_path, _STATE.get("exp_dir")), wl)
 
         if dist == "mono":
-            # Single size: efficiencies at each layer's radius exactly (no table).
+            # Single size
             r_u, inv = np.unique(r_g, return_inverse=True)
             Qe, Qs, g = _efficiency_table(method, wl, r_u, n, k, f18)
+            # Cross sections and particles per gram
             area = np.pi * r_u ** 2
             s_ext, s_sca, s_scag = area[:, None] * Qe, area[:, None] * Qs, area[:, None] * Qs * g
             n_per_g = 3.0 / (4.0 * np.pi * rho * r_u ** 3)
             per = (n_per_g[:, None] * s_ext, n_per_g[:, None] * s_sca, n_per_g[:, None] * s_scag)
             layer_props = [(per[0][inv[m]], per[1][inv[m]], per[2][inv[m]]) for m in range(len(ps))]
         elif quad == "grid":
-            # Precomputed lognormal-averaged LX-MIE optics grid (r_g, sigma_g, wavelength): per layer,
-            # monotone cubic (PCHIP) interpolation of log10(C_ext/<V>), log10(C_sca/<V>) and g along
-            # log10 r_g, then sigma_g (both clamped to the grid edges), then log wavelength;
-            # k = (C/<V>) / rho per gram of condensate. (The retrievals' optics_grid kernel is bilinear.)
+            # Lognormal optics grid, PCHIP in log10 r_g, sigma_g and log10 wl, clamped to the grid
             from scipy.interpolate import PchipInterpolator
             gpath = getattr(e, "grid", None)
             if gpath is None:
@@ -444,78 +430,80 @@ def _load_cloud(path: Path, cfg, wl: np.ndarray) -> None:
             if wl.min() < 10 ** lwl_ax[0] or wl.max() > 10 ** lwl_ax[-1]:
                 print(f"[warn] {s}: optics grid covers {10**lwl_ax[0]:.3g}-{10**lwl_ax[-1]:.3g} um; edge values used outside.")
             x_wl = np.clip(np.log10(wl), lwl_ax[0], lwl_ax[-1])
-            f_r = PchipInterpolator(lr_ax, tab, axis=1)                          # tab: (3, nr, ns, nwl_tab)
+            # Interpolate the grid
+            f_r = PchipInterpolator(lr_ax, tab, axis=1)  # (3, nr, ns, nwl_tab)
             layer_props = []
             for m in range(len(ps)):
-                t_r = f_r(np.clip(np.log10(r_g_um[m]), lr_ax[0], lr_ax[-1]))      # (3, ns, nwl_tab)
-                t_rs = PchipInterpolator(s_ax, t_r, axis=1)(np.clip(sg[m], s_ax[0], s_ax[-1]))   # (3, nwl_tab)
-                v = PchipInterpolator(lwl_ax, t_rs, axis=1)(x_wl)                 # (3, nwl)
+                t_r = f_r(np.clip(np.log10(r_g_um[m]), lr_ax[0], lr_ax[-1]))  # (3, ns, nwl_tab)
+                t_rs = PchipInterpolator(s_ax, t_r, axis=1)(np.clip(sg[m], s_ax[0], s_ax[-1]))  # (3, nwl_tab)
+                v = PchipInterpolator(lwl_ax, t_rs, axis=1)(x_wl)  # (3, nwl)
                 ext = 10.0 ** v[0] / rho; sca = np.minimum(10.0 ** v[1] / rho, ext)
                 layer_props.append((ext, sca, sca * np.clip(v[2], -1.0, 1.0)))
         elif quad == "trapz":
-            # Lognormal, gCMCRT scheme (optools cloud_tables_dist, idist log-normal): per layer a
-            # transformed trapezoid over z in [-5, 5] with nz points, r = r_g exp(sqrt(2) ln(sigma) z),
-            # weight exp(-z^2)/sqrt(pi), Mie efficiencies evaluated exactly at every node radius.
+            # Lognormal, trapezoid in z at each layer as in gCMCRT, r = r_g exp(sqrt(2) ln(sigma) z)
             zt = np.linspace(-_LOGNORMAL_Z_MAX, _LOGNORMAL_Z_MAX, nz)
             wz = np.exp(-zt ** 2) * (zt[1] - zt[0]) / np.sqrt(np.pi)
             wz[[0, -1]] *= 0.5
             layer_props = []
             for m in range(len(ps)):
+                # Radius nodes of this layer
                 rn = r_g[m] * np.exp(np.sqrt(2.0) * ln_s[m] * zt) if ln_s[m] > 0 else np.array([r_g[m]])
                 wm = wz if ln_s[m] > 0 else np.array([1.0])
                 Qe_m, Qs_m, g_m = _efficiency_table(method, wl, rn, n, k, f18)
+                # Cross sections and particles per gram
                 dA = (wm * np.pi * rn ** 2)[:, None]
                 s_ext, s_sca, s_scag = (dA * Qe_m).sum(0), (dA * Qs_m).sum(0), (dA * Qs_m * g_m).sum(0)
                 n_per_g = 3.0 / (4.0 * np.pi * rho * r_g[m] ** 3) * np.exp(-4.5 * ln_s[m] ** 2)
                 layer_props.append((n_per_g * s_ext, n_per_g * s_sca, n_per_g * s_scag))
         else:
-            # Lognormal: efficiencies on one log-radius table spanning every layer's
-            # distribution (|z| <= 5), then per layer the size integral as a quadrature
-            # over the table radii themselves. The table is much denser than the 41
-            # transformed-trapezoid nodes of opacity_cloud._lognormal_cloud, which
-            # resolves the Mie ripples at large size parameter. Distributions too
-            # narrow to span 41 table points use those 41 nodes, interpolating the
-            # table in log Q vs log r.
+            # Lognormal, trapezoid over one log radius table for all layers. A distribution covering less than
+            # 41 table points uses 41 points in z, interpolated from the table
             lr = np.log(r_nodes.ravel())
             lr_tab = np.linspace(lr.min() - 1e-6, lr.max() + 1e-6, max(nr, 2))
             dlr = lr_tab[1] - lr_tab[0]
             r_tab = np.exp(lr_tab)
             Qe, Qs, g = _efficiency_table(method, wl, r_tab, n, k, f18)
             layer_props = []
+            # One layer at a time
             for m in range(len(ps)):
+                # Table points inside the distribution
                 if ln_s[m] > 0:
                     zt = (lr_tab - np.log(r_g[m])) / (np.sqrt(2.0) * ln_s[m])
                     on = np.abs(zt) <= _LOGNORMAL_Z_MAX
                 else:
                     on = np.zeros(len(lr_tab), bool)
+                # Enough table points: integrate on the table
                 if on.sum() >= _LOGNORMAL_N_NODES:
                     wt = np.exp(-zt[on] ** 2) / np.sqrt(np.pi) * dlr / (np.sqrt(2.0) * ln_s[m])
                     wt[[0, -1]] *= 0.5
                     dA = (wt * np.pi * r_tab[on] ** 2)[:, None]
                     Qe_m, Qs_m, g_m = Qe[on], Qs[on], g[on]
                 else:
+                    # Narrow distribution: interpolate to its own nodes
                     rn = r_nodes[m]
                     Qe_m = _interp_logr(Qe, lr_tab, np.log(rn), True)
                     Qs_m = _interp_logr(Qs, lr_tab, np.log(rn), True)
                     g_m = _interp_logr(g, lr_tab, np.log(rn), False)
                     dA = (w * np.pi * rn ** 2)[:, None]
+                # Cross sections and particles per gram
                 s_ext, s_sca, s_scag = (dA * Qe_m).sum(0), (dA * Qs_m).sum(0), (dA * Qs_m * g_m).sum(0)
                 n_per_g = 3.0 / (4.0 * np.pi * rho * r_g[m] ** 3) * np.exp(-4.5 * ln_s[m] ** 2)
                 layer_props.append((n_per_g * s_ext, n_per_g * s_sca, n_per_g * s_scag))
 
+        # Put on the common pressures
         for m in range(len(ps)):
             j = np.searchsorted(p_all, ps[m])
             qc_grid[si, j] = qs[m]
             kext[si, j], ksca[si, j], kscag[si, j] = layer_props[m]
 
-        # Pressures without a row for this species: q_c = 0 there; hold the nearest
-        # optical properties so interpolation between layers is set by q_c alone.
+        # Pressures without this species: nearest optical properties, q_c is zero there
         have = np.isin(p_all, ps)
         idx = np.where(have)[0]
         for j in np.where(~have)[0]:
             near = idx[np.argmin(np.abs(idx - j))]
             kext[si, j], ksca[si, j], kscag[si, j] = kext[si, near], ksca[si, near], kscag[si, near]
 
+    # Keep for the forward model
     _STATE["cloud"] = {
         "logp": np.log10(p_all), "species": species, "q_c": qc_grid,
         "kext": kext, "ksca": ksca, "kscag": kscag, "path": str(path),
@@ -526,17 +514,11 @@ def _load_cloud(path: Path, cfg, wl: np.ndarray) -> None:
 
 
 def init_profiles(cfg, exp_dir=None) -> None:
-    """Setup loader for the file kernels: reads the files named in ``cfg.profile``.
-
-    Reloads only when the files or cloud settings change. When a T-p file is
-    used, ``cfg.physics.nlay`` is set to its number of layers (other setup
-    code sizes caches from it).
-    """
+    """Read the files in the profile config, again only if the settings change. Sets physics.nlay from the T-p file."""
     pcfg = getattr(cfg, "profile", None)
     if pcfg is None:
         raise ValueError("The 'file' profile kernels need a 'profile:' section in the config.")
-    # Callers without an exp_dir (e.g. build_forward_model from the forward runner)
-    # reuse the one from the first setup call, so relative paths resolve the same.
+    # Use the exp_dir of the first call if not given
     if exp_dir is None:
         exp_dir = _STATE.get("exp_dir")
     _STATE["exp_dir"] = exp_dir
@@ -545,6 +527,7 @@ def init_profiles(cfg, exp_dir=None) -> None:
     def want(kind, name="file"):
         return str(getattr(phys, kind, "none")).strip().lower() == name
 
+    # T-p profile, this also sets nlay
     tp_file = getattr(pcfg, "tp_file", None)
     if want("vert_Tp"):
         if tp_file is None:
@@ -564,6 +547,7 @@ def init_profiles(cfg, exp_dir=None) -> None:
             raise ValueError("vert_mu: file needs vert_Tp: file (mu is read from the T-p-mu-Kzz file).")
         _STATE.pop("tp", None)
 
+    # VMRs
     if want("vert_chem"):
         vmr_file = getattr(pcfg, "vmr_file", None)
         if vmr_file is None:
@@ -574,6 +558,7 @@ def init_profiles(cfg, exp_dir=None) -> None:
     else:
         _STATE.pop("vmr", None)
 
+    # Clouds, read again only if the file or grid changed
     if want("opac_cloud") or want("vert_cloud"):
         cloud_file = getattr(pcfg, "cloud_file", None)
         if cloud_file is None:
@@ -594,9 +579,6 @@ def init_profiles(cfg, exp_dir=None) -> None:
         _STATE.pop("cloud_key", None)
 
 
-# ---------------------------------------------------------------------------
-# Accessors
-# ---------------------------------------------------------------------------
 def has_tp_profile() -> bool:
     return "tp" in _STATE
 
@@ -606,7 +588,7 @@ def has_kzz_profile() -> bool:
 
 
 def profile_grid():
-    """(p_lev, p_lay) in dyne cm^-2, bottom first, from the T-p file."""
+    """(p_lev, p_lay) [dyne cm-2] of the T-p file, bottom first."""
     tp = _STATE["tp"]
     return jnp.asarray(tp["p_lev"]), jnp.asarray(tp["p_lay"])
 
@@ -634,7 +616,7 @@ def cloud_species() -> tuple:
 
 
 def runtime_cache() -> dict:
-    """Cloud optical properties per gram of condensate, (nspec, npres, nwl), for the opac cache."""
+    """Cloud optical properties (nspec, npres, nwl) [cm2 g-1], for the opacity cache."""
     c = _STATE.get("cloud")
     if c is None:
         return {}
@@ -645,12 +627,8 @@ def runtime_cache() -> dict:
     }
 
 
-# ---------------------------------------------------------------------------
-# Kernels
-# ---------------------------------------------------------------------------
 def _interp_log(logp_lay, logp_tab, values):
-    """Interpolate (n,) values tabulated at logp_tab (increasing) in log10 value, monotone cubic
-    (PCHIP) in log p, end values held outside the table; zeros stay zero."""
+    """Interpolate values in log-log (PCHIP), end values outside the table."""
     lv = jnp.log10(jnp.maximum(jnp.asarray(values), _LOG_FLOOR))
     logp_tab = jnp.asarray(logp_tab)
     if logp_tab.shape[0] == 1:
@@ -661,27 +639,28 @@ def _interp_log(logp_lay, logp_tab, values):
 
 
 def file_tp_kernel(p_lev, params):
-    """``vert_Tp: file``: temperatures from the T-p file (on its own layers)."""
+    """``vert_Tp: file``, temperatures [K] from the T-p file."""
     del p_lev, params
     return profile_tp()
 
 
 def file_mu_kernel(params, vmr_lay, nlay):
-    """``vert_mu: file``: mean molecular weight from the T-p-mu-Kzz file."""
+    """``vert_mu: file``, mean molecular weight from the T-p file."""
     del params, vmr_lay, nlay
     return profile_mu()
 
 
 def file_chem_kernel(p_lay, T_lay, params, nlay):
-    """``vert_chem: file``: VMRs from the VMR file, interpolated in log p and log VMR."""
+    """``vert_chem: file``, VMRs interpolated to the layers."""
     del T_lay, params, nlay
     from .vert_chem import solar_He
 
+    # Interpolate the VMRs in log pressure
     v = _STATE["vmr"]
     logp = jnp.log10(p_lay / bar)
     out = {s: _interp_log(logp, v["logp"], arr) for s, arr in v["vmr"].items()}
     if v["fill"]:
-        # H2 + He fill the remainder at the solar He/H2 ratio (as constant_vmr with no atomic H)
+        # Fill the rest with H2 and He, solar He/H2
         background = 1.0 - sum(out.values())
         background = jnp.where(background > 0.0, background, jnp.nan)
         N_H = background / (solar_He + 0.5)
@@ -691,11 +670,7 @@ def file_chem_kernel(p_lay, T_lay, params, nlay):
 
 
 def _cloud_on_layers(p_lay):
-    """q_c per species on the layers, (nspec, nlay).
-
-    Unlike T and VMRs, clouds are not extended beyond the cloud file's pressure
-    range: layers above its lowest or below its highest pressure get no condensate.
-    """
+    """q_c of each species on the layers (nspec, nlay), zero outside the pressures of the cloud file."""
     c = _STATE["cloud"]
     logp = jnp.log10(p_lay / bar)
     lo, hi = float(c["logp"][0]), float(c["logp"][-1])
@@ -705,38 +680,39 @@ def _cloud_on_layers(p_lay):
 
 
 def file_cloud_profile_kernel(p_lay, T_lay, mu_lay, rho_lay, nd_lay, params):
-    """``vert_cloud: file``: total condensate q_c per layer (sum over species)."""
+    """``vert_cloud: file``, q_c summed over the species."""
     del T_lay, mu_lay, rho_lay, nd_lay, params
     return jnp.sum(_cloud_on_layers(p_lay), axis=0)
 
 
 def file_cloud_opacity_kernel(state, params):
-    """``opac_cloud: file``: (k_ext, ssa, g) from the precomputed per-species optical properties."""
+    """``opac_cloud: file``, (k_ext, ssa, g) from the optical properties of each species."""
     del params
     c = _STATE["cloud"]
     p_lay = state["p_lay"]
-    q = _cloud_on_layers(p_lay)                                    # (nspec, nlay)
+    q = _cloud_on_layers(p_lay)  # (nspec, nlay)
     logp = jnp.log10(p_lay / bar)
     logp_tab = jnp.asarray(c["logp"])
     n = logp_tab.shape[0]
 
-    def on_layers(tab):                                            # (nspec, npres, nwl) -> (nspec, nlay, nwl)
+    def on_layers(tab):  # (nspec, npres, nwl) -> (nspec, nlay, nwl)
         if n == 1:
             return jnp.broadcast_to(tab[:, :1, :], (tab.shape[0], logp.shape[0], tab.shape[2]))
-        # Monotone cubic (PCHIP) in log p, clamped to the file's pressures (non-negative: no overshoot)
-        t_p = jnp.moveaxis(tab, 1, 0)                              # (npres, nspec, nwl)
+        # PCHIP in log p
+        t_p = jnp.moveaxis(tab, 1, 0)  # (npres, nspec, nwl)
         return jnp.moveaxis(interp_table_axis(logp, logp_tab, lambda i: t_p[i], "pchip"), 0, 1)
 
-    # Each species' k_ext, single-scattering albedo and g are interpolated (not k_sca, k_scag
-    # separately): PCHIP stays within the neighbouring table values, so ssa stays in [0, 1].
+    # Interpolate k_ext, ssa and g, so that ssa stays between 0 and 1
     kext_t, ksca_t, kscag_t = state["profile_cloud_kext"], state["profile_cloud_ksca"], state["profile_cloud_kscag"]
     ssa_t = jnp.where(kext_t > 0.0, ksca_t / jnp.where(kext_t > 0.0, kext_t, 1.0), 0.0)
     g_t = jnp.where(ksca_t > 0.0, kscag_t / jnp.where(ksca_t > 0.0, ksca_t, 1.0), 0.0)
-    kext_s = q[:, :, None] * on_layers(kext_t)                     # (nspec, nlay, nwl)
+    kext_s = q[:, :, None] * on_layers(kext_t)  # (nspec, nlay, nwl)
     ksca_s = kext_s * on_layers(ssa_t)
+    # Sum over the species
     k_ext = jnp.sum(kext_s, axis=0)
     k_sca = jnp.sum(ksca_s, axis=0)
     k_scag = jnp.sum(ksca_s * on_layers(g_t), axis=0)
+    # ssa and asymmetry, zero without opacity
     pos = k_ext > 0.0
     ssa = jnp.where(pos, k_sca / jnp.where(pos, k_ext, 1.0), 0.0)
     g = jnp.where(k_sca > 0.0, k_scag / jnp.where(k_sca > 0.0, k_sca, 1.0), 0.0)

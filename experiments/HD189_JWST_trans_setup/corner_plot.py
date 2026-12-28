@@ -3,10 +3,10 @@ import corner
 from pathlib import Path
 import matplotlib.pylab as plt
 
-exp_dir = Path(".")   # folder containing posterior.nc
+exp_dir = Path(".")  # folder of posterior.nc
 idata = az.from_netcdf(exp_dir / "posterior.nc")
 
-# Choose which vars to plot (must match YAML names present in posterior)
+# Parameters to plot, names as in the config
 #var_names = ["temperature", "k_cld_grey", "A_slope"]
 #var_names = ['R_p','T_iso','cld_k0','cld_r','cld_Q0','cld_a']
 
@@ -21,8 +21,8 @@ quants = [0.16, 0.5, 0.84]
 
 fig = corner.corner(
     idata,
-    var_names=var_names,   # which variables from idata.posterior to use
-    divergences=False,     # you don't have divergence info from BlackJAX (yet)
+    var_names=var_names,  # parameters to plot
+    divergences=False,
     axes_scale=scales,
     show_titles=True,
     quantiles=quants

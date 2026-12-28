@@ -1,7 +1,4 @@
-'''
-aux_functions.py
-================
-'''
+"""Interpolation, integration and other shared numerical functions."""
 
 from __future__ import annotations
 
@@ -12,47 +9,33 @@ import functools
 from typing import Optional, Literal
 
 
-
 __all__ = ['positive_floor', 'safe_sqrt', 'pchip_1d', 'pchip_node_slopes', 'hermite_weights', 'interp_table_axis', 't_interp_scheme', 'cloud_interp_scheme', 'latin_hypercube', 'simpson', 'simpson_padded']
 
-T_INTERP_SCHEMES = ("linear", "pchip")  # index = code stored in state["opac_T_interp"]
+T_INTERP_SCHEMES = ("linear", "pchip")  # the index is stored in the state
 
 
 def positive_floor(value: float, dtype) -> float:
-    """``value`` if normal in ``dtype``, else the smallest normal number of ``dtype``.
-
-    E.g. 1e-300 is 0 in float32, so ``log(maximum(x, 1e-300))`` gives -inf at x = 0.
-    """
+    """``value``, or the smallest normal number of ``dtype`` if that is larger (1e-300 is 0 in float32)."""
     return max(float(value), float(jnp.finfo(dtype).tiny))
 
 
 def opac_dtype(state):
-    """Dtype of the opacity sums: float32 when the RT runs in float32
-    (``physics.rt_precision: float32`` sets the static ``opac_float32`` code in ``state``),
-    since the RT then casts the optical depths to float32 anyway; float64 otherwise."""
+    """Precision of the opacity sums, float32 if the RT runs in float32 (``physics.rt_precision``)."""
     return jnp.float32 if int(state.get("opac_float32", 0)) else jnp.float64
 
 
 def cloud_interp_scheme(state) -> str:
-    """Cloud optics-grid interpolation scheme name from the static code in ``state``."""
+    """Name of the interpolation scheme of the cloud optics grid."""
     return T_INTERP_SCHEMES[int(state.get("opac_cloud_interp", 1))]
 
 
 def t_interp_scheme(state) -> str:
-    """Temperature-interpolation scheme name from the static code in ``state``.
-
-    The code is a Python int (not a string) so ``state`` stays a valid JAX
-    pytree when it is returned from ``vmap`` (1.5D limbs).
-    """
+    """Name of the temperature interpolation scheme. ``state`` holds an integer, as strings are not valid in a pytree."""
     return T_INTERP_SCHEMES[int(state.get("opac_T_interp", 0))]
 
 
 def sum_present(components, keys):
-    """Running sum of ``components[k]`` over the keys present (not None).
-
-    Returns None when none are present. Replaces ``jnp.stack([... zeros ...]).sum(0)``,
-    which materialises an (ncomp, ...) copy and adds arrays of zeros.
-    """
+    """Sum of ``components[k]`` over the keys that are present, None if there are none."""
     present = [components[k] for k in keys if components.get(k) is not None]
     if not present:
         return None
@@ -63,48 +46,17 @@ def sum_present(components, keys):
 
 
 def safe_sqrt(x: jnp.ndarray) -> jnp.ndarray:
-    """
-    Square root that returns 0 for x <= 0 with a finite (zero) gradient there.
-
-    ``jnp.sqrt(jnp.maximum(x, 0.0))`` gives a NaN gradient wherever x <= 0,
-    because d/dx sqrt(0) = inf is multiplied by the zero gradient of the clamp.
-    The inner ``where`` keeps sqrt away from 0 so its gradient stays finite.
-
-    Parameters
-    ----------
-    x : `~jax.numpy.ndarray`
-        Input array of any shape.
-
-    Returns
-    -------
-    `~jax.numpy.ndarray`
-        sqrt(x) where x > 0, otherwise 0, with the same shape as `x`.
-    """
+    """Square root, with zero value and gradient for x <= 0. ``sqrt(maximum(x, 0))`` has a NaN gradient there."""
     pos = x > 0.0
     return jnp.where(pos, jnp.sqrt(jnp.where(pos, x, 1.0)), 0.0)
 
 
 def _pchip_slopes(x: jnp.ndarray, y: jnp.ndarray) -> jnp.ndarray:
-    """
-    Compute slopes for PCHIP interpolation.
-
-    Parameters
-    ----------
-    x : `~jax.numpy.ndarray`
-        1D array of node positions with shape (N,), must be sorted in ascending
-        order. Minimum length is 2.
-    y : `~jax.numpy.ndarray`
-        1D array of function values at the node positions with shape (N,).
-        Must have the same length as `x`.
-
-    Returns
-    -------
-    m : `~jax.numpy.ndarray`
-        1D array of slopes (first derivatives) at each node position with shape (N,).
-    """
+    """PCHIP slopes at the nodes, ``x`` ascending with at least 2 nodes."""
     x = jnp.asarray(x)
     y = jnp.asarray(y)
 
+    # Interval widths and slopes
     N = x.shape[0]
     h = jnp.diff(x)
     delta = jnp.diff(y) / h
@@ -114,11 +66,13 @@ def _pchip_slopes(x: jnp.ndarray, y: jnp.ndarray) -> jnp.ndarray:
         return m
 
     def slopes_Nge3():
+        # Neighbouring intervals of each inner node
         h0 = h[:-1]
         h1 = h[1:]
         d0 = delta[:-1]
         d1 = delta[1:]
 
+        # Weighted harmonic mean of the slopes, zero at an extremum
         w1 = 2.0 * h1 + h0
         w2 = 2.0 * h0 + h1
 
@@ -129,6 +83,7 @@ def _pchip_slopes(x: jnp.ndarray, y: jnp.ndarray) -> jnp.ndarray:
         m_inner = (w1 + w2) / denom
         m_inner = jnp.where(same_sign, m_inner, 0.0)
 
+        # End slopes, three-point formula limited to stay monotone
         m0 = ((2.0*h[0] + h[1]) * delta[0] - h[0] * delta[1]) / (h[0] + h[1])
         m0 = jnp.where(jnp.sign(m0) != jnp.sign(delta[0]), 0.0, m0)
         m0 = jnp.where(
@@ -145,6 +100,7 @@ def _pchip_slopes(x: jnp.ndarray, y: jnp.ndarray) -> jnp.ndarray:
             mN,
         )
 
+        # Join the slopes
         m = jnp.empty_like(y)
         m = m.at[0].set(m0)
         m = m.at[1:-1].set(m_inner)
@@ -157,31 +113,8 @@ def _pchip_slopes(x: jnp.ndarray, y: jnp.ndarray) -> jnp.ndarray:
 def pchip_1d(x: jnp.ndarray,
              x_nodes: jnp.ndarray,
              y_nodes: jnp.ndarray) -> jnp.ndarray:
-    """Piecewise Cubic Hermite Interpolating Polynomial (PCHIP).
-
-    Provides a 1D monotonic cubic interpolation. Values outside the node
-    range are clipped to the boundary values.
-
-    Parameters
-    ----------
-    x : `~jax.numpy.ndarray`
-        The x-coordinates at which to evaluate the interpolated values.
-        Can be any shape; interpolation is performed element-wise.
-    x_nodes : `~jax.numpy.ndarray`
-        1D array of data point x-coordinates, must be sorted in ascending order.
-        Minimum length is 2.
-    y_nodes : `~jax.numpy.ndarray`
-        1D array of data point y-coordinates corresponding to `x_nodes`.
-        Must have the same length as `x_nodes`.
-
-    Returns
-    -------
-    y : `~jax.numpy.ndarray`
-        The interpolated values at positions `x`, with the same shape as `x`.
-        Values are computed using shape-preserving cubic Hermite interpolation.
-        Points outside the range [x_nodes[0], x_nodes[-1]] are clipped to
-        boundary values.
-    """
+    """PCHIP interpolation in 1D, held constant outside the nodes. ``x_nodes`` ascending."""
+    # Limit x to the nodes
     x = jnp.asarray(x)
     x_nodes = jnp.asarray(x_nodes)
     y_nodes = jnp.asarray(y_nodes)
@@ -191,10 +124,12 @@ def pchip_1d(x: jnp.ndarray,
 
     m_nodes = _pchip_slopes(x_nodes, y_nodes)  # (N,)
 
+    # Interval of each x
     idx = jnp.searchsorted(x_nodes, x_eval, side="right", method="compare_all") - 1
     nseg = x_nodes.shape[0] - 1
     idx = jnp.clip(idx, 0, nseg - 1)
 
+    # Values and slopes at both nodes
     x0 = x_nodes[idx]
     x1 = x_nodes[idx + 1]
     y0 = y_nodes[idx]
@@ -202,6 +137,7 @@ def pchip_1d(x: jnp.ndarray,
     m0 = m_nodes[idx]
     m1 = m_nodes[idx + 1]
 
+    # Cubic Hermite polynomials
     h = x1 - x0
     t = (x_eval - x0) / jnp.maximum(h, 1e-30)
 
@@ -215,7 +151,7 @@ def pchip_1d(x: jnp.ndarray,
 
 
 def _pchip_harmonic_slope(d_left, d_right, h_left, h_right):
-    """Fritsch-Carlson slope at a node between two intervals (SciPy's interior rule)."""
+    """Slope at a node between two intervals (Fritsch-Carlson, as in SciPy)."""
     w1 = 2.0 * h_right + h_left
     w2 = h_right + 2.0 * h_left
     same_sign = (d_left * d_right) > 0.0
@@ -225,7 +161,7 @@ def _pchip_harmonic_slope(d_left, d_right, h_left, h_right):
 
 
 def _pchip_edge_slope(d_near, d_far, h_near, h_far):
-    """Shape-preserving one-sided slope at a grid end (SciPy's edge rule)."""
+    """One-sided slope at the end of the grid, as in SciPy."""
     m = ((2.0 * h_near + h_far) * d_near - h_near * d_far) / (h_near + h_far)
     m = jnp.where(jnp.sign(m) != jnp.sign(d_near), 0.0, m)
     overshoot = (jnp.sign(d_near) != jnp.sign(d_far)) & (jnp.abs(m) > jnp.abs(3.0 * d_near))
@@ -233,10 +169,7 @@ def _pchip_edge_slope(d_near, d_far, h_near, h_far):
 
 
 def pchip_node_slopes(x: jnp.ndarray, y: jnp.ndarray) -> jnp.ndarray:
-    """PCHIP node slopes (SciPy ``PchipInterpolator`` rules) along the last axis of ``y``.
-
-    ``x`` (N,) ascending with N >= 2 (static); ``y`` (..., N). Returns slopes of the shape of ``y``.
-    """
+    """PCHIP slopes along the last axis of ``y`` (..., N), as SciPy ``PchipInterpolator``. ``x`` (N,) ascending."""
     n = x.shape[0]
     h = jnp.diff(x)
     d = jnp.diff(y, axis=-1) / h
@@ -249,10 +182,10 @@ def pchip_node_slopes(x: jnp.ndarray, y: jnp.ndarray) -> jnp.ndarray:
 
 
 def hermite_weights(x_nodes, x):
-    """Cubic Hermite basis weights for evaluating at ``x`` (NumPy, precomputed at load time).
+    """Cubic Hermite weights at ``x``, held constant outside the nodes (NumPy, for the opacity loaders).
 
-    Returns ``idx`` (left node) and ``W`` (4, len(x)) such that, with node values y and node slopes m,
-    y(x) = W[0] y[idx] + W[1] y[idx + 1] + W[2] m[idx] + W[3] m[idx + 1]; ``x`` is clamped to the nodes.
+    Returns ``idx``, the node to the left, and ``W`` (4, len(x)), with node values y and slopes m:
+    y(x) = W[0] y[idx] + W[1] y[idx + 1] + W[2] m[idx] + W[3] m[idx + 1].
     """
     import numpy as _np
     x_nodes = _np.asarray(x_nodes, dtype=_np.float64)
@@ -265,48 +198,34 @@ def hermite_weights(x_nodes, x):
 
 
 def interp_table_axis(x, x_grid, gather, scheme: str = "linear"):
-    """Interpolate tabulated values along one axis with a local stencil.
-
-    Used for the temperature axis of the opacity tables, where only the
-    bracketing nodes are gathered for each layer rather than the full table.
+    """Interpolate a table along one axis, gathering only the nodes that are needed.
 
     Parameters
     ----------
-    x : `~jax.numpy.ndarray`, scalar or shape (n,)
-        Evaluation points (e.g. log10 T per layer). Clipped to the grid range.
-    x_grid : `~jax.numpy.ndarray`, shape (N,)
-        Ascending node positions. Trailing nodes may repeat the last value
-        (edge padding of ragged per-species grids); such zero-width segments
-        are treated as absent.
+    x : scalar or (n,)
+        Evaluation points, e.g. log10 T of each layer, kept inside the grid.
+    x_grid : (N,)
+        Ascending nodes. The last value may repeat, as padding for shorter grids.
     gather : callable
-        ``gather(idx)`` returns the tabulated values at node index ``idx``
-        (same shape as ``x``), with any trailing axes (wavelength, g, ...).
+        ``gather(idx)`` returns the table at node ``idx``, with any trailing axes.
     scheme : {"linear", "pchip"}
-        ``"linear"`` reproduces the original two-node interpolation.
-        ``"pchip"`` uses monotone piecewise-cubic Hermite interpolation
-        (SciPy's ``PchipInterpolator`` slopes) from four nodes, which is C1
-        in ``x``: no overshoot between nodes and no gradient jump at them.
-
-    Returns
-    -------
-    `~jax.numpy.ndarray`
-        Interpolated values with the shape of ``gather(idx)``.
+        ``pchip`` is monotone cubic Hermite with the slopes of SciPy ``PchipInterpolator``.
     """
     n = x_grid.shape[0]
+    # Interval of x and position in it
     x_c = jnp.clip(x, x_grid[0], x_grid[-1])
     i = jnp.clip(jnp.searchsorted(x_grid, x_c, method="compare_all") - 1, 0, n - 2)
     x0 = x_grid[i]
     h0 = x_grid[i + 1] - x0
-    # x_c is already inside [x0, x1], so t is in [0, 1]. No clip here: at t == 1
-    # (x exactly on a node) a clip would halve the gradient (min/max tie rule).
+    # t is already in [0, 1]. A clip would halve the gradient on a node
     t = (x_c - x0) / h0
 
+    # Values at both nodes
     y0 = gather(i)
     y1 = gather(i + 1)
 
     def _bcast(a):
-        # Weights take the table's dtype: bin search stays in the grid's precision,
-        # but a float32 table is interpolated in float32 (no per-element promotion).
+        # A float32 table is interpolated in float32
         a = jnp.asarray(a).astype(y0.dtype)
         return jnp.reshape(a, jnp.shape(a) + (1,) * (y0.ndim - jnp.ndim(a)))
 
@@ -316,9 +235,10 @@ def interp_table_axis(x, x_grid, gather, scheme: str = "linear"):
     if scheme != "pchip":
         raise ValueError(f"Unknown interpolation scheme '{scheme}'. Options: {', '.join(T_INTERP_SCHEMES)}")
 
+    # Neighbouring nodes, one-sided at the ends of the grid
     i_m = jnp.maximum(i - 1, 0)
     i_p = jnp.minimum(i + 2, n - 1)
-    h_m = x0 - x_grid[i_m]          # 0 when there is no node below
+    h_m = x0 - x_grid[i_m]  # 0 without a node below
     h_p = x_grid[i_p] - x_grid[i + 1]  # 0 at the top or on padding
     has_m = _bcast(h_m > 0.0)
     has_p = _bcast(h_p > 0.0)
@@ -326,12 +246,14 @@ def interp_table_axis(x, x_grid, gather, scheme: str = "linear"):
     h_m_s = jnp.where(has_m, h_m, 1.0)
     h_p_s = jnp.where(has_p, h_p, 1.0)
 
+    # Slopes of the neighbouring intervals
     y_m = gather(i_m)
     y_p = gather(i_p)
     d0 = (y1 - y0) / h0
     d_m = jnp.where(has_m, (y0 - y_m) / h_m_s, 0.0)
     d_p = jnp.where(has_p, (y_p - y1) / h_p_s, 0.0)
 
+    # Node slopes, limited to stay monotone
     m0 = jnp.where(
         has_m,
         _pchip_harmonic_slope(d_m, d0, h_m_s, h0),
@@ -343,6 +265,7 @@ def interp_table_axis(x, x_grid, gather, scheme: str = "linear"):
         jnp.where(has_m, _pchip_edge_slope(d0, d_m, h0, h_m_s), d0),
     )
 
+    # Cubic Hermite polynomial
     t2 = t * t
     t3 = t2 * t
     return ((2.0 * t3 - 3.0 * t2 + 1.0) * y0
@@ -359,35 +282,11 @@ def latin_hypercube(
     scramble: bool = True,
     dtype=jnp.float64,
 ) -> tuple[jnp.ndarray, jax.Array]:
-    """Generate Latin hypercube samples in the unit hypercube [0, 1)^n_dim.
-
-    Parameters
-    ----------
-    key : `~jax.Array`
-        JAX PRNG key for random number generation.
-    n_samples : int
-        Number of samples to generate. Must be positive.
-    n_dim : int
-        Number of dimensions for each sample. Must be positive.
-    scramble : bool, optional
-        If True (default), randomly permutes the stratum assignments for each
-        dimension independently, reducing correlation between dimensions and
-        improving space-filling properties. If False, strata are assigned
-        sequentially without permutation.
-    dtype : dtype, optional
-        Data type for the output array. Default is `jax.numpy.float64`.
-
-    Returns
-    -------
-    samples : `~jax.numpy.ndarray`
-        Generated Latin hypercube samples with shape `(n_samples, n_dim)`.
-        Each value is in the range [0, 1).
-    key : `~jax.Array`
-        Updated PRNG key for subsequent random operations.
-    """
+    """Latin hypercube samples in [0, 1)^n_dim, returns (samples (n_samples, n_dim), new key)."""
     dtype = jnp.dtype(dtype)
     key, key_u, key_perm = jax.random.split(key, 3)
 
+    # Centre of each stratum
     base = (
         jnp.arange(n_samples, dtype=dtype)[:, None]
         + jax.random.uniform(key_u, (n_samples, n_dim), dtype=dtype)
@@ -396,6 +295,7 @@ def latin_hypercube(
     if not scramble:
         return base, key
 
+    # Shuffle each dimension
     perm_keys = jax.random.split(key_perm, n_dim)
 
     def _permute_one(col: jnp.ndarray, k: jax.Array) -> jnp.ndarray:
@@ -447,12 +347,9 @@ def _simpson_odd_uniform(y: jnp.ndarray, dx: float) -> jnp.ndarray:
 
 def _simpson_odd_unequal(y: jnp.ndarray, x: jnp.ndarray) -> jnp.ndarray:
     # y, x shape (..., N) with N odd >= 3
-    # Composite Simpson for irregular spacing:
-    # sum over pairs of intervals with widths h0, h1:
+    # Composite Simpson for irregular spacing, over pairs of intervals h0, h1:
     #  (h0+h1)/6 * [ (2 - h1/h0) y0 + ((h0+h1)^2/(h0*h1)) y1 + (2 - h0/h1) y2 ]
-    #
-    # IMPORTANT: When h0 or h1 is zero (repeated x-values from padding),
-    # that interval contributes nothing to the integral.
+    # Intervals of zero width, from padding, are left out
     h = jnp.diff(x, axis=-1)              # (..., N-1)
     h0 = h[..., 0::2]                     # (..., (N-1)/2)
     h1 = h[..., 1::2]                     # (..., (N-1)/2)
@@ -463,21 +360,20 @@ def _simpson_odd_unequal(y: jnp.ndarray, x: jnp.ndarray) -> jnp.ndarray:
 
     hsum = h0 + h1
 
-    # Use a small epsilon to detect zero spacing (from repeated x-values)
+    # Zero width from repeated x
     eps = 1e-15
     h0_is_zero = jnp.abs(h0) < eps
     h1_is_zero = jnp.abs(h1) < eps
 
-    # When either h0 or h1 is zero, the interval contributes 0
-    # Use jnp.where to avoid division by zero
-    safe_h0 = jnp.where(h0_is_zero, 1.0, h0)  # Replace 0 with 1 to avoid division by zero
+    safe_h0 = jnp.where(h0_is_zero, 1.0, h0)
     safe_h1 = jnp.where(h1_is_zero, 1.0, h1)
 
+    # Simpson weights for uneven spacing
     term0 = (2.0 - (h1 / safe_h0)) * y0
     term1 = ((hsum * hsum) / (safe_h0 * safe_h1)) * y1
     term2 = (2.0 - (h0 / safe_h1)) * y2
 
-    # Zero out contributions from intervals with zero spacing
+    # Repeated x give no area
     interval_valid = ~(h0_is_zero | h1_is_zero)
     contribution = (hsum / 6.0) * (term0 + term1 + term2)
     contribution = jnp.where(interval_valid, contribution, 0.0)
@@ -492,8 +388,7 @@ def _simpson_odd(y: jnp.ndarray, x: Optional[jnp.ndarray], dx: float) -> jnp.nda
 
 
 def _simpson_even_cartwright_last_interval(y: jnp.ndarray, x: Optional[jnp.ndarray], dx: float) -> jnp.ndarray:
-    # "simpson" behaviour for even N: Simpson on first N-1 points + special last-interval correction
-    # Uses last three points. For uniform spacing this reduces to:
+    # Even N: correction for the last interval from the last three points (Cartwright). For uniform spacing
     #   dx * (5/12*y[-1] + 2/3*y[-2] - 1/12*y[-3])
     if x is None:
         h = jnp.asarray(dx, dtype=y.dtype)
@@ -502,23 +397,21 @@ def _simpson_even_cartwright_last_interval(y: jnp.ndarray, x: Optional[jnp.ndarr
     h0 = x[..., -2] - x[..., -3]
     h1 = x[..., -1] - x[..., -2]
 
-    # Handle zero spacing (repeated x-values from padding)
+    # Zero width from repeated x
     eps = 1e-15
     h0_is_zero = jnp.abs(h0) < eps
     h1_is_zero = jnp.abs(h1) < eps
 
-    # If either spacing is zero, fall back to trapezoid rule on the valid portion
-    # or return zero if both are zero
     safe_h0 = jnp.where(h0_is_zero, 1.0, h0)
     safe_h1 = jnp.where(h1_is_zero, 1.0, h1)
 
+    # Cartwright weights of the last three points
     alpha = (2.0 * safe_h1 * safe_h1 + 3.0 * safe_h0 * safe_h1) / (6.0 * (safe_h0 + safe_h1))
     beta  = (safe_h1 * safe_h1 + 3.0 * safe_h0 * safe_h1)       / (6.0 * safe_h0)
     eta   = (safe_h1 * safe_h1 * safe_h1)                       / (6.0 * safe_h0 * (safe_h0 + safe_h1))
 
     result = alpha * y[..., -1] + beta * y[..., -2] - eta * y[..., -3]
 
-    # If the last interval has zero spacing, the contribution should be zero
     result = jnp.where(h1_is_zero, 0.0, result)
 
     return result
@@ -533,64 +426,51 @@ def simpson(
     axis: int = -1,
     even: EvenMode = None,
 ):
-    """
-    JAX-compatible composite Simpson integrator, similar to scipy.integrate.simpson.
+    """Composite Simpson integration along ``axis``, as ``scipy.integrate.simpson``.
 
-    Parameters
-    ----------
-    y : array_like
-        Values to integrate.
-    x : array_like, optional
-        Sample points. If 1D, must have length y.shape[axis]. If broadcastable, must match y.
-    dx : float
-        Spacing used when x is None.
-    axis : int
-        Axis of integration.
-    even : {None, 'simpson', 'avg', 'first', 'last'}
-        Handling when number of samples is even. Matches SciPy's documented behaviours. 
+    ``even`` is the treatment of an even number of samples: 'simpson' (default), 'avg', 'first' or 'last'.
     """
     y = jnp.asarray(y)
     y = _as_last_axis(y, axis)
     n = y.shape[-1]
 
-    # Prepare x in "last-axis" layout, broadcasted to y if provided.
+    # x with the integration axis last
     if x is not None:
         x = jnp.asarray(x)
         if x.ndim == 1:
-            # broadcast to y's leading dims
             x = jnp.broadcast_to(x, y.shape)
         else:
             x = _as_last_axis(x, axis)
             x = jnp.broadcast_to(x, y.shape)
 
-    # Degenerate cases
+    # Too few points for Simpson
     if n == 0:
         return jnp.zeros(y.shape[:-1], dtype=y.dtype)
     if n == 1:
         return jnp.zeros(y.shape[:-1], dtype=y.dtype)
     if n == 2:
-        # Simpson not possible; fall back to trapezoid
+        # Trapezoid
         return _trapz_last(y, x, dx)
 
-    # Odd number of samples: standard composite Simpson
+    # Odd number of samples
     if (n % 2) == 1:
         return _simpson_odd(y, x, dx)
 
-    # Even number of samples: choose strategy
+    # Even number of samples
     mode = "simpson" if even is None else even
 
     if mode == "first":
-        # Simpson over first N-1 points + trapezoid on last interval
+        # Simpson on the first N-1 points, trapezoid on the last interval
         base = _simpson_odd(y[..., :-1], None if x is None else x[..., :-1], dx)
         return base + _trapz_last(y, x, dx)
 
     if mode == "last":
-        # trapezoid on first interval + Simpson over last N-1 points
+        # Trapezoid on the first interval, Simpson on the last N-1 points
         base = _simpson_odd(y[..., 1:], None if x is None else x[..., 1:], dx)
         return _trapz_first(y, x, dx) + base
 
     if mode == "avg":
-        # average of 'first' and 'last'
+        # Mean of 'first' and 'last'
         first = (
             _simpson_odd(y[..., :-1], None if x is None else x[..., :-1], dx) +
             _trapz_last(y, x, dx)
@@ -601,19 +481,17 @@ def simpson(
         )
         return 0.5 * (first + last)
 
-    # mode == "simpson": Simpson over first N-1 points + Cartwright correction
+    # Simpson on the first N-1 points and the Cartwright correction
     base = _simpson_odd(y[..., :-1], None if x is None else x[..., :-1], dx)
     corr = _simpson_even_cartwright_last_interval(y, x, dx)
     return base + corr
 
 
 def _move_last(a: jnp.ndarray, axis: int) -> jnp.ndarray:
-    """Move specified axis to last position."""
     return jnp.moveaxis(a, axis, -1)
 
 
 def _take_last_axis(a: jnp.ndarray, idx: jnp.ndarray) -> jnp.ndarray:
-    """Take element from last axis at index idx. vmap-friendly."""
     return jnp.take(a, idx, axis=-1, mode="clip")
 
 
@@ -626,62 +504,48 @@ def simpson_padded(
     axis: int = -1,
     even: str = "first",
 ):
-    """
-    Composite Simpson integration for padded arrays with non-uniform spacing.
+    """Composite Simpson integration of padded arrays with irregular spacing.
 
     Parameters
     ----------
-    y : `~jax.numpy.ndarray`
-        Function values, padded to Nmax along `axis`.
-    x : `~jax.numpy.ndarray`
-        Sample points (same shape as y), padded to Nmax along `axis`.
-        Must be strictly increasing on the valid prefix [0:n_valid].
-    n_valid : int or `~jax.numpy.ndarray`
-        Number of valid (unpadded) points along `axis` (>= 2).
-        Can be scalar int or per-batch int array (vmap-friendly).
-    axis : int, optional
-        Axis of integration. Default: -1
-    even : {'first', 'last', 'avg'}, optional
-        Handling when n_valid is even:
-        - 'first': Simpson on first n_valid-1 + trapezoid on last interval
-        - 'last': Trapezoid on first + Simpson on last n_valid-1
-        - 'avg': Average of 'first' and 'last'
-        Default: 'first'
-
-    Returns
-    -------
-    integral : `~jax.numpy.ndarray`
+    y, x : arrays of the same shape
+        Values and points, padded along ``axis``. x must increase over the first ``n_valid`` points, otherwise NaN.
+    n_valid : int or array
+        Number of valid points, at least 2.
+    even : {'first', 'last', 'avg'}
+        Treatment of an even number of points, as in ``simpson``.
     """
 
-
+    # Integration axis last
     y = jnp.asarray(y)
     x = jnp.asarray(x)
     y = _move_last(y, axis)
     x = _move_last(x, axis)
 
+    # Number of valid points
     Nmax = y.shape[-1]
     n = jnp.clip(n_valid, 2, Nmax)
 
-    # ---- Grid sanity: require strictly increasing x on valid prefix ----
-    # Dynamic slicing not allowed under jit, so mask the diffs.
+    # x must increase over the valid points
     h_all = jnp.diff(x, axis=-1)  # (..., Nmax-1)
     idx_h = jnp.arange(Nmax - 1)
-    h_mask = idx_h < (n - 1)      # True for valid diffs only
+    h_mask = idx_h < (n - 1)
     grid_ok = jnp.all(jnp.where(h_mask, h_all > 0.0, True), axis=-1)
 
-    # Simpson needs odd number of points; for even n apply Simpson on first n-1
+    # Simpson on the first n-1 points for even n
     m = jnp.where((n % 2) == 1, n, n - 1)  # odd, >= 3 unless n == 2
 
     def core_simpson(_):
-        # Handle m == 2 (happens if n == 2): trapezoid on that single interval.
+        # n == 2
         def trap_only(_):
+            """Trapezoid for two points."""
             i1 = n - 1
             i0 = n - 2
             h = _take_last_axis(x, i1) - _take_last_axis(x, i0)
             return 0.5 * h * (_take_last_axis(y, i0) + _take_last_axis(y, i1))
 
         def simpson_body(_):
-            # Pair indices for Simpson panels (y0, y1, y2) up to max possible for Nmax
+            """Simpson panels over pairs of intervals."""
             n_pairs_max = (Nmax - 1) // 2
             j = jnp.arange(n_pairs_max)
 
@@ -689,29 +553,28 @@ def simpson_padded(
             i1 = i0 + 1
             i2 = i0 + 2
 
-            # A pair is valid iff i2 < m (all three points inside Simpson prefix)
+            # Panels inside the valid points
             pair_mask = i2 < m
 
-            # Gather y triplets (static-length slices, JIT-friendly)
             y0 = y[..., 0:-2:2]
             y1 = y[..., 1:-1:2]
             y2 = y[..., 2::2]
 
-            # Interval widths for each Simpson panel
+            # Interval widths
             h = jnp.diff(x, axis=-1)          # (..., Nmax-1)
             h0 = h[..., 0:-1:2]               # (..., n_pairs_max)
             h1 = h[..., 1::2]                 # (..., n_pairs_max)
 
-            # Also require positive widths inside used region
             pair_mask = pair_mask & (h0 > 0.0) & (h1 > 0.0)
 
+            # Simpson weights for uneven spacing
             hsum = h0 + h1
 
-            # Safe ratios (only used where pair_mask True)
             r10 = jnp.where(pair_mask, h1 / h0, 0.0)
             r01 = jnp.where(pair_mask, h0 / h1, 0.0)
             mid = jnp.where(pair_mask, (hsum * hsum) / (h0 * h1), 0.0)
 
+            # Area of each panel, zero outside the valid points
             term0 = (2.0 - r10) * y0
             term1 = mid * y1
             term2 = (2.0 - r01) * y2
@@ -721,8 +584,9 @@ def simpson_padded(
 
             simpson_part = jnp.sum(panel, axis=-1)
 
-            # Even-n handling
+            # Even n
             def add_last_trap(_):
+                """Trapezoid for the last interval."""
                 i1 = n - 1
                 i0 = n - 2
                 hlast = _take_last_axis(x, i1) - _take_last_axis(x, i0)
@@ -730,6 +594,7 @@ def simpson_padded(
                 return simpson_part + trap
 
             def add_first_trap(_):
+                """Trapezoid for the first interval."""
                 i0 = jnp.array(0, dtype=jnp.int32)
                 i1 = jnp.array(1, dtype=jnp.int32)
                 hfirst = _take_last_axis(x, i1) - _take_last_axis(x, i0)
@@ -737,19 +602,19 @@ def simpson_padded(
                 return trap + simpson_part
 
             def even_adjust(_):
+                """Choose the extra interval for an even number of points."""
                 if even == "last":
                     return add_first_trap(None)
                 if even == "avg":
                     return 0.5 * (add_last_trap(None) + add_first_trap(None))
-                # default "first": Simpson on first n-1 + last trap
                 return add_last_trap(None)
 
             return lax.cond((n % 2) == 0, even_adjust, lambda _: simpson_part, operand=None)
 
         return lax.cond(m <= 2, trap_only, simpson_body, operand=None)
 
-    # If grid is bad (e.g., repeated x inside valid region), return NaN
     def bad_grid(_):
+        """NaN if x does not increase."""
         return jnp.nan * jnp.ones(y.shape[:-1], dtype=y.dtype)
 
     return lax.cond(grid_ok, core_simpson, bad_grid, operand=None)

@@ -1,14 +1,8 @@
-"""
-build_model.py
-==============
+"""Builds the forward model for ``physics.rt_scheme``.
 
-Public entry point for forward models. ``build_forward_model`` picks the builder from
-``physics.rt_scheme``:
-
-- ``transit_1d``, ``transit_1_5d``, ``transit_1_5d_map``, ``transit_2d``, ``transit_3d``:
-  :func:`exo_skryer.build_model_trans.build_forward_model_trans`
-- ``emission_1d``, ``emission_1_5d``: :func:`exo_skryer.build_model_em.build_forward_model_em`
-- ``albedo_1d`` (planned; stub): :func:`exo_skryer.build_model_alb.build_forward_model_alb`
+- ``transit_1d``, ``transit_1_5d``, ``transit_1_5d_map``, ``transit_2d``, ``transit_3d``: ``build_model_trans``
+- ``emission_1d``, ``emission_1_5d``: ``build_model_em``
+- ``albedo_1d``: ``build_model_alb``, not implemented yet
 """
 
 from __future__ import annotations
@@ -36,7 +30,7 @@ def build_forward_model(
     cfg : config object
         Configuration (``cfg.physics``, ``cfg.opac``, ``cfg.params``).
     obs : dict
-        Observational data (limb slices for 1.5D with limb-resolved spectra).
+        Observational data.
     stellar_flux : `~numpy.ndarray`, optional
         Stellar flux on the high-resolution grid (planet emission).
     return_highres : bool, optional

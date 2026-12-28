@@ -1,27 +1,56 @@
-***************************
-Cloud Vertical Profiles
-***************************
+**************
+Cloud profiles
+**************
 
-Should cloud opacities be required in the retrieval model, first a vertical profile must be defined.
-Exo Skryer uses the mass mixing ratio, :math:`q_{\rm c}` [g g\ :sup:`-1`],  of cloud materials as the basic unit of the vertical cloud profile
+The cloud profile is the mass mixing ratio of condensate, set with ``physics.vert_cloud``, see `~exo_skryer.vert_cloud`:
 
 .. math::
 
   q_{\rm c} = \frac{\rho_{\rm c}}{\rho_{\rm a}}
 
-where :math:`\rho_{\rm c}` [g cm\ :sup:`-3`] is the condensed cloud mass density and :math:`\rho_{\rm a}` [g cm\ :sup:`-3`] the background atmospheric mass density.
-Exo Skryer provides several vertical cloud profile functions in the `~exo_skryer.vert_cloud` module.
+with the density of the condensate :math:`\rho_{\rm c}` and of the atmosphere :math:`\rho_{\rm a}` [g cm\ :sup:`-3`].
+The opacity is calculated from it with ``physics.opac_cloud``, see :doc:`opacity_cloud`.
 
-No Cloud
---------
+.. list-table::
+   :header-rows: 1
+   :widths: 18 42 40
 
-A zero cloud profile can be defined, which is useful should custom methods be required that don't need the cloud mass mixing ratio
+   * - ``vert_cloud``
+     - Profile
+     - Parameters
+   * - ``none``
+     - no condensate
+     -
+   * - ``constant``
+     - constant :math:`q_{\rm c}`
+     - ``log_10_q_c``
+   * - ``slab``
+     - constant between two pressures
+     - ``log_10_q_c``, ``log_10_p_top_slab``, ``log_10_dp_slab``
+   * - ``f_sed``
+     - power law above a cloud base
+     - ``log_10_q_c``, ``log_10_f_sed``, ``log_10_p_base``
+   * - ``f_sed_beta``
+     - as ``f_sed``, with an exponential above the base and a tail below it
+     - ``log_10_q_c``, ``log_10_p_base``, ``log_10_alpha_top``, ``log_10_beta_0``, optional ``alpha_bot``
+   * - ``file``
+     - from a file
+     - see ``profile`` in :doc:`yaml_configuration`
+
+- Pressures are log10 bar. ``log_10_dp_slab`` is log10 of the pressure width [bar], not a width in dex.
+- A layer that contains a slab edge or cloud base is filled in proportion to its mass inside the cloud, so that the
+  spectrum changes smoothly with the pressure of the edge. The plots below use whole layers.
+- ``physics.cloud_condensate`` keeps the cloud only where it is colder than the condensation curve, see
+  :doc:`yaml_configuration`.
+
+None
+----
 
 .. math::
 
   q_{\rm c}(p) = 0
 
-**Example Plot:**
+Use this for a clear atmosphere, or for deck and haze opacities that do not need a profile.
 
 .. plot::
    :include-source:
@@ -58,24 +87,17 @@ A zero cloud profile can be defined, which is useful should custom methods be re
    ax.invert_yaxis()
    plt.tight_layout()
 
-**Example YAML Configuration:**
-
 .. code-block:: yaml
 
    physics:
-     vert_cloud: no_cloud
+     vert_cloud: none
 
-
-Constant Profile
-----------------
-
-A constant (uniform) cloud mass mixing ratio across the entire pressure domain can be given.
+Constant
+--------
 
 .. math::
 
   q_{\rm c}(p) = q_{\rm c, const}
-
-**Example Plot:**
 
 .. plot::
    :include-source:
@@ -113,47 +135,23 @@ A constant (uniform) cloud mass mixing ratio across the entire pressure domain c
    ax.invert_yaxis()
    plt.tight_layout()
 
-**Example YAML Configuration:**
-
 .. code-block:: yaml
 
    physics:
-     vert_cloud: const_profile
+     vert_cloud: constant
 
+   params:
+     - { name: log_10_q_c, dist: uniform, low: -12, high: -2, transform: logit, init: -6 }
 
-Slab Profile
-------------
-
-A slab profile is defined with a constant :math:`q_{\rm c}` between a cloud-top pressure :math:`p_{\rm top}` and a
-bottom pressure :math:`p_{\rm top} + \Delta p`, where :math:`\Delta p = 10^{\log_{10} \Delta p}`.
+Slab
+----
 
 .. math::
 
    q_{\rm c}(p) = \begin{cases}
-      0,               & p < p_{\rm c, top}, \\
-      q_{\rm c, slab}, & p_{\rm c, top} \le p \le p_{\rm c, top} + \Delta p, \\
-      0,               & p > p_{\rm c, top} + \Delta p. \\
+      q_{\rm c, slab}, & p_{\rm top} \le p \le p_{\rm top} + \Delta p \\
+      0,               & {\rm elsewhere}
    \end{cases}
-
-In the forward model the layers holding the slab edges are filled in
-proportion to the fraction of their pressure range (mass) inside the slab, so
-the edges move smoothly through the layer grid. The ``f_sed`` profile treats
-its base the same way. Calling the kernels without ``p_lev`` (as below) uses
-the layer-centre test.
-
-**Example YAML Configuration:**
-
-.. code-block:: yaml
-
-   physics:
-     vert_cloud: slab_profile
-
-   params:
-     - { name: log_10_q_c, dist: uniform, low: -12, high: -2, transform: logit, init: -6 }
-     - { name: log_10_p_top_slab, dist: uniform, low: -6, high: 2, transform: logit, init: -2 }
-     - { name: log_10_dp_slab, dist: uniform, low: -2, high: 2, transform: logit, init: 0.5 }
-
-**Example Plot:**
 
 .. plot::
    :include-source:
@@ -193,39 +191,28 @@ the layer-centre test.
    ax.invert_yaxis()
    plt.tight_layout()
 
+.. code-block:: yaml
 
-f_sed Profile
--------------
+   physics:
+     vert_cloud: slab
 
-The ``f_sed`` profile (cf. Ackerman & Marley 2001) decreases :math:`q_{\rm c}` with altitude as a power law in
-pressure above a cloud base, with the sedimentation efficiency :math:`f_{\rm sed}` as the exponent.
-Below the base pressure there is zero cloud. Larger :math:`f_{\rm sed}` gives thinner, more compact clouds;
-small :math:`f_{\rm sed}` gives vertically extended clouds.
+   params:
+     - { name: log_10_q_c, dist: uniform, low: -12, high: -2, transform: logit, init: -6 }
+     - { name: log_10_p_top_slab, dist: uniform, low: -6, high: 2, transform: logit, init: -2 }
+     - { name: log_10_dp_slab, dist: uniform, low: -2, high: 2, transform: logit, init: 0.5 }
+
+f_sed
+-----
+
+A power law above the cloud base with the sedimentation efficiency :math:`f_{\rm sed}` as exponent (Ackerman & Marley
+2001). Small :math:`f_{\rm sed}` gives extended clouds, large :math:`f_{\rm sed}` thin clouds.
 
 .. math::
 
    q_{\rm c}(p) = \begin{cases}
-      q_{\rm c, base} \left(\frac{p}{p_{\rm c, base}}\right)^{f_{\rm sed}} &  p \le p_{\rm c, base} \\
-      0 & p > p_{\rm c, base}\\
+      q_{\rm c, base} \left(\frac{p}{p_{\rm base}}\right)^{f_{\rm sed}} &  p \le p_{\rm base} \\
+      0 & p > p_{\rm base}
    \end{cases}
-
-This profile was previously called ``exponential_decay_profile`` with the exponent parameter
-``log_10_alpha_cld``; configurations using those names should use ``vert_cloud: f_sed`` and
-``log_10_f_sed``, which give identical results.
-
-**Example YAML Configuration:**
-
-.. code-block:: yaml
-
-   physics:
-     vert_cloud: f_sed
-
-   params:
-     - { name: log_10_q_c, dist: uniform, low: -12, high: -2, transform: logit, init: -6 }
-     - { name: log_10_f_sed, dist: uniform, low: -2, high: 2, transform: logit, init: 0.0 }
-     - { name: log_10_p_base, dist: uniform, low: -6, high: 2, transform: logit, init: -1 }
-
-**Example Plot:**
 
 .. plot::
    :include-source:
@@ -265,40 +252,30 @@ This profile was previously called ``exponential_decay_profile`` with the expone
    ax.invert_yaxis()
    plt.tight_layout()
 
+.. code-block:: yaml
 
-f_sed_beta Profile
-------------------
+   physics:
+     vert_cloud: f_sed
 
-An extended ``f_sed`` profile: a power law with an exponential drop-off above the base, and a steep
-power-law tail below it, modelling the virga region where condensate evaporates:
+   params:
+     - { name: log_10_q_c, dist: uniform, low: -12, high: -2, transform: logit, init: -6 }
+     - { name: log_10_f_sed, dist: uniform, low: -2, high: 2, transform: logit, init: 0.0 }
+     - { name: log_10_p_base, dist: uniform, low: -6, high: 2, transform: logit, init: -1 }
+
+f_sed_beta
+----------
+
+A power law with an exponential drop above the base, and a steep power law below it where the condensate evaporates:
 
 .. math::
 
    q_{\rm c}(p) = \begin{cases}
-      q_{\rm c, base} \left(\frac{p}{p_{\rm c, base}}\right)^{\alpha_{\rm top}}
-         \exp\left[\beta_0 \left(\frac{p}{p_{\rm c, base}} - 1\right)\right] &  p \le p_{\rm c, base} \\
-      q_{\rm c, base} \left(\frac{p}{p_{\rm c, base}}\right)^{-\alpha_{\rm bot}} & p > p_{\rm c, base}\\
+      q_{\rm c, base} \left(\frac{p}{p_{\rm base}}\right)^{\alpha_{\rm top}}
+         \exp\left[\beta_0 \left(\frac{p}{p_{\rm base}} - 1\right)\right] &  p \le p_{\rm base} \\
+      q_{\rm c, base} \left(\frac{p}{p_{\rm base}}\right)^{-\alpha_{\rm bot}} & p > p_{\rm base}
    \end{cases}
 
-:math:`\beta_0 \to 0` recovers the ``f_sed`` profile with :math:`\alpha_{\rm top} = f_{\rm sed}`. Near the base
-only :math:`\alpha_{\rm top} + \beta_0` matters; the two separate further up, where the exponential levels
-off at :math:`e^{-\beta_0}`. ``alpha_bot`` is optional (default 20). The profile is continuous at the base,
-so it is evaluated at layer centres and the base still moves smoothly through the grid.
-
-**Example YAML Configuration:**
-
-.. code-block:: yaml
-
-   physics:
-     vert_cloud: f_sed_beta
-
-   params:
-     - { name: log_10_q_c, dist: uniform, low: -12, high: -2, transform: logit, init: -6 }
-     - { name: log_10_p_base, dist: uniform, low: -6, high: 2, transform: logit, init: -1 }
-     - { name: log_10_alpha_top, dist: uniform, low: -2, high: 1, transform: logit, init: 0.3 }
-     - { name: log_10_beta_0, dist: uniform, low: -2, high: 2, transform: logit, init: 0.0 }
-
-**Example Plot:**
+:math:`\beta_0` = 0 is a ``f_sed`` profile above the base. ``alpha_bot`` is 20 if not given.
 
 .. plot::
    :include-source:
@@ -337,3 +314,14 @@ so it is evaluated at layer centres and the base still moves smoothly through th
    ax.set_title(r"$f_{\rm sed}$-$\beta$ Cloud Profile (floored at $10^{-12}$ for log-x)", fontsize=12)
    ax.invert_yaxis()
    plt.tight_layout()
+
+.. code-block:: yaml
+
+   physics:
+     vert_cloud: f_sed_beta
+
+   params:
+     - { name: log_10_q_c, dist: uniform, low: -12, high: -2, transform: logit, init: -6 }
+     - { name: log_10_p_base, dist: uniform, low: -6, high: 2, transform: logit, init: -1 }
+     - { name: log_10_alpha_top, dist: uniform, low: -2, high: 1, transform: logit, init: 0.3 }
+     - { name: log_10_beta_0, dist: uniform, low: -2, high: 2, transform: logit, init: 0.0 }

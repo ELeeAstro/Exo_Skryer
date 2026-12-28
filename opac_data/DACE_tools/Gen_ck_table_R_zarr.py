@@ -50,7 +50,9 @@ class RunConfig:
 
 
 def _parse_header(lines: list[str]) -> tuple[float, float, float, str, str, int]:
+    """Read the settings at the top of the input file."""
     values = {}
+    # Values are below their comment lines
     for i, line in enumerate(lines[:N_HEADER_LINES]):
         if not line.strip() or line.lstrip().startswith("#"):
             continue
@@ -67,6 +69,7 @@ def _parse_header(lines: list[str]) -> tuple[float, float, float, str, str, int]
         elif i == 11:
             values["inform"] = int(line)
 
+    # All are needed
     missing = [k for k in ("wl_s", "wl_e", "res", "wl_ext", "out_ext", "inform") if k not in values]
     if missing:
         raise ValueError(f"Missing required header fields in input file: {missing}")
@@ -82,6 +85,7 @@ def _parse_header(lines: list[str]) -> tuple[float, float, float, str, str, int]
 
 
 def _parse_species_block(lines: list[str]) -> tuple[SpeciesConfig, ...]:
+    """Read the species, one on each line."""
     species = []
     started = False
 
@@ -99,6 +103,7 @@ def _parse_species_block(lines: list[str]) -> tuple[SpeciesConfig, ...]:
         if len(parts) < 7:
             raise ValueError(f"Invalid species line: {raw!r}")
 
+        # Name, folder and grid of the species
         species.append(
             SpeciesConfig(
                 molname=str(parts[0]),
@@ -237,17 +242,21 @@ def generate_species_tables(
     gx_scal: np.ndarray,
     gw_scal: np.ndarray,
 ) -> None:
+    """Make the table of one species."""
     print(f"=== {spec.molname} ===")
+    # Print the settings
     print(cfg.wl_s, cfg.wl_e, cfg.res)
     print(cfg.wl_ext)
     print(cfg.out_ext)
     print(cfg.inform)
     print(spec)
 
+    # Pressure, temperature and wavenumber grids
     p_log = pressure_grid_log10()
     p_bar = 10.0 ** p_log
     temps, temp_tokens = discover_temperature_grid(spec)
     wn_grid = _wn_grid(spec)
+    # Wavenumber points in each bin
     edges = _wn_edges(wn_centers, wn_grid)
     idx_edges = np.searchsorted(wn_grid, edges, side="left")
     idx_edges = np.clip(idx_edges, 0, wn_grid.size)
@@ -259,6 +268,7 @@ def generate_species_tables(
     print(wn_grid)
     print("idx_edges:", idx_edges)
 
+    # Arrays
     nb = wl.shape[0]
     n_t = temps.shape[0]
     n_p = p_bar.shape[0]
@@ -273,8 +283,10 @@ def generate_species_tables(
             print("------", t_idx, p_idx, temps[t_idx], p_bar[p_idx], "======")
             fname = _opacity_path(spec, temp_tokens[t_idx], P_LIST[p_idx])
             print(spec.molname, fname)
+            # Read the DACE file
             data = np.fromfile(fname, dtype=np.float32, count=-1)
             k_data[:] = 1.0e-99
+            # Fe tables are already per molecule, others per gram
             if spec.molname in ("Fe", "FeII"):
                 if len(data) > len(wn_grid):
                     k_data[:] = data[: len(wn_grid)]
@@ -287,6 +299,7 @@ def generate_species_tables(
                 else:
                     k_data[: len(data)] = data[:] * scale
 
+            # Sort k in each bin and interpolate to the g-points
             for b in range(nb):
                 src = nb - 1 - b
                 i0 = int(idx_edges[src])
@@ -301,13 +314,14 @@ def generate_species_tables(
                 k_coeff[:] = np.interp(gx_scal, x, np.log10(k_sort), left=-99, right=-99)
                 k_ck_cube[t_idx, p_idx, b, :] = k_coeff
 
+    # Write as zarr, and as one zip file
     out_fname = _species_output_name(spec, cfg.out_ext, cfg.res, len(cfg.species))
     base_name = out_fname.rsplit(".", 1)[0]
     zarr_name = base_name + ".zarr"
     zip_name = base_name + ".zarr.zip"
 
     comp = BloscCodec(cname="lz4", clevel=1, shuffle="shuffle")
-    # Full T and P per chunk, 2048 wavelengths (see Gen_os_table_R_zarr.py).
+    # Full T and p in each chunk, 2048 wavelengths
     chunks_k = (k_ck_cube.shape[0], k_ck_cube.shape[1], min(nb, 2048), ng)
 
     arrays = dict(
@@ -319,7 +333,7 @@ def generate_species_tables(
         cross_section=(np.asarray(k_ck_cube, np.float32), chunks_k),
     )
 
-    # attributes at creation: setting them afterwards writes zarr.json twice (a duplicate zip entry)
+    # Give the attributes here, adding them later writes zarr.json twice
     root = zarr.open_group(zarr_name, mode="w", zarr_format=3, attributes={"molecule": str(spec.molname)})
     for key, (data, chunks) in arrays.items():
         root.create_array(key, data=data, chunks=chunks, compressors=comp)

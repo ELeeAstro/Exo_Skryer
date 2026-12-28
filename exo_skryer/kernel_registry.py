@@ -1,33 +1,24 @@
-"""kernel_registry.py
-==================
-Central registry mapping YAML scheme names to kernel functions.
+"""Names of all schemes in the YAML file, and the function of each one.
 
-Each entry is a :class:`Kernel`: the function plus what it needs at build time
-(opacity-cache keys, setup loaders). Builders read only this registry, so a new
-scheme needs no builder edits:
+A :class:`Kernel` has the function, the opacity tables it reads and the setup it needs. To add a scheme, register a
+function with the signature of its kind, here or in your own script::
 
-1. Implement the kernel with the signature of its kind (listed below).
-2. Register it, either here or from your own script::
+    from exo_skryer import kernel_registry as KR
+    KR.register("vert_Tp", "my_profile", my_profile)
 
-       from exo_skryer import kernel_registry as KR
-       KR.register("vert_Tp", "my_profile", my_profile)
+``vert_Tp: my_profile`` in the YAML file then uses it. ``vert_Tp: mypkg.profiles:my_profile`` works without registering.
 
-3. Use ``vert_Tp: my_profile`` in the YAML. A ``module:function`` path
-   (``vert_Tp: mypkg.profiles:my_profile``) also works without registering.
+Signatures:
 
-Kinds and signatures
---------------------
 - ``vert_Tp``: ``(p_lev, params) -> (T_lev, T_lay)``
 - ``vert_alt``: ``(p_lev, T_lay, mu_lay, params) -> (z_lev, z_lay, dz)``
 - ``vert_chem``: ``(p_lay, T_lay, params, nlay) -> vmr_lay``
 - ``vert_mu``: ``(params, vmr_lay, nlay) -> mu_lay``
-- ``vert_cloud``: ``(p_lay, T_lay, mu_lay, rho_lay, nd_lay, params) -> q_c_lay``
-  (kernels may also accept ``p_lev=`` and ``return_cover=`` keywords; see
-  ``build_common._cloud_profile_caller``)
+- ``vert_cloud``: ``(p_lay, T_lay, mu_lay, rho_lay, nd_lay, params) -> q_c_lay``, optional keywords ``p_lev`` and
+  ``return_cover``
 - ``opac_line``, ``opac_ray``, ``opac_cia``, ``opac_special``: ``(state, opac, params) -> kappa``
 - ``opac_cloud``: ``(state, params) -> (k_ext, ssa, g)``
-- ``rt``: keyed ``"<rt_scheme>/<os|ck|ck_trans>"``; 1D kernels are
-  ``(state, params, components, opac) -> (spectrum, contrib)``
+- ``rt``: ``(state, params, components, opac) -> (spectrum, contrib)``, with the name ``<rt_scheme>/<os|ck|ck_trans>``
 """
 
 from __future__ import annotations
@@ -163,6 +154,7 @@ def names(kind: str) -> list[str]:
 def get(kind: str, name, cfg_key: Optional[str] = None) -> Kernel:
     """Look up ``name`` for ``kind``; ``module:function`` paths are imported."""
     cfg_key = cfg_key or f"physics.{kind}"
+    # Name or alias
     if name is None:
         raise ValueError(f"{cfg_key} must be set explicitly. Valid options: {names(kind)}")
     raw = str(name).strip()
@@ -170,6 +162,7 @@ def get(kind: str, name, cfg_key: Optional[str] = None) -> Kernel:
     key = _ALIASES[kind].get(key, key)
     if key in _REGISTRY[kind]:
         return _REGISTRY[kind][key]
+    # Function of the user, module:function
     if ":" in raw:
         module_name, _, attr = raw.partition(":")
         try:
@@ -180,7 +173,7 @@ def get(kind: str, name, cfg_key: Optional[str] = None) -> Kernel:
 
 
 class _LegacyView(Mapping):
-    """Read-only ``{name_or_alias: fn}`` view of one kind (pre-registry API)."""
+    """Read-only ``{name_or_alias: fn}`` view of one kind, for older scripts."""
 
     def __init__(self, kind: str):
         self._kind = kind
@@ -202,7 +195,7 @@ class _LegacyView(Mapping):
 
 
 def resolve(name, registry, cfg_key: str):
-    """Pre-registry API: return the kernel function for ``name``."""
+    """Kernel function for ``name``, for older scripts."""
     kind = registry._kind if isinstance(registry, _LegacyView) else registry
     return get(kind, name, cfg_key).fn
 
@@ -215,9 +208,7 @@ VERT_CLOUD = _LegacyView("vert_cloud")
 OPAC_CLOUD = _LegacyView("opac_cloud")
 
 
-# ---------------------------------------------------------------------------
 # Opacity-cache keys
-# ---------------------------------------------------------------------------
 
 LINE_CACHE = ("line_sigma_cube", "line_log10_pressure_grid", "line_log10_temperature_grids")
 CK_CACHE = ("ck_sigma_cube", "ck_log10_pressure_grid", "ck_log10_temperature_grids",
@@ -229,9 +220,7 @@ RAY_CACHE = ("ray_master_wavelength", "ray_sigma_linear_table")
 CLOUD_NK_CACHE = ("cloud_nk_n", "cloud_nk_k")
 
 
-# ---------------------------------------------------------------------------
 # Vertical structure
-# ---------------------------------------------------------------------------
 
 register("vert_Tp", "isothermal", isothermal, aliases=("constant",))
 register("vert_Tp", "barstow", Barstow)
@@ -267,7 +256,7 @@ register("vert_chem", "chemulator", _chemulator_kernel, setup=(_chem.init_chemul
 
 
 def _mu_auto(params, vmr_lay, nlay):
-    """Use constant_mu if 'mu' is a free parameter, otherwise compute from VMR."""
+    """Fixed mu if ``mu`` is a parameter, otherwise from the VMRs."""
     if "mu" in params:
         return constant_mu(params, nlay)
     if "__mu_lay__" in vmr_lay:
@@ -276,18 +265,18 @@ def _mu_auto(params, vmr_lay, nlay):
 
 
 def _mu_constant(params, vmr_lay, nlay):
-    """Fixed mean molecular weight from the 'mu' retrieval parameter."""
+    """Fixed mean molecular weight, from the ``mu`` parameter."""
     return constant_mu(params, nlay)
 
 
 def _mu_dynamic(params, vmr_lay, nlay):
-    """Mean molecular weight computed self-consistently from VMR profiles."""
+    """Mean molecular weight from the VMR profiles."""
     if "__mu_lay__" in vmr_lay:
         return vmr_lay["__mu_lay__"]
     return compute_mu(vmr_lay)
 
 
-# User-supplied profiles (profile_io.py): data loaded by init_profiles at setup.
+# User-supplied profiles, loaded by init_profiles
 from . import profile_io as _profile  # noqa: E402
 
 _PROFILE_SETUP = (_profile.init_profiles,)
@@ -309,21 +298,19 @@ register("vert_cloud", "slab", slab_profile, aliases=("slab_profile",))
 register("vert_cloud", "constant", const_profile, aliases=("const", "const_profile"))
 
 
-# ---------------------------------------------------------------------------
 # Opacities
-# ---------------------------------------------------------------------------
 
 register("opac_line", "none", None)
 register("opac_line", "os", compute_line_opacity, cache=LINE_CACHE)
 register("opac_line", "ck", compute_ck_opacity, cache=CK_CACHE)
 
-# Rayleigh and CIA kernels are the same for os and ck.
+# Rayleigh and CIA are the same for os and ck
 for _kind, _fn, _cache in (("opac_ray", compute_ray_opacity, RAY_CACHE),
                            ("opac_cia", compute_cia_opacity, CIA_CACHE)):
     register(_kind, "none", None)
     register(_kind, "os", _fn, cache=_cache, aliases=("ck",))
 
-# H- tables are optional; the kernel returns zeros without them.
+# H- tables are optional, zeros without them
 register("opac_special", "none", None, aliases=("off", "false", "0"))
 register("opac_special", "on", compute_special_opacity, aliases=("os", "ck", "true", "hminus", "h-"))
 
@@ -336,7 +323,7 @@ register("opac_cloud", "grey_profile", grey_profile_cloud, aliases=("grey_slab",
 register("opac_cloud", "grey_qc", grey_qc_cloud, aliases=("grey_decay",))
 register("opac_cloud", "prt_deck_powerlaw", prt_deck_powerlaw, aliases=("prt_cloud",))
 register("opac_cloud", "powerlaw", deck_and_powerlaw, aliases=("deck_and_powerlaw",))
-# POSEIDON cloud models (exact analogues): deck_haze / haze / deck
+# POSEIDON cloud models
 register("opac_cloud", "deck_haze", poseidon_deck_haze, aliases=("poseidon_deck_haze",))
 register("opac_cloud", "haze", poseidon_haze, aliases=("poseidon_haze",))
 register("opac_cloud", "deck", poseidon_deck, aliases=("poseidon_deck",))
@@ -350,9 +337,7 @@ register("opac_cloud", "optics_grid", optics_grid_cloud, cache=CLOUD_OPTICS_CACH
          aliases=("optics_table", "lxmie_grid"))
 
 
-# ---------------------------------------------------------------------------
 # Radiative transfer
-# ---------------------------------------------------------------------------
 
 register("rt", "transit_1d/os", compute_transit_depth_1d_os)
 register("rt", "transit_1d/ck", compute_transit_depth_1d_ck)

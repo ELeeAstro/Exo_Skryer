@@ -1,24 +1,16 @@
-"""
-RT_em_solvers.py
-================
+"""Emission solvers, selected with ``physics.em_scheme``.
 
-Emission radiative transfer solvers, selected with ``physics.em_scheme``:
+- ``eaa``: extended absorption approximation, linear in tau (Li 2002)
+- ``toon89``: two-stream source-function method (Toon et al. 1989)
+- ``dda``: four-stream discrete ordinates adding (Zhang et al. 2013)
+- ``sh4``: four-stream spherical harmonics (Rooney et al. 2024)
+- ``adding_doubling``, ``ad``: adding-doubling with 8 streams
 
-- ``eaa`` (:func:`solve_alpha_eaa`): extended absorption approximation, linear in tau
-  (Exo-FMS lw_AA_L). Fastest; approximate scattering.
-- ``toon89`` (:func:`solve_toon89`): Toon et al. (1989) two-stream source-function method
-  (Exo-FMS lw_Toon89).
-- ``dda`` (:func:`solve_dda`): four-stream discrete ordinates adding method (Zhang et al.
-  2013; Exo-FMS lw_DDA).
-- ``sh4`` (:func:`solve_sh4`): four-stream spherical harmonics with source-function
-  fluxes (Rooney et al. 2024).
-- ``adding_doubling`` / ``ad`` (:func:`make_adding_doubling_solver`): adding-doubling
-  (matrix operator) method, 8 streams.
-
-All solvers share the signature
-``(be_levels, dtau_layers, ssa, g_phase, be_internal, return_layer_contrib) -> (olr, layer_contrib)``
-with bottom-first inputs, and return only the upward TOA flux (OLR) needed for emission
-spectra. The entry points that call them are in ``RT_em_core_os`` and ``RT_em_core_ck``.
+All have the signature
+``(be_levels, dtau_layers, ssa, g_phase, be_internal, return_layer_contrib) -> (olr, layer_contrib)``.
+Inputs go from the bottom to the top, ``be_levels`` (nlev, nwl), ``be_internal`` (nwl,) and the rest (nlay, nwl).
+``olr`` (nwl,) is the upward flux at the top and ``layer_contrib`` (nlay, nwl) the part of it from each layer, zero
+unless ``return_layer_contrib``.
 """
 
 from __future__ import annotations
@@ -35,54 +27,49 @@ __all__ = ["solve_alpha_eaa", "solve_toon89", "solve_dda", "solve_adding_doublin
            "make_adding_doubling_solver", "solve_sh4", "get_emission_solver", "FLOAT32_EM_SCHEMES"]
 
 
+# Shared by the solvers
 
-# ---------------------------------------------------------------------------
-# Shared: Gauss-Jacobi-5 angular quadrature (Hogan 2024) and the layer intensity recursion
-# ---------------------------------------------------------------------------
-
-# Gauss-Jacobi-5 quadrature, 4 nodes (8 streams); weights for the measure 2 mu dmu (F = pi sum w I)
+# Gauss-Jacobi-5 quadrature (Hogan 2024), 4 nodes, weights for 2 mu dmu, so F = pi sum(w I)
 _MU_NODES = jnp.array([0.0454586727, 0.2322334416, 0.5740198775, 0.9030775973])
 _MU_WEIGHTS = jnp.array([0.0092068785, 0.1285704278, 0.4323381850, 0.4298845087])
 
 
 def _sweep(I0: jnp.ndarray, T: jnp.ndarray, S: jnp.ndarray, reverse: bool = False) -> jnp.ndarray:
-    """Layer recursion ``I <- I * T + S`` over the leading (layer) axis; returns the end value only."""
+    """I <- I T + S over the layers, returns the last value only."""
     def step(I, x):
         return I * x[0] + x[1], None
     return lax.scan(step, I0, (T, S), reverse=reverse)[0]
 
 
 def _tau_above(dtau: jnp.ndarray) -> jnp.ndarray:
-    """Optical depth above each layer (top-first), summed without subtracting the layer itself."""
+    """Optical depth above each layer, from the top. Summed without subtracting the layer itself."""
     return jnp.concatenate([jnp.zeros_like(dtau[:1]), jnp.cumsum(dtau[:-1], axis=0)], axis=0)
 
 
 def _layer_contrib(w_q, src_up: jnp.ndarray, dtau: jnp.ndarray, mu) -> jnp.ndarray:
-    """Upward layer sources attenuated to TOA, quadrature summed: (nlay, nwl), top-first."""
+    """Layer sources attenuated to the top, summed over angle (nlay, nwl), from the top."""
     tau_above = _tau_above(dtau)
     return jnp.einsum("m,lmw->lw", w_q, src_up * jnp.exp(-tau_above[:, None] / mu))
 
 
-# ---------------------------------------------------------------------------
-# EAA: extended absorption approximation (eaa)
-# ---------------------------------------------------------------------------
+# Extended absorption approximation (eaa)
 
+# Optical depth below which the series are used
 _SMALL_TAU = 1.0e-3
 
 
 def _eaa_layer_coeffs(dtau_a: jnp.ndarray, mu) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
-    """Linear-in-tau layer transmission and source weights (Exo-FMS lw_AA_L).
-
-    Returns ``T, psi_0, psi_u``; Taylor expansions are used at small slant
-    absorption optical depth.
-    """
+    """Layer transmission T and source weights psi_0, psi_u, linear in tau (Exo-FMS lw_AA_L)."""
+    # Exact coefficients
     d = dtau_a / mu
     small = d < _SMALL_TAU
-    d_s = jnp.where(small, 1.0, d)  # keeps the unused branch finite for grads
+    d_s = jnp.where(small, 1.0, d)  # keeps the gradient finite
     T_exact = jnp.exp(-d_s)
     psi_0_exact = (d_s - (1.0 - T_exact)) / d_s
+    # Series for thin layers
     psi_0_small = d * (0.5 + d * (-1.0 / 6.0 + d / 24.0))
     psi_u_small = d * (0.5 + d * (-1.0 / 3.0 + d / 8.0))
+    # Choose for each element
     psi_0 = jnp.where(small, psi_0_small, psi_0_exact)
     psi_u = jnp.where(small, psi_u_small, (1.0 - T_exact) - psi_0_exact)
     T = jnp.where(small, 1.0 - psi_u_small - psi_0_small, T_exact)
@@ -97,37 +84,30 @@ def solve_alpha_eaa(
     be_internal: jnp.ndarray,
     return_layer_contrib: bool = False,
 ) -> Tuple[jnp.ndarray, jnp.ndarray]:
-    """Extended absorption approximation, linear in tau (Li 2002; Exo-FMS lw_AA_L).
-
-    Inputs are bottom-first, ``be_levels`` (nlev, nwl) and the rest (nlay, nwl).
-    Returns the TOA upward flux ``olr`` (nwl,) and a bottom-first layer
-    contribution (nlay, nwl), zeros unless ``return_layer_contrib``.
-    """
+    """Extended absorption approximation, linear in tau (Li 2002; Exo-FMS lw_AA_L)."""
+    # Order from the top, limit the inputs
     nlay = dtau_layers.shape[0]
     be_levels = jnp.asarray(be_levels)[::-1]
     dtau = jnp.asarray(dtau_layers)[::-1]
     w_in = jnp.clip(jnp.asarray(ssa)[::-1], 0.0, 1.0)
     g_in = jnp.asarray(g_phase)[::-1]
 
-    # EAA modified co-albedo; no delta scaling needed (invariant under a consistent delta transform).
+    # Modified co-albedo, delta scaling does not change it
     eps = jnp.sqrt(jnp.maximum((1.0 - w_in) * (1.0 - g_in * w_in), 0.0))
     dtau_a = eps * dtau
 
     w_q = jnp.asarray(_MU_WEIGHTS, dtype=be_levels.dtype)
 
     if not return_layer_contrib:
-        # One bottom-up scan with the exact lower boundary I_up = I_down + B_int (net flux = F_int):
-        #   I_top = U + (I_down_bot + B_int) * Q
-        # U is the upward sweep started from zero; I_down_bot = sum_i S_down_i * prod_{j>i} T_j is
-        # accumulated with Q = transmission of the layers already passed, and Q at the end is the
-        # column transmission. Each step forms its layer's coefficients from (dtau_a, B_top, B_bot),
-        # so no (nlay, nmu, nwl) array is stored (~3.4x less temporary memory than precomputing them).
+        # One scan from the bottom, with I_up = I_down + B_int at the lower boundary.
+        # Q is the transmission of the layers passed so far, U the upward sweep started from zero
         mu1 = jnp.asarray(_MU_NODES, dtype=be_levels.dtype)[:, None]          # (nmu, 1)
 
         def step(carry, x):
             I_dn, Q, U = carry
             d_i, B_top, B_bot = x                                              # (nwl,) each
             T_i, p0, pu = _eaa_layer_coeffs(d_i[None, :], mu1)                 # (nmu, nwl)
+            # Layer sources, down and up
             S_dn = pu * B_top + p0 * B_bot
             S_up = p0 * B_top + pu * B_bot
             return (I_dn + S_dn * Q, Q * T_i, U * T_i + S_up), None
@@ -138,33 +118,28 @@ def solve_alpha_eaa(
         olr = jnp.pi * (w_q @ (U + (I_dn + be_internal) * Q))
         return olr, jnp.zeros((nlay, be_levels.shape[1]), dtype=be_levels.dtype)
 
-    # Contribution functions need every layer's upward source, so form the coefficients for all
-    # layers at once: layer axis leads, angles are an inner batch axis: (nlay, nmu, nwl).
+    # Contribution functions need the source of every layer: (nlay, nmu, nwl)
     mu = jnp.asarray(_MU_NODES, dtype=be_levels.dtype)[None, :, None]
     T, psi_0, psi_u = _eaa_layer_coeffs(dtau_a[:, None], mu)
     src_down = psi_u * be_levels[:-1, None] + psi_0 * be_levels[1:, None]
     src_up = psi_0 * be_levels[:-1, None] + psi_u * be_levels[1:, None]
 
-    # Downward sweep (only its bottom value is needed), then the lower
-    # boundary F_int = F_up - F_down, then the upward sweep to TOA.
+    # Downward sweep, lower boundary F_int = F_up - F_down, then the upward sweep
     I_bot = _sweep(jnp.zeros_like(src_down[0]), T, src_down)
     olr = jnp.pi * (w_q @ _sweep(I_bot + be_internal, T, src_up, reverse=True))
     return olr, jnp.pi * _layer_contrib(w_q, src_up, dtau_a, mu)[::-1]
 
 
-# ---------------------------------------------------------------------------
 # Toon et al. (1989) two-stream source-function method (toon89)
-# ---------------------------------------------------------------------------
 
 def _dtridgl(af: jnp.ndarray, bf: jnp.ndarray, cf: jnp.ndarray, df: jnp.ndarray) -> jnp.ndarray:
-    """Tridiagonal solve ``af x[i-1] + bf x[i] + cf x[i+1] = df`` (Exo-FMS dtridgl).
-
-    Upward elimination then downward substitution; arrays are (l, nwl).
-    """
+    """Tridiagonal solve af x[i-1] + bf x[i] + cf x[i+1] = df, arrays (l, nwl) (Exo-FMS dtridgl)."""
+    # Bottom row
     as_l = af[-1] / bf[-1]
     ds_l = df[-1] / bf[-1]
 
     def elim(carry, x):
+        """Elimination step, from the bottom."""
         as_n, ds_n = carry
         a_i, b_i, c_i, d_i = x
         xi = 1.0 / (b_i - c_i * as_n)
@@ -177,6 +152,7 @@ def _dtridgl(af: jnp.ndarray, bf: jnp.ndarray, cf: jnp.ndarray, df: jnp.ndarray)
     ds = jnp.concatenate([ds, ds_l[None]], axis=0)
 
     def subst(x_prev, x):
+        """Substitution step, from the top."""
         x_i = x[1] - x[0] * x_prev
         return x_i, x_i
 
@@ -192,20 +168,12 @@ def solve_toon89(
     be_internal: jnp.ndarray,
     return_layer_contrib: bool = False,
 ) -> Tuple[jnp.ndarray, jnp.ndarray]:
-    """Toon et al. (1989) two-stream source-function method (Exo-FMS lw_Toon89).
+    """Two-stream source-function method (Toon et al. 1989; Exo-FMS lw_Toon89).
 
-    Inputs are bottom-first, ``be_levels`` (nlev, nwl) and the rest (nlay, nwl).
-    Returns the TOA upward flux ``olr`` (nwl,) and a bottom-first layer
-    contribution (nlay, nwl), zeros unless ``return_layer_contrib``.
-
-    Lower boundary: a reflecting surface emitting the internal flux,
-    ``F_up = F_down + pi * B_int``, so the bottom net flux equals ``F_int`` for the
-    given ``T_int`` (as in ``eaa`` and ``dda``). This replaces Exo-FMS's black
-    surface at the bottom-level temperature, which ignored ``be_internal``. The
-    upward source-function sweep starts from the matching isotropic intensity
-    ``F_down(bottom) / pi + B_int``; ``F_down(bottom)`` comes from the two-stream
-    solution, so no extra sweep is needed.
+    The lower boundary is F_up = F_down + pi B_int, not the black surface of Exo-FMS, so the net flux at the bottom
+    is the internal flux. The upward sweep starts from the isotropic intensity F_down / pi + B_int.
     """
+    # Order from the top
     nlay = dtau_layers.shape[0]
     be = jnp.asarray(be_levels)[::-1]
     dtau_in = jnp.asarray(dtau_layers)[::-1]
@@ -220,12 +188,13 @@ def solve_toon89(
     dtau = (1.0 - w_in * g_in**2) * dtau_in
     hg = g_in / (1.0 + g_in)
 
+    # Two-stream coefficients (Toon et al. 1989, Table 1, hemispheric mean)
     alp = jnp.sqrt((1.0 - w0) / (1.0 - w0 * hg))
     lam = alp * (1.0 - w0 * hg) / ubari
     gam = (1.0 - alp) / (1.0 + alp)
     term = ubari / (1.0 - w0 * hg)
 
-    # Isothermal layers at low optical depth, else linear in tau
+    # Isothermal for thin layers, otherwise linear in tau
     iso = dtau <= 1.0e-6
     dtau_s = jnp.where(iso, 1.0, dtau)
     B1 = jnp.where(iso, 0.0, (be[1:] - be[:-1]) / dtau_s)
@@ -237,10 +206,12 @@ def solve_toon89(
     Cp = B0 + B1 * dtau + B1 * term
     Cm = B0 + B1 * dtau - B1 * term
 
+    # Boundary conditions: isothermal layer above the model top, internal flux at the bottom
     tautop = dtau[0] * jnp.exp(-1.0)
     Btop = (1.0 - jnp.exp(-tautop / ubari)) * be[0]
     B_int = jnp.broadcast_to(jnp.asarray(be_internal, dtype=dtype), be[0].shape)
 
+    # Exponentials of the homogeneous solution, the exponent is limited
     exptrm = jnp.minimum(lam * dtau, 35.0)
     Ep = jnp.exp(exptrm)
     Em = 1.0 / Ep
@@ -249,9 +220,8 @@ def solve_toon89(
     E3 = gam * Ep + Em
     E4 = gam * Ep - Em
 
-    # Tridiagonal system; rows interleave even/odd layer interfaces. Last row is the
-    # lower boundary with surface reflectivity 1 and emission B_int (Toon et al. 1989,
-    # A = e1 - R e3, B = e2 - R e4, D = S - C+ + R C-):  F_up = F_down + B_int (flux/pi units)
+    # Rows alternate even and odd layer interfaces. The last row is the lower boundary with surface reflectivity 1
+    # and emission B_int, F_up = F_down + B_int in units of flux / pi
     gm1, gp1 = gam[1:] - 1.0, gam[1:] + 1.0
     A_e = (E1[:-1] + E3[:-1]) * gm1
     B_e = (E2[:-1] + E4[:-1]) * gm1
@@ -263,9 +233,11 @@ def solve_toon89(
     D_o = E3[:-1] * (Cpm1[1:] - Cp[:-1]) + E1[:-1] * (Cm[:-1] - Cmm1[1:])
 
     def rows(first, even, odd, last):
+        """Interleave the even and odd rows between the first and last."""
         mid = jnp.stack([even, odd], axis=1).reshape(-1, even.shape[-1])
         return jnp.concatenate([first[None], mid, last[None]], axis=0)
 
+    # Tridiagonal system for the two-stream fluxes
     zero = jnp.zeros_like(be[0])
     Af = rows(zero, A_e, A_o, E1[-1] - E3[-1])
     Bf = rows(gam[0] + 1.0, B_e, B_o, E2[-1] - E4[-1])
@@ -273,13 +245,14 @@ def solve_toon89(
     Df = rows(Btop - Cmm1[0], D_e, D_o, B_int - Cp[-1] + Cm[-1])
 
     xkk = _dtridgl(Af, Bf, Cf, Df)
-    # Two-stream downward flux (flux/pi units) at the bottom of the lowest layer
+    # Two-stream downward flux / pi at the bottom
     F_down_bot = xkk[-2] * E3[-1] + xkk[-1] * E4[-1] + Cm[-1]
+    # Coefficients of the growing and decaying solutions
     xk1 = xkk[0::2] + xkk[1::2]
     xk2 = xkk[0::2] - xkk[1::2]
     xk2 = jnp.where(jnp.abs(xk2) < 1.0e-30 * jnp.abs(xkk[0::2]), 0.0, xk2)
 
-    # Source-function coefficients; pure absorption below w0 = 1e-4
+    # Source-function coefficients, pure absorption below w0 = 1e-4
     scat = w0 > 1.0e-4
     fac = twopi * w0 / (1.0 + alp)
     g = jnp.where(scat, fac * xk1 * (1.0 + hg * alp), 0.0)
@@ -292,11 +265,10 @@ def solve_toon89(
     alpha2 = sigma2 = twopi * B1
 
     def _safe(x):
-        # lam*mu = 1 is a removable singularity; avoid 0/0 at exactly that point
+        # lam mu = 1 is a removable singularity
         return jnp.where(jnp.abs(x) > 1.0e-12, x, 1.0e-12)
 
-    # Upward sweep only (OLR); the downward sweep does not feed back.
-    # Layer axis leads, angles are an inner batch axis: (nlay, nmu, nwl).
+    # Upward sweep, (nlay, nmu, nwl)
     mu = jnp.asarray(_MU_NODES, dtype=dtype)[None, :, None]
     wuarr = 0.5 * jnp.asarray(_MU_WEIGHTS, dtype=dtype)
     c = lambda x: x[:, None]
@@ -304,7 +276,7 @@ def solve_toon89(
     lp, lm = c(lam) * mu + 1.0, _safe(c(lam) * mu - 1.0)
     src_up = ((c(g) / lm) * (c(Ep) * em2 - 1.0) + (c(h) / lp) * (1.0 - c(Em) * em2)
               + c(alpha1) * (1.0 - em2) + c(alpha2) * (mu - (c(dtau) + mu) * em2))
-    # Isotropic upward intensity leaving the reflecting, internally heated lower boundary
+    # Isotropic intensity from the lower boundary
     I_bot = twopi * jnp.broadcast_to(F_down_bot + B_int, src_up[0].shape)
     olr = wuarr @ _sweep(I_bot, em2, src_up, reverse=True)
 
@@ -313,24 +285,22 @@ def solve_toon89(
     return olr, jnp.zeros((nlay, be.shape[1]), dtype=dtype)
 
 
-# ---------------------------------------------------------------------------
-# Four-stream discrete ordinates adding method (dda)
-# ---------------------------------------------------------------------------
+# Four-stream discrete ordinates adding (dda)
 
-# Double-Gauss quadrature (Gauss-Legendre on [0,1]), sum(w) = 1; flux = 2 pi sum(w mu I)
+# Double-Gauss quadrature, flux = 2 pi sum(w mu I)
 _MU = (0.2113248654051871, 0.7886751345948129)
 _W = (0.5, 0.5)
 _NMOM = 4
 _W_MAX = 1.0 - 1.0e-6
 _DTAU_MIN = 1.0e-10
-# float32 only: thinner layers are taken as isothermal in Eu - Ed, an O(dtau^2) term below round-off
+# float32: thinner layers are isothermal in Eu - Ed
 _DTAU_SLOPE_F32 = 3.0e-4
-# float32 only: slowest-mode optical depth above which the layer transmission uses its product form
+# float32: optical depth of the slowest mode above which T uses the product form
 _KTAU_THICK = 1.0
 
 
 def _phase_products() -> Tuple[np.ndarray, np.ndarray]:
-    """PP[l, i, j] = w_j (2l+1) P_l(mu_i) P_l(mu_j) / 2, and the opposite-hemisphere version."""
+    """PP[l, i, j] = w_j (2l+1) P_l(mu_i) P_l(mu_j) / 2, and the version for opposite hemispheres."""
     mu, w = np.array(_MU), np.array(_W)
     P = np.stack([np.ones(2), mu, 0.5 * (3.0 * mu**2 - 1.0), 0.5 * (5.0 * mu**3 - 3.0 * mu)])
     c2l = 2.0 * np.arange(_NMOM) + 1.0
@@ -341,18 +311,20 @@ def _phase_products() -> Tuple[np.ndarray, np.ndarray]:
 _PP_S, _PP_D = _phase_products()
 
 
-# 2x2 algebra with each element its own array: M = (m00, m01, m10, m11), v = (v0, v1).
-# Keeps every operation a large elementwise op that XLA fuses.
+# 2x2 algebra, M = (m00, m01, m10, m11) and v = (v0, v1), each element an array over wavelength
 def _mm(A, B):
+    """Matrix times matrix."""
     return (A[0] * B[0] + A[1] * B[2], A[0] * B[1] + A[1] * B[3],
             A[2] * B[0] + A[3] * B[2], A[2] * B[1] + A[3] * B[3])
 
 
 def _mv(A, v):
+    """Matrix times vector."""
     return (A[0] * v[0] + A[1] * v[1], A[2] * v[0] + A[3] * v[1])
 
 
 def _inv(A):
+    """Matrix inverse."""
     rdet = 1.0 / (A[0] * A[3] - A[1] * A[2])
     return (A[3] * rdet, -A[1] * rdet, -A[2] * rdet, A[0] * rdet)
 
@@ -366,7 +338,7 @@ def _sub(A, B):
 
 
 def _phase_matrix(chi, PP):
-    """Quadrature-weighted phase matrix sum_l chi_l PP[l, i, j] (Python floats keep the dtype of chi)."""
+    """Phase matrix with the quadrature weights, sum_l chi_l PP[l, i, j]."""
     return tuple(sum(chi[l] * float(PP[l, i, j]) for l in range(_NMOM)) for i in range(2) for j in range(2))
 
 
@@ -376,8 +348,7 @@ def _scale_cols(A, a, b):
 
 
 def _thick_T(Gm, Gp, e1, e2):
-    """Layer transmission (Gm - Gp Gm^-1 Gp) E (Gm - Gp E Gm^-1 Gp E)^-1 of the decaying modes
-    (Gm along, Gp against the direction of incidence), E = diag(e1, e2): exponentially small with E."""
+    """Layer transmission (Gm - Gp Gm^-1 Gp) E (Gm - Gp E Gm^-1 Gp E)^-1, E = diag(e1, e2), for thick layers."""
     GG = _mm(_inv(Gm), Gp)
     GpE = _scale_cols(Gp, e1, e2)
     return _mm(_scale_cols(_sub(Gm, _mm(Gp, GG)), e1, e2),
@@ -385,22 +356,22 @@ def _thick_T(Gm, Gp, e1, e2):
 
 
 def _layer_rt(dtau, w0, B_top, B_bot, chi):
-    """Analytic 4-stream solution of each homogeneous layer (Exo-FMS layer_RT).
+    """Four-stream solution of each homogeneous layer (Exo-FMS layer_RT).
 
-    Returns R, T (2x2), equal from either side, and the thermal sources Eu
-    (emitted up at the top) and Ed (emitted down at the bottom), (2,).
+    Returns R, T (2x2), the same from both sides, and the thermal sources Eu (up at the top) and Ed (down at the
+    bottom) (2,).
 
-    Written without differences of nearly equal numbers in thin layers. With the modes'
-    X = Gp + Gm, Y = Gm - Gp, E = exp(-k dtau) and F = 1 - E (expm1):
+    With X = Gp + Gm, Y = Gm - Gp, E = exp(-k dtau) and F = 1 - E, no small differences are taken in thin layers:
       S1 = 1 - (R + T) = Y F (Gm + Gp E)^-1,   S2 = 1 + (R - T) = X F (Gm F + Y E)^-1
       Eu + Ed = (B_top + B_bot) S1 1,          Eu - Ed = dB (2 S2 d / dtau - 2 + S2 1)
-    In float32, T of thick layers comes from its product form (:func:`_thick_T`), so that an opaque layer
-    transmits nothing of the emission below it, and
-      Eu = B_top (1 - R 1) - B_bot T 1 + dB S2 d / dtau  (Ed with B_top, B_bot swapped).
+    In float32 thick layers use T from ``_thick_T``, so that opaque layers transmit nothing, and
+      Eu = B_top (1 - R 1) - B_bot T 1 + dB S2 d / dtau,  Ed with B_top and B_bot swapped.
     """
+    # Very thin layers use dtau = 1 here, and are replaced at the end
     tiny = jnp.finfo(dtau.dtype).tiny
     thin = dtau <= _DTAU_MIN
     dtau = jnp.where(thin, 1.0, dtau)
+    # Phase matrices, same (Ws) and opposite (Wd) hemispheres
     r0, r1 = 1.0 / _MU[0], 1.0 / _MU[1]
     Ws, Wd = _phase_matrix(chi, _PP_S), _phase_matrix(chi, _PP_D)
     al = ((1.0 - w0 * Ws[0]) * r0, -w0 * Ws[1] * r0, -w0 * Ws[2] * r1, (1.0 - w0 * Ws[3]) * r1)
@@ -410,7 +381,7 @@ def _layer_rt(dtau, w0, B_top, B_bot, chi):
     Q = _mm(apb, amb)
     tr = Q[0] + Q[3]
     det = Q[0] * Q[3] - Q[1] * Q[2]
-    # Eigenvalues k^2 of Q; smaller root via det/lam1 to avoid cancellation
+    # Eigenvalues k^2 of Q, the smaller one from det / lam1
     lam1 = 0.5 * (tr + jnp.sqrt(jnp.maximum((Q[0] - Q[3]) ** 2 + 4.0 * Q[1] * Q[2], tiny)))
     k1 = jnp.sqrt(lam1)
     k2 = jnp.sqrt(jnp.maximum(det / lam1, tiny))
@@ -427,11 +398,12 @@ def _layer_rt(dtau, w0, B_top, B_bot, chi):
         return X, (Y[0] / k, Y[1] / k)
 
     (x1, y1), (x2, y2) = mode(k1), mode(k2)
-    # Columns are the modes; decaying modes I+ = Gp e^{-k tau}, I- = Gm e^{-k tau}
+    # Columns are the decaying modes, I+ = Gp e^{-k tau}, I- = Gm e^{-k tau}
     X = (x1[0], x2[0], x1[1], x2[1])
     Y = (y1[0], y2[0], y1[1], y2[1])
     Gp = tuple(0.5 * (a - b) for a, b in zip(X, Y))
     Gm = tuple(0.5 * (a + b) for a, b in zip(X, Y))
+    # Layer operators from S1 and S2
     F1, F2 = -jnp.expm1(-k1 * dtau), -jnp.expm1(-k2 * dtau)
     col = _scale_cols
     E1, E2 = 1.0 - F1, 1.0 - F2
@@ -445,13 +417,14 @@ def _layer_rt(dtau, w0, B_top, B_bot, chi):
         thick = k2 * dtau > _KTAU_THICK
         T = tuple(jnp.where(thick, a, b) for a, b in zip(_thick_T(Gm, Gp, jnp.exp(-k1 * dtau), jnp.exp(-k2 * dtau)), T))
 
-    # Thermal particular solution, B linear in tau: I+/- = B(tau) +/- d dB/dtau, (E - w (Ws - Wd)) d = mu
+    # Thermal particular solution for B linear in tau: I+/- = B(tau) +/- d dB/dtau, (E - w (Ws - Wd)) d = mu
     Wm = _sub(Ws, Wd)
     d = _mv(_inv((1.0 - w0 * Wm[0], -w0 * Wm[1], -w0 * Wm[2], 1.0 - w0 * Wm[3])), _MU)
     S2d = _mv(S2, d)
     dB = B_bot - B_top
     if low:
         dB = jnp.where(dtau < _DTAU_SLOPE_F32, 0.0, dB)
+    # Thermal sources of both streams
     Eu, Ed = [], []
     for i in range(2):
         sum_o = (B_top + B_bot) * (S1[2 * i] + S1[2 * i + 1])
@@ -463,7 +436,7 @@ def _layer_rt(dtau, w0, B_top, B_bot, chi):
             ed = jnp.where(thick, B_bot * r1 - B_top * t1 - sl, ed)
         Eu.append(eu)
         Ed.append(ed)
-    # Optically negligible layers are transparent
+    # Very thin layers are transparent
     R = tuple(jnp.where(thin, 0.0, x) for x in R)
     T = tuple(jnp.where(thin, i, x) for i, x in zip(I, T))
     return (R, T, tuple(jnp.where(thin, 0.0, x) for x in Eu), tuple(jnp.where(thin, 0.0, x) for x in Ed))
@@ -477,19 +450,15 @@ def solve_dda(
     be_internal: jnp.ndarray,
     return_layer_contrib: bool = False,
 ) -> Tuple[jnp.ndarray, jnp.ndarray]:
-    """Four-stream discrete ordinates adding method (Zhang et al. 2013; Exo-FMS lw_DDA).
-
-    Inputs are bottom-first, ``be_levels`` (nlev, nwl) and the rest (nlay, nwl).
-    Returns the TOA upward flux ``olr`` (nwl,) and a bottom-first layer
-    contribution (nlay, nwl), zeros unless ``return_layer_contrib``.
-    """
+    """Four-stream discrete ordinates adding (Zhang et al. 2013; Exo-FMS lw_DDA)."""
+    # Limit the albedo below 1
     be = jnp.asarray(be_levels)
     dtype = be.dtype
     dtau = jnp.asarray(dtau_layers, dtype=dtype)
     g = jnp.asarray(g_phase, dtype=dtype)
     w0 = jnp.clip(jnp.asarray(ssa, dtype=dtype), 0.0, _W_MAX)
 
-    # Henyey-Greenstein moments g^l, delta-M scaled with the first truncated moment f = g^4
+    # Henyey-Greenstein moments g^l, delta-M scaled with f = g^4
     f = (g * g) ** 2
     f = jnp.where((w0 > 0.0) & (f > 1.0e-12) & (f < 1.0 - 1.0e-12), f, 0.0)
     rf = 1.0 / (1.0 - f)
@@ -497,11 +466,11 @@ def solve_dda(
     dtau = (1.0 - w0 * f) * dtau
     w0 = w0 * (1.0 - f) / (1.0 - w0 * f)
 
-    # Bottom-first: the top of layer k is level k + 1
+    # The top of layer k is level k + 1
     R, T, Eu, Ed = _layer_rt(dtau, w0, be[1:], be[:-1], chi)
 
-    # Upward adding from the bottom; lower boundary I_up = I_down + B_int in every stream.
-    # Rb: reflection of the slab below, Su: upward intensity it emits.
+    # Add the layers from the bottom, starting from I_up = I_down + B_int in every stream.
+    # Rb: reflection of the layers below, Su: upward intensity from them
     def add(carry, x):
         Rb, Su = carry
         R_k, T_k, Eu_k, Ed_k = x
@@ -511,18 +480,19 @@ def solve_dda(
         carry = (_add(R_k, _mm(A, _mm(Rb, T_k))), _add(src, _mv(A, Su)))
         return carry, ((A, src) if return_layer_contrib else None)
 
+    # Lower boundary: reflects all, emits B_int
     one, zero = jnp.ones_like(be[0]), jnp.zeros_like(be[0])
     b_int = jnp.broadcast_to(jnp.asarray(be_internal, dtype=dtype), be[0].shape)
     (_, Su_top), per_layer = lax.scan(add, ((one, zero, zero, one), (b_int, b_int)), (R, T, Eu, Ed))
 
-    # No incident intensity at the top, so I_up(TOA) = Su_top
+    # Nothing comes in at the top, so I_up = Su_top
     wmu = tuple(2.0 * np.pi * w * m for w, m in zip(_W, _MU))
     olr = wmu[0] * Su_top[0] + wmu[1] * Su_top[1]
 
     if not return_layer_contrib:
         return olr, jnp.zeros_like(dtau)
 
-    # Each layer's emission carried to TOA through the composite transfer of the layers above
+    # Emission of each layer, carried to the top through the layers above
     def to_top(u, x):
         A_k, s_k = x
         return (u[0] * A_k[0] + u[1] * A_k[2], u[0] * A_k[1] + u[1] * A_k[3]), u[0] * s_k[0] + u[1] * s_k[1]
@@ -531,30 +501,20 @@ def solve_dda(
     return olr, layer_contrib
 
 
-# ---------------------------------------------------------------------------
-# Adding-doubling (physics.em_scheme: adding_doubling / ad)
-# ---------------------------------------------------------------------------
+# Adding-doubling (adding_doubling, ad)
 #
-# Adding-doubling (matrix operator) method with multiple scattering: N Gauss-Legendre points per
-# hemisphere (default 4, i.e. 8 streams), a Henyey-Greenstein phase function truncated at 2N Legendre
-# moments with delta-M scaling, and a thermal source linear in optical depth. Each layer's reflection,
-# transmission and thermal sources come from doubling a thin starting layer (Plass, Hansen & Kattawar
-# 1973); layers are added from the bottom up. Lower boundary: I_up = I_down + B_int in every stream.
+# Matrix operator method: N Gauss-Legendre points per hemisphere, Henyey-Greenstein phase function with 2N Legendre
+# moments and delta-M scaling, source linear in optical depth. The layer operators come from doubling a thin layer
+# (Plass, Hansen & Kattawar 1973), and the layers are added from the bottom.
 #
-# Ported from AddingDoublingRT by Daniel Kitzmann (GPL-3; src_jax/doubling.py and batch_solver.py):
-# the thin-layer start, the row-wise energy renormalisation and the doubling-count rule are his.
+# Ported from AddingDoublingRT by Daniel Kitzmann (GPL-3; src_jax/doubling.py and batch_solver.py).
 #
-# Implementation: N x N matrices are held as N^2 wavelength arrays and all products and LU solves
-# are unrolled (no matmul, which also avoids XLA ROCm GEMM failures); wavelengths are processed in
-# blocks with a doubling count per (layer, block); doubling and adding run in one scan. The doubling
-# loop has a fixed length, so the solver is differentiable (reverse mode with loop="cond").
+# The N x N matrices are lists of wavelength arrays with unrolled products, as matmul fails with XLA on ROCm.
 
 _TWO_PI = 2.0 * np.pi
 
 
-# ---------------------------------------------------------------------------
 # Static tables: quadrature and Legendre products
-# ---------------------------------------------------------------------------
 
 @lru_cache(maxsize=None)
 def _ad_quadrature(n: int) -> Tuple[np.ndarray, np.ndarray]:
@@ -565,8 +525,7 @@ def _ad_quadrature(n: int) -> Tuple[np.ndarray, np.ndarray]:
 
 @lru_cache(maxsize=None)
 def _ad_phase_tables(n: int) -> Tuple[np.ndarray, np.ndarray]:
-    """PP[l, i, j] = (2l+1) P_l(mu_i) P_l(mu_j) / (2 pi) for l < 2n, and the
-    opposite-hemisphere version (P_l(-mu) = (-1)^l P_l(mu))."""
+    """PP[l, i, j] = (2l+1) P_l(mu_i) P_l(mu_j) / (2 pi) for l < 2n, and the version for opposite hemispheres."""
     mu, _ = _ad_quadrature(n)
     L = 2 * n
     P = np.zeros((L, n))
@@ -579,35 +538,37 @@ def _ad_phase_tables(n: int) -> Tuple[np.ndarray, np.ndarray]:
     return PP, PP * ((-1.0) ** np.arange(L))[:, None, None]
 
 
-# ---------------------------------------------------------------------------
-# Unrolled N x N algebra on lists of arrays: M[i][j] and v[i] are wavelength arrays
-# ---------------------------------------------------------------------------
+# N x N algebra on lists of arrays, M[i][j] and v[i] are wavelength arrays
 
 Mat = List[List[jnp.ndarray]]
 Vec = List[jnp.ndarray]
 
 
 def _ad_mm(A: Mat, B: Mat) -> Mat:
+    """Matrix times matrix."""
     n = len(A)
     return [[sum(A[i][p] * B[p][j] for p in range(n)) for j in range(n)] for i in range(n)]
 
 
 def _ad_mv(A: Mat, v: Vec) -> Vec:
+    """Matrix times vector."""
     n = len(A)
     return [sum(A[i][p] * v[p] for p in range(n)) for i in range(n)]
 
 
 def _ad_madd(A: Mat, B: Mat) -> Mat:
+    """Sum of two matrices."""
     return [[a + b for a, b in zip(ra, rb)] for ra, rb in zip(A, B)]
 
 
 def _ad_i_minus(A: Mat) -> Mat:
+    """Identity minus a matrix."""
     n = len(A)
     return [[(1.0 if i == j else 0.0) - A[i][j] for j in range(n)] for i in range(n)]
 
 
 def _ad_lu(A: Mat):
-    """No-pivot Doolittle factorisation A = L U; returns (L multipliers, U, 1/diag(U))."""
+    """LU factorisation without pivoting; returns (L multipliers, U, 1/diag(U))."""
     n = len(A)
     U = [row[:] for row in A]
     L = [[None] * n for _ in range(n)]
@@ -621,7 +582,7 @@ def _ad_lu(A: Mat):
 
 
 def _ad_right_solve(A: Mat, B: Mat) -> Mat:
-    """X with X A = B (X = B A^-1), one LU of A for all rows of B."""
+    """X with X A = B."""
     L, U, rd = _ad_lu(A)
     n = len(A)
     X = []
@@ -643,7 +604,7 @@ def _ad_right_solve(A: Mat, B: Mat) -> Mat:
 
 
 def _ad_renormalize(R: Mat, T: Mat, y: Vec):
-    """Rescale the rows of R and T so that sum_j (R + T)_ij + y_i = 1 (energy closure)."""
+    """Rescale the rows of R and T to conserve energy, sum_j (R + T)_ij + y_i = 1."""
     Rn, Tn = [], []
     for i in range(len(R)):
         rows = sum(R[i]) + sum(T[i])
@@ -654,9 +615,7 @@ def _ad_renormalize(R: Mat, T: Mat, y: Vec):
     return Rn, Tn
 
 
-# ---------------------------------------------------------------------------
-# Doubling of one layer (batched over a wavelength block)
-# ---------------------------------------------------------------------------
+# Doubling of one layer
 
 def _ad_phi(u):
     """expm1(u) / u with phi(0) = 1."""
@@ -674,17 +633,21 @@ def _ad_path_integral(tau0, d: float, e_i, e_j):
 
 
 def _ad_doubling_start(tau0, omega, Spp: Mat, Spm: Mat, mu: np.ndarray):
-    """Thin-layer start (AD ``doubling_start``, thermal part): exact extinction and single
-    scattering, Taylor double scattering, Kirchhoff-consistent thermal source y, z."""
+    """R, T and thermal sources y, z of a thin layer (AddingDoublingRT ``doubling_start``).
+
+    Exact extinction and single scattering, second order from a Taylor expansion.
+    """
+    # Extinction in each stream
     n = len(mu)
     inv_mu = 1.0 / mu
     x = [tau0 * inv_mu[i] for i in range(n)]
     e = [jnp.exp(-xi) for xi in x]
     a = [-jnp.expm1(-xi) for xi in x]
+    # Second order scattering terms
     h = 0.5 * tau0 * tau0
     SS_T = _ad_madd(_ad_mm(Spp, Spp), _ad_mm(Spm, Spm))
     SS_R = _ad_madd(_ad_mm(Spp, Spm), _ad_mm(Spm, Spp))
-    # int_T and int_R are symmetric in (i, j): evaluate each pair once
+    # int_T and int_R are symmetric in (i, j)
     int_T = [[None] * n for _ in range(n)]
     int_R = [[None] * n for _ in range(n)]
     for i in range(n):
@@ -693,8 +656,10 @@ def _ad_doubling_start(tau0, omega, Spp: Mat, Spm: Mat, mu: np.ndarray):
             int_R[i][j] = int_R[j][i] = tau0 * _ad_phi(-tau0 * (inv_mu[i] + inv_mu[j]))
             if j > i:
                 int_T[i][j] = int_T[j][i] = _ad_path_integral(tau0, inv_mu[i] - inv_mu[j], e[i], e[j])
+    # Transmission and reflection: direct, single and second order scattering
     T = [[(e[i] if i == j else 0.0) + Spp[i][j] * int_T[i][j] + h * SS_T[i][j] for j in range(n)] for i in range(n)]
     R = [[Spm[i][j] * int_R[i][j] + h * SS_R[i][j] for j in range(n)] for i in range(n)]
+    # Thermal sources: y for the mean, z for the slope of the Planck function
     om = 1.0 - omega
     small_x = 1e-3 if tau0.dtype == jnp.float64 else 3e-2
     y, z = [], []
@@ -710,11 +675,14 @@ def _ad_doubling_start(tau0, omega, Spp: Mat, Spm: Mat, mu: np.ndarray):
 
 
 def _ad_doubling_step(c):
+    """One doubling of R, T and the thermal sources y and z, g is half the optical depth."""
     R, T, y, z, g = c
     TG = _ad_right_solve(_ad_i_minus(_ad_mm(R, R)), T)            # T (I - R^2)^-1
     TGR = _ad_mm(TG, R)
+    # Reflection and transmission of the two layers
     R_new = _ad_madd(R, _ad_mm(TGR, T))
     T_new = _ad_mm(TG, T)
+    # Thermal sources of the two layers
     zpgy = [zi + g * yi for zi, yi in zip(z, y)]
     a, b = _ad_mv(TG, zpgy), _ad_mv(TGR, zpgy)
     tg_y, tgr_y = _ad_mv(TG, y), _ad_mv(TGR, y)
@@ -725,28 +693,29 @@ def _ad_doubling_step(c):
 
 
 def _ad_transpose(A: Mat) -> Mat:
+    """Transpose of a matrix."""
     return [list(r) for r in zip(*A)]
 
 
 def _ad_left_solve(A: Mat, B: Mat) -> Mat:
-    """X with A X = B (X = A^-1 B), via (X^T) A^T = B^T."""
+    """X with A X = B."""
     return _ad_transpose(_ad_right_solve(_ad_transpose(A), _ad_transpose(B)))
 
 
 def _ad_scale(s, A: Mat) -> Mat:
+    """Matrix times a scalar."""
     return [[s * a for a in r] for r in A]
 
 
 def _ad_series_start(tau0, Spp: Mat, Spm: Mat, mu: np.ndarray, n_terms: int):
-    """Exact R, T of a homogeneous slab of thickness tau0 <~ mu_min (no thermal source).
+    """R, T of a homogeneous layer with tau0 up to about mu_min, without the thermal source.
 
-    With alpha = D - S++, beta = S+-, P = alpha + beta and Q = alpha - beta, U = I+ + I- and
-    V = I+ - I- obey U' = P V, V' = Q U, so the propagator involves only even powers of
-    Z = tau0^2 P Q: g(Z) = sum Z^k / (2k+1)!, h(Z) = sum Z^k / (2k+2)! (Horner). The spectral
-    radius of Z is <= (tau0 / mu_min)^2 <= 1, where n_terms = 6 reaches float64 round-off.
-    R is formed from an O(tau0) numerator, so thin slabs lose no precision to cancellation.
+    With alpha = D - S++, beta = S+-, P = alpha + beta, Q = alpha - beta, U = I+ + I- and V = I+ - I-, the equations
+    are U' = P V, V' = Q U. The propagator is a series in Z = tau0^2 P Q: g(Z) = sum Z^k / (2k+1)! and
+    h(Z) = sum Z^k / (2k+2)!, with n_terms terms. The numerator of R is O(tau0), so thin layers keep their precision.
     """
     from math import factorial
+    # Matrices P and Q of the equations
     n = len(mu)
     inv_mu = 1.0 / mu
     alpha = [[(inv_mu[i] if i == j else 0.0) - Spp[i][j] for j in range(n)] for i in range(n)]
@@ -756,13 +725,14 @@ def _ad_series_start(tau0, Spp: Mat, Spm: Mat, mu: np.ndarray, n_terms: int):
     PQ = _ad_mm(P, Q)
     Z = _ad_scale(t2, PQ)
 
-    # Paterson-Stockmeyer: powers Z^1..Z^s once, then Horner in Z^s over chunks of s coefficients
+    # Paterson-Stockmeyer: powers up to Z^s, then Horner in Z^s
     s = max(1, int(np.ceil(np.sqrt(n_terms))))
     pw = [None, Z]
     for _ in range(2, s + 1):
         pw.append(_ad_mm(pw[-1], Z))
 
     def series(off):
+        """Series with coefficients 1 / (2k + off)!, off = 1 for g(Z) and 2 for h(Z)."""
         cs = [1.0 / factorial(2 * k + off) for k in range(n_terms)]
         chunks = [cs[i:i + s] for i in range(0, n_terms, s)]
 
@@ -774,6 +744,7 @@ def _ad_series_start(tau0, Spp: Mat, Spm: Mat, mu: np.ndarray, n_terms: int):
             S = _ad_madd(comb(ch), _ad_mm(pw[s], S))
         return S
 
+    # Propagator of the layer
     gZ, hZ = series(1), series(2)
     Qh = _ad_mm(Q, hZ)
     QhP = _ad_mm(Qh, P)
@@ -781,6 +752,7 @@ def _ad_series_start(tau0, Spp: Mat, Spm: Mat, mu: np.ndarray, n_terms: int):
     Su = _ad_scale(tau0, _ad_mm(gZ, P))
     Sv = _ad_scale(tau0, _ad_mm(Q, gZ))
     Cv = [[(1.0 if i == j else 0.0) + t2 * QhP[i][j] for j in range(n)] for i in range(n)]
+    # R and T from the propagator
     PQh = _ad_mm(PQ, hZ)
     num = [[-(t2 * (PQh[i][j] - QhP[i][j]) + Sv[i][j] - Su[i][j]) for j in range(n)] for i in range(n)]
     M = _ad_madd(_ad_madd(Cu, Su), _ad_madd(Sv, Cv))
@@ -792,18 +764,19 @@ def _ad_series_start(tau0, Spp: Mat, Spm: Mat, mu: np.ndarray, n_terms: int):
 
 
 def _ad_doubling_step_rt(R: Mat, T: Mat):
-    """One doubling of R and T only (sources come from the particular solution afterwards)."""
+    """One doubling of R and T only."""
     TG = _ad_right_solve(_ad_i_minus(_ad_mm(R, R)), T)            # T (I - R^2)^-1
     return _ad_madd(R, _ad_mm(_ad_mm(TG, R), T)), _ad_mm(TG, T)
 
 
 def _ad_thermal_sources(R: Mat, T: Mat, P: Mat, tau, n: int):
-    """Exact y, z for a source linear in tau, from the particular solution I+-_p = B(tau) 1 +- B_d c,
-    c = P^-1 1 (c = mu without scattering), with the Kirchhoff-consistent source (alpha - beta) 1 B:
-    s_up = Ip+(0) - R Ip-(0) - T Ip+(tau) = y B_bar + z B_d,  s_dn = y B_bar - z B_d."""
+    """y, z for a source linear in tau, from the particular solution I+/- = B(tau) 1 +/- B_d c, c = P^-1 1:
+    s_up = y B_bar + z B_d, s_dn = y B_bar - z B_d."""
+    # Particular solution c
     one = jnp.ones_like(tau)
     c = _ad_left_solve(P, [[one] for _ in range(n)])
     c = [ci[0] for ci in c]
+    # Apply R and T to the constant and linear parts
     rR = [sum(R[i]) for i in range(n)]
     rT = [sum(T[i]) for i in range(n)]
     Rc, Tc = _ad_mv(R, c), _ad_mv(T, c)
@@ -813,19 +786,23 @@ def _ad_thermal_sources(R: Mat, T: Mat, P: Mat, tau, n: int):
 
 
 def _ad_doubling_count(tau, omega, mu_min: float, f64: bool, weak_floor: bool = True, extra: int = 0):
-    """Per-element doubling count (AD rule: float64 CPU or float32 CUDA). Elements without
-    scattering get 1: the start is exact there for any tau0. ``weak_floor=False`` drops the
-    log2(tau) + ipow0 floor for omega < 0.01, keeping only the omega-scaled start-error bound."""
+    """Doubling count of each element (AddingDoublingRT rule), 1 without scattering.
+
+    ``weak_floor=False`` drops the lower limit log2(tau) + ipow0 for omega < 0.01.
+    """
+    # Without scattering the placeholders keep the logarithms finite
     scat = (omega > 0.0) & (tau > 0.0)
     tau_s = jnp.where(scat, tau, 1.0)
     w_s = jnp.maximum(omega, 1e-8)
     log2tau = jnp.floor(jnp.log2(tau_s))
+    # Count needed for scattering (ipow0) and extinction (n_ext)
     if f64:
         ipow0 = jnp.where(omega < 0.01, 4, jnp.where(omega < 0.1, 10, 16))
         n_ext = jnp.ceil(jnp.log2(tau_s / mu_min) + 0.5 * jnp.log2(w_s) + 7.6)
     else:
         ipow0 = jnp.where(omega < 0.01, 2, jnp.where(omega < 0.1, 8, 12))
         n_ext = jnp.minimum(jnp.ceil(jnp.log2(tau_s / mu_min) + 0.5 * jnp.log2(w_s) + 6.6), log2tau + 12)
+    # Largest of the two counts
     floor = log2tau + ipow0
     if not weak_floor:
         floor = jnp.where(omega < 0.01, 1, floor)
@@ -833,13 +810,12 @@ def _ad_doubling_count(tau, omega, mu_min: float, f64: bool, weak_floor: bool = 
     return jnp.where(scat, nn, 1).astype(jnp.int32)
 
 
-# ---------------------------------------------------------------------------
 # Solver
-# ---------------------------------------------------------------------------
 
 def _ad_solve_block(be, dtau, w0, g, b_int, *, n_quad, max_doublings, lambertian, contrib,
                  thick_cap, weak_floor, extra_doublings, series_start=True, use_series=True, loop="mask"):
-    """Adding-doubling for one wavelength block: be (nlev, nb), dtau/w0/g (nlay, nb), b_int (nb,)."""
+    """Adding-doubling for one wavelength block: be (nlev, nb), dtau, w0, g (nlay, nb), b_int (nb,)."""
+    # Quadrature and phase function tables
     dtype = be.dtype
     f64 = dtype == jnp.float64
     n = n_quad
@@ -847,16 +823,15 @@ def _ad_solve_block(be, dtau, w0, g, b_int, *, n_quad, max_doublings, lambertian
     mu, wt = _ad_quadrature(n)
     PP, PPd = _ad_phase_tables(n)
 
-    # Henyey-Greenstein moments g^l, l < L, delta-M scaled with f = g^L (AD: chi[2N])
+    # Henyey-Greenstein moments g^l, delta-M scaled with f = g^L
     f = g ** L
     f = jnp.where((w0 > 0.0) & (f > 1e-12) & (f < 1.0 - 1e-12), f, 0.0)
     w0f = w0 * f
     dtau = (1.0 - w0f) * dtau
     w0 = jnp.where(f > 0.0, w0 * (1.0 - f) / (1.0 - w0f), w0)
 
-    # Thick-layer cap: double only up to tau_cap, beyond which T < exp(-40) (slowest mode:
-    # 1/mu_max without scattering, half the two-stream diffusion rate with it). The layer is
-    # then opaque, R and y have converged and the source slope is shifted analytically.
+    # Thick layers: double only up to tau_cap, where T < exp(-40) for the slowest mode, taken as 1/mu_max without
+    # scattering and half the two-stream diffusion rate with it
     if thick_cap:
         chi1 = (g - f) / (1.0 - f)
         k_diff = jnp.sqrt(3.0 * jnp.maximum(1.0 - w0, 0.0) * jnp.maximum(1.0 - w0 * chi1, 0.0))
@@ -867,12 +842,8 @@ def _ad_solve_block(be, dtau, w0, g, b_int, *, n_quad, max_doublings, lambertian
         tau_d = dtau
 
     if series_start:
-        # Exact series start valid for tau0 <= mu_min: per-element count ceil(log2(tau / mu_min)).
-        # Elements with negligible scattering (omega tau <= 1e-10) take the exact no-scattering
-        # solution and do not count towards the layer's loop length.
-        # Each element takes whichever start needs fewer doublings (AD's Taylor start is cheaper
-        # and suffices for weakly scattering elements); the layer then doubles max(nn) times for
-        # all elements, since a thinner start only makes either start more accurate.
+        # Series start for tau0 <= mu_min, or the Taylor start if it needs fewer doublings. The layer uses the largest
+        # count of its elements. Elements with almost no scattering use the exact solution and are not counted
         tau_sg, w_sg = lax.stop_gradient(tau_d), lax.stop_gradient(w0)
         scat = w_sg * tau_sg > 1e-10
         nn_ser = jnp.clip(jnp.ceil(jnp.log2(jnp.where(scat, tau_sg, 1.0) / float(mu[0]))), 0, None).astype(jnp.int32)
@@ -881,19 +852,20 @@ def _ad_solve_block(be, dtau, w0, g, b_int, *, n_quad, max_doublings, lambertian
         nn_el = jnp.where(scat, jnp.where(use_ser, nn_ser, nn_tay) + extra_doublings, 0)
         nn_lay = jnp.minimum(jnp.max(nn_el, axis=1), max_doublings)
     else:
-        # One doubling count per (layer, block); more doublings only shrink the start error
+        # One doubling count per layer and block
         nn_el = _ad_doubling_count(lax.stop_gradient(tau_d), lax.stop_gradient(w0), float(mu[0]), f64,
                                 weak_floor, extra_doublings)
         nn_lay = jnp.minimum(jnp.max(nn_el, axis=1), max_doublings)
     n_terms = 6 if f64 else 4
 
     def scattering_matrices(w0_l, g_l, f_l):
+        """Scattering matrices S++ and S+- of a layer, from the Legendre moments."""
         rf = 1.0 / (1.0 - f_l)
         chi = [jnp.ones_like(g_l)] + [(g_l ** l - f_l) * rf for l in range(1, L)]   # integer powers
         Ppp = [[sum(chi[l] * PP[l, i, j] for l in range(L)) for j in range(n)] for i in range(n)]
         Ppm = [[sum(chi[l] * PPd[l, i, j] for l in range(L)) for j in range(n)] for i in range(n)]
         Spp, Spm = [[None] * n for _ in range(n)], [[None] * n for _ in range(n)]
-        for j in range(n):                                   # Hansen normalisation per column
+        for j in range(n):  # Hansen normalisation of each column
             col = sum((Ppp[i][j] + Ppm[i][j]) * wt[i] for i in range(n))
             cj = _TWO_PI * w0_l * wt[j] * jnp.where(col > 0.0, 1.0 / (_TWO_PI * jnp.where(col > 0.0, col, 1.0)), 1.0)
             for i in range(n):
@@ -902,13 +874,15 @@ def _ad_solve_block(be, dtau, w0, g, b_int, *, n_quad, max_doublings, lambertian
         return Spp, Spm
 
     def layer_rt_series(dtau_l, tau_d_l, w0_l, g_l, f_l, B_top, B_bot, nn_lay_l, use_ser_l):
+        """Layer operators, from the series start or the Taylor start."""
+        # Starting layer, 2^nn times thinner
         Spp, Spm = scattering_matrices(w0_l, g_l, f_l)
         sc = w0_l * tau_d_l > 1e-10
         tau0 = tau_d_l / jnp.exp2(nn_lay_l.astype(dtype))
         R, T, _, _ = _ad_doubling_start(tau0, w0_l, Spp, Spm, mu)
 
         def with_series(RT):
-            t0 = jnp.where(use_ser_l, tau0, jnp.minimum(tau0, float(mu[0])))   # keep unused lanes finite
+            t0 = jnp.where(use_ser_l, tau0, jnp.minimum(tau0, float(mu[0])))  # keeps the unused elements finite
             Rs, Ts, _ = _ad_series_start(t0, Spp, Spm, mu, n_terms)
             pick = lambda A, B: [[jnp.where(use_ser_l, a, b) for a, b in zip(ra, rb)] for ra, rb in zip(A, B)]
             return pick(Rs, RT[0]), pick(Ts, RT[1])
@@ -916,24 +890,26 @@ def _ad_solve_block(be, dtau, w0, g, b_int, *, n_quad, max_doublings, lambertian
         R, T = lax.cond(jnp.any(use_ser_l), with_series, lambda RT: RT, (R, T))
         P = [[(1.0 / mu[i] if i == j else 0.0) - Spp[i][j] + Spm[i][j] for j in range(n)] for i in range(n)]
 
-        if loop == "while":        # trip count = this layer's count (not reverse-differentiable)
+        # Double R and T
+        if loop == "while":  # not differentiable in reverse mode
             R, T = lax.fori_loop(0, nn_lay_l, lambda k, c: _ad_doubling_step_rt(*c), (R, T))
-        elif loop == "mask":       # fixed length, no conditional: steps past the count are masked
+        elif loop == "mask":  # fixed length, later steps are masked
             def body(k, c):
                 Rn, Tn = _ad_doubling_step_rt(*c)
                 m = k < nn_lay_l
                 return ([[jnp.where(m, a, b) for a, b in zip(ra, rb)] for ra, rb in zip(Rn, c[0])],
                         [[jnp.where(m, a, b) for a, b in zip(ra, rb)] for ra, rb in zip(Tn, c[1])])
             R, T = lax.fori_loop(0, max_doublings, body, (R, T))
-        else:                      # fixed length with a conditional per step
+        else:  # fixed length, a conditional in each step
             def body(k, c):
                 return lax.cond(k < nn_lay_l, lambda c: _ad_doubling_step_rt(*c), lambda c: c, c)
             R, T = lax.fori_loop(0, max_doublings, body, (R, T))
+        # Opaque layers transmit nothing
         capped = tau_d_l < dtau_l
         T = [[jnp.where(capped, 0.0, t) for t in row] for row in T]
         y, z = _ad_thermal_sources(R, T, P, dtau_l, n)
 
-        # Exact no-scattering layer (R = 0, T = diag(exp(-tau/mu)), AD's thin-layer z series)
+        # Layer without scattering: R = 0, T = diag(exp(-tau/mu))
         e = [jnp.exp(-dtau_l / mu[i]) for i in range(n)]
         zero = jnp.zeros_like(dtau_l)
         R = [[jnp.where(sc, R[i][j], zero) for j in range(n)] for i in range(n)]
@@ -948,6 +924,7 @@ def _ad_solve_block(be, dtau, w0, g, b_int, *, n_quad, max_doublings, lambertian
             y[i] = jnp.where(sc, y[i], a)
             z[i] = jnp.where(sc, z[i], z0)
 
+        # Thermal emission, from the mean and slope of the Planck function
         B_bar = 0.5 * (B_top + B_bot)
         B_d = jnp.where(dtau_l > 0.0, (B_bot - B_top) / jnp.where(dtau_l > 0.0, dtau_l, 1.0), 0.0)
         Eu = [yi * B_bar + zi * B_d for yi, zi in zip(y, z)]
@@ -955,18 +932,21 @@ def _ad_solve_block(be, dtau, w0, g, b_int, *, n_quad, max_doublings, lambertian
         return R, T, Eu, Ed
 
     def layer_rt(dtau_l, tau_d_l, w0_l, g_l, f_l, B_top, B_bot, nn_l):
+        """Layer operators, from the Taylor start with doubled thermal sources."""
+        # Legendre moments and phase matrices
         rf = 1.0 / (1.0 - f_l)
         chi = [jnp.ones_like(g_l)] + [(g_l ** l - f_l) * rf for l in range(1, L)]   # integer powers
         Ppp = [[sum(chi[l] * PP[l, i, j] for l in range(L)) for j in range(n)] for i in range(n)]
         Ppm = [[sum(chi[l] * PPd[l, i, j] for l in range(L)) for j in range(n)] for i in range(n)]
         Spp, Spm = [[None] * n for _ in range(n)], [[None] * n for _ in range(n)]
-        for j in range(n):                                   # Hansen normalisation per column
+        for j in range(n):  # Hansen normalisation of each column
             col = sum((Ppp[i][j] + Ppm[i][j]) * wt[i] for i in range(n))
             cj = _TWO_PI * w0_l * wt[j] * jnp.where(col > 0.0, 1.0 / (_TWO_PI * jnp.where(col > 0.0, col, 1.0)), 1.0)
             for i in range(n):
                 Spp[i][j] = cj * Ppp[i][j] / mu[i]
                 Spm[i][j] = cj * Ppm[i][j] / mu[i]
 
+        # Starting layer, then double
         tau0 = tau_d_l / jnp.exp2(nn_l.astype(dtype))
         R, T, y, z = _ad_doubling_start(tau0, w0_l, Spp, Spm, mu)
 
@@ -974,11 +954,12 @@ def _ad_solve_block(be, dtau, w0, g, b_int, *, n_quad, max_doublings, lambertian
             return lax.cond(k < nn_l, _ad_doubling_step, lambda c: c, c)
 
         R, T, y, z, _ = lax.fori_loop(0, max_doublings, body, (R, T, y, z, 0.5 * tau0))
-        # Capped (opaque) layers: T = 0, and s = y B_bar +/- z B_d needs y tau/2 + z fixed
+        # Opaque layers: T = 0, and s = y B_bar +/- z B_d needs y tau/2 + z fixed
         capped = tau_d_l < dtau_l
         T = [[jnp.where(capped, 0.0, t) for t in row] for row in T]
         z = [jnp.where(capped, zi + 0.5 * yi * (tau_d_l - dtau_l), zi) for zi, yi in zip(z, y)]
 
+        # Thermal emission, from the mean and slope of the Planck function
         B_bar = 0.5 * (B_top + B_bot)
         B_d = jnp.where(dtau_l > 0.0, (B_bot - B_top) / jnp.where(dtau_l > 0.0, dtau_l, 1.0), 0.0)
         Eu = [yi * B_bar + zi * B_d for yi, zi in zip(y, z)]
@@ -987,7 +968,7 @@ def _ad_solve_block(be, dtau, w0, g, b_int, *, n_quad, max_doublings, lambertian
 
     @jax.checkpoint
     def add_layer(carry, x):
-        """Put layer x on top of the slab below: Rb its reflection, Su its upward emission."""
+        """Put layer x on top of the layers below: Rb is their reflection, Su their upward emission."""
         Rb, Su = carry
         R, T, Eu, Ed = layer_rt_series(*x) if series_start else layer_rt(*x)
         A = _ad_right_solve(_ad_i_minus(_ad_mm(Rb, R)), T)             # T (I - Rb R)^-1
@@ -995,23 +976,25 @@ def _ad_solve_block(be, dtau, w0, g, b_int, *, n_quad, max_doublings, lambertian
         carry = (_ad_madd(R, _ad_mm(A, _ad_mm(Rb, T))), [s + a for s, a in zip(src, _ad_mv(A, Su))])
         return carry, ((A, src) if contrib else None)
 
+    # Lower boundary
     zero, one = jnp.zeros_like(b_int), jnp.ones_like(b_int)
-    if lambertian:      # albedo-1 Lambertian reflector (only for validation against AD)
+    if lambertian:  # Lambertian surface with albedo 1, to compare with AddingDoublingRT
         Rb0 = [[2.0 * mu[j] * wt[j] * one for j in range(n)] for _ in range(n)]
-    else:               # I_up = I_down + B_int in every stream (dda, Exo-FMS lw_AD)
+    else:  # I_up = I_down + B_int in every stream
         Rb0 = [[one if i == j else zero for j in range(n)] for i in range(n)]
     Su0 = [b_int for _ in range(n)]
 
-    # Bottom-first: layer k spans level k (bottom) to level k + 1 (top)
+    # Layer k goes from level k to level k + 1
     xs = (dtau, tau_d, w0, g, f, be[1:], be[:-1], nn_lay) + ((use_ser,) if series_start else ())
     (_, Su_top), per_layer = lax.scan(add_layer, (Rb0, Su0), xs)
 
+    # Flux at the top, from the intensities of all streams
     wmu = [_TWO_PI * wt[i] * mu[i] for i in range(n)]
     olr = sum(wmu[i] * Su_top[i] for i in range(n))
     if not contrib:
         return olr, None
 
-    # Each layer's emission carried to TOA through the composite transfer of the layers above
+    # Emission of each layer, carried to the top through the layers above
     def to_top(u, x):
         A_k, s_k = x
         return [sum(u[i] * A_k[i][j] for i in range(n)) for j in range(n)], sum(u[i] * s_k[i] for i in range(n))
@@ -1038,29 +1021,17 @@ def solve_adding_doubling(
     series_start: bool = True,
     loop: Optional[str] = None,
 ) -> Tuple[jnp.ndarray, jnp.ndarray]:
-    """Adding-doubling emission solver.
+    """Adding-doubling (matrix operator) solver, ported from AddingDoublingRT (GPL-3).
 
-    Inputs are bottom-first, ``be_levels`` (nlev, nwl) and ``dtau_layers``, ``ssa``,
-    ``g_phase`` (nlay, nwl); ``be_internal`` (nwl,). Returns the TOA upward flux
-    ``olr`` (nwl,) and a bottom-first layer contribution (nlay, nwl), zeros unless
-    ``return_layer_contrib``.
-
-    ``n_quad``: Gauss-Legendre points per hemisphere (2 n_quad streams); the phase function
-    keeps 2 n_quad Legendre moments. ``max_doublings`` caps the doubling count (layers
-    needing more start from a thicker initial layer). ``wl_block``: wavelengths per block.
-    ``lambertian_bottom``: albedo-1 Lambertian lower boundary instead of the per-stream
-    reflector (for validation against AddingDoublingRT).
-    ``series_start``: exact series start (doubling count ceil(log2(tau / mu_min))) and exact
-    thermal sources from the particular solution; False restores AD's Taylor start and the
-    doubled sources (the original port).
-    ``max_doublings`` defaults to 24 with the series start (enough for omega ~ 1 layers to
-    tau ~ 1e6) and 40 without.
-    ``loop`` (series start only): "while" each layer's own count (GPU default, fastest; not
-    reverse-differentiable); "cond" fixed length with a conditional per step (CPU default: each
-    wavelength block skips the steps it does not need; slow on GPU); "mask" fixed length
-    ``max_doublings`` with masked steps. "cond" and "mask" are differentiable; use the CPU for
-    gradients of this solver.
+    ``n_quad``: Gauss-Legendre points per hemisphere, 2 n_quad streams.
+    ``max_doublings``: largest doubling count, 24 with the series start and 40 without.
+    ``wl_block``: wavelengths per block on a CPU.
+    ``lambertian_bottom``: Lambertian lower boundary with albedo 1, to compare with AddingDoublingRT.
+    ``series_start``: exact start of the doubling, False for the Taylor start of AddingDoublingRT.
+    ``loop``: "while" uses the count of each layer (GPU default) and has no reverse-mode gradient. "cond" (CPU default)
+    and "mask" have a fixed length and are differentiable.
     """
+    # Defaults and input arrays
     if max_doublings is None:
         max_doublings = 24 if series_start else 40
     be = jnp.asarray(be_levels)
@@ -1072,8 +1043,7 @@ def solve_adding_doubling(
     b_int = jnp.broadcast_to(jnp.asarray(be_internal, dtype=dtype), (nwl,))
     contrib = bool(return_layer_contrib)
 
-    # CPU: wavelength blocks of wl_block (cache-sized), spread over the CPU devices when
-    # there are several (runtime.threads with em_scheme adding_doubling). GPU: one batch.
+    # CPU: blocks of wl_block wavelengths, spread over the CPU devices. GPU: one batch
     on_cpu = jax.default_backend() == "cpu"
     if loop is None:
         loop = "cond" if on_cpu else "while"
@@ -1082,6 +1052,7 @@ def solve_adding_doubling(
     nblk = -(-nwl // (nb * ndev))
     pad = nblk * nb * ndev - nwl
 
+    # Fix the options of the block solver
     run = partial(_ad_solve_block, n_quad=int(n_quad), max_doublings=int(max_doublings),
                   lambertian=bool(lambertian_bottom), contrib=contrib, thick_cap=bool(thick_cap),
                   weak_floor=bool(weak_floor), extra_doublings=int(extra_doublings),
@@ -1091,14 +1062,17 @@ def solve_adding_doubling(
         """Blocks of the local wavelength slice: (..., nwl_local) -> (nblk, ..., nb)."""
         def blocks(x):
             return jnp.moveaxis(x.reshape(x.shape[:-1] + (-1, nb)), -2, 0)
+        # Solve the blocks one after another
         olr, cf = lax.map(lambda a: run(*a), (blocks(be), blocks(dtau), blocks(w0), blocks(g), blocks(b_int)))
         olr = olr.reshape(-1)
+        # Join the blocks again
         cf = jnp.moveaxis(cf, 0, 1).reshape(nlay, -1) if contrib else jnp.zeros((nlay, olr.shape[0]), dtype)
         return olr, cf
 
-    def padded(x):     # padding is transparent (dtau = 0)
+    def padded(x):  # dtau = 0, transparent
         return jnp.pad(x, [(0, 0)] * (x.ndim - 1) + [(0, pad)])
 
+    # Pad, share between the devices and solve
     args = tuple(padded(x) for x in (be, dtau, w0, g, b_int))
     if ndev > 1:
         from jax.sharding import Mesh, PartitionSpec as P
@@ -1113,62 +1087,59 @@ def solve_adding_doubling(
 
 def make_adding_doubling_solver(n_quad: int = 4, max_doublings: Optional[int] = None, wl_block: int = 128,
                                 series_start: bool = True, loop: Optional[str] = None):
-    """``solve_adding_doubling`` with fixed options, in the common emission-solver signature."""
+    """``solve_adding_doubling`` with fixed options."""
     return partial(solve_adding_doubling, n_quad=int(n_quad), max_doublings=max_doublings,
                    wl_block=int(wl_block), series_start=bool(series_start), loop=loop)
 
 
-# ---------------------------------------------------------------------------
-# Four-stream spherical harmonics (physics.em_scheme: sh4)
-# ---------------------------------------------------------------------------
+# Four-stream spherical harmonics (sh4)
 #
-# Four-stream spherical harmonics with source-function fluxes (SH4 of Rooney et al. 2024, from
-# PICASO; JAX port of Exo-FMS lw_SH4_mod.f90). Henyey-Greenstein phase function delta-M scaled with
-# f = g^4; Planck function linear in tau. Two eigenvalue pairs per layer, with decaying and growing
-# modes scaled at opposite layer edges (Stamnes & Conklin 1984). The mode coefficients come from the
-# delta-4SDA layer operators (Wu et al. 2016) by adding (method="adding", default) or from the 4 x 4
-# block-tridiagonal system (method="thomas"). Fluxes use the source-function technique on 4
-# Gauss-Jacobi-5 angles (Hogan 2024). Boundaries: cold space at the top (top_iso=True adds an
-# isothermal layer above the model top, as toon89); I_up = I_down + B_int at the bottom.
+# SH4 of Rooney et al. (2024), from PICASO and Exo-FMS lw_SH4_mod.f90. Henyey-Greenstein phase function with delta-M
+# scaling, Planck function linear in tau. The modes are scaled at opposite layer edges (Stamnes & Conklin 1984). The
+# mode coefficients come from the delta-4SDA layer operators (Wu et al. 2016) by adding, or from the block-tridiagonal
+# system ("thomas"). The fluxes use the source-function technique on Gauss-Jacobi-5 angles (Hogan 2024).
 
-# 2 x 2 matrices as row-major tuples (A0 A1 / A2 A3), elementwise over wavelength
+# 2x2 matrices as row-major tuples
 def _sh4_mm2(A, B):
+    """Matrix times matrix."""
     return ((A[0] * B[0] + A[1] * B[2], A[0] * B[1] + A[1] * B[3],
              A[2] * B[0] + A[3] * B[2], A[2] * B[1] + A[3] * B[3]))
 
 
 def _sh4_mv2(A, v):
+    """Matrix times vector."""
     return (A[0] * v[0] + A[1] * v[1], A[2] * v[0] + A[3] * v[1])
 
 
 def _sh4_inv2(A):
+    """Matrix inverse."""
     rd = 1.0 / (A[0] * A[3] - A[1] * A[2])
     return (A[3] * rd, -A[1] * rd, -A[2] * rd, A[0] * rd)
 
 
-
+# Thinner layers are isothermal
 _SH4_DTAU_ISO = 1.0e-6
 
-# Gauss-Jacobi-5 quadrature, 4 nodes (Hogan 2024); w for the measure 2 mu dmu, intensities carry 2 pi
+# Gauss-Jacobi-5 quadrature (Hogan 2024), weights for 2 mu dmu, the intensities carry 2 pi
 _SH4_U = np.array([0.0454586727, 0.2322334416, 0.5740198775, 0.9030775973])
 _SH4_WQ = 0.5 * np.array([0.0092068785, 0.1285704278, 0.4323381850, 0.4298845087])
 
 
 def _sh4_solve_pivot(A: List[list], B: List[list]):
-    """Solve A X = B for small unrolled A (n x n lists of arrays) and B (n x m), partial pivoting.
-
-    The pivot of column j is brought to row j by conditional row swaps (the largest |A[r][j]|,
-    r >= j, as the Fortran maxloc); then elimination and back substitution, all elementwise."""
+    """Solve A X = B for small A (n x n lists of arrays) and B (n x m), with partial pivoting."""
     n, m = len(A), len(B[0])
     A = [row[:] for row in A]
     B = [row[:] for row in B]
+    # Elimination
     for j in range(n):
         for r in range(j + 1, n):
+            # Swap rows for the largest pivot
             sw = jnp.abs(A[r][j]) > jnp.abs(A[j][j])
             for c in range(j, n):
                 A[j][c], A[r][c] = jnp.where(sw, A[r][c], A[j][c]), jnp.where(sw, A[j][c], A[r][c])
             for c in range(m):
                 B[j][c], B[r][c] = jnp.where(sw, B[r][c], B[j][c]), jnp.where(sw, B[j][c], B[r][c])
+        # Remove column j from the rows below
         rp = 1.0 / A[j][j]
         for i in range(j + 1, n):
             fac = A[i][j] * rp
@@ -1176,6 +1147,7 @@ def _sh4_solve_pivot(A: List[list], B: List[list]):
                 A[i][c] = A[i][c] - fac * A[j][c]
             for c in range(m):
                 B[i][c] = B[i][c] - fac * B[j][c]
+    # Back substitution
     X = [[None] * m for _ in range(n)]
     for i in reversed(range(n)):
         rp = 1.0 / A[i][i]
@@ -1188,22 +1160,24 @@ def _sh4_solve_pivot(A: List[list], B: List[list]):
 
 
 def _sh4_layer_rt(F, e1, e2, zd, zu):
-    """Layer R, T (2 x 2 row-major tuples on (hemispheric flux, 2nd Marshak moment)) and the
-    upward emission at the top (Eu) and downward at the bottom (Ed), from SH4's eigen-solution
-    (the delta-4SDA layer operators, Wu et al. 2016), in the sum/difference basis:
-    T, R = (X +/- Y) / 2 with X = S2 S1^-1, Y = D2 D1^-1."""
-    Am = (F[0][0], F[0][2], F[1][0], F[1][2])           # downward moments of the modes
+    """R, T (2x2, on the hemispheric flux and second Marshak moment) and the emission up at the top (Eu) and down at
+    the bottom (Ed) of each layer (Wu et al. 2016). T, R = (X +/- Y) / 2 with X = S2 S1^-1, Y = D2 D1^-1."""
+    # Moments of the modes, downward (Am) and upward (Ap)
+    Am = (F[0][0], F[0][2], F[1][0], F[1][2])  # downward moments of the modes
     Ap = (F[0][1], F[0][3], F[1][1], F[1][3])
     ee = (e1, e2, e1, e2)
+    # Sums and differences at both edges
     S1 = tuple(a + b * e for a, b, e in zip(Am, Ap, ee))
     D1 = tuple(a - b * e for a, b, e in zip(Am, Ap, ee))
     S2 = tuple(a * e + b for a, b, e in zip(Am, Ap, ee))
     D2 = tuple(a * e - b for a, b, e in zip(Am, Ap, ee))
+    # Transmission and reflection
     S1i, D1i = _sh4_inv2(S1), _sh4_inv2(D1)
     Xm = _sh4_mm2(S2, S1i)
     Ym = _sh4_mm2(D2, D1i)
     T = tuple(0.5 * (x + y) for x, y in zip(Xm, Ym))
     R = tuple(0.5 * (x - y) for x, y in zip(Xm, Ym))
+    # Thermal emission
     zs = (zd[0] + zu[2], zd[1] + zu[3])
     zdf = (zd[0] - zu[2], zd[1] - zu[3])
     sv, dv = _sh4_mv2(Xm, zs), _sh4_mv2(Ym, zdf)
@@ -1213,16 +1187,18 @@ def _sh4_layer_rt(F, e1, e2, zd, zu):
 
 
 def _sh4_coeffs_adding(F, e1, e2, zd, zu, dtau_in, w_in, g_in, be, b_int, Btop):
-    """SH4 mode coefficients (top-first layers) from the interface moments of the adding method.
+    """Mode coefficients from the moments at the interfaces, layers from the top.
 
-    Upward pass (bottom to top): reflection Rb and upward emission Su of everything below each
-    interface. Downward pass: the downward moments d at each interface, and the upward moments
-    u = Su + Rb d. Each layer's coefficients then satisfy its top-down and bottom-up moments."""
+    Upward pass: reflection Rb and upward emission Su of everything below each interface. Downward pass: the downward
+    moments d, and the upward moments u = Su + Rb d.
+    """
+    # Operators of every layer
     R, T, Eu, Ed, inv = _sh4_layer_rt(F, e1, e2, zd, zu)
     one, zero = jnp.ones_like(be[0]), jnp.zeros_like(be[0])
     pi = np.pi
 
     def up(carry, x):
+        """Add layer k on top of the layers below."""
         Rb, Su = carry
         R_k, T_k, Eu_k, Ed_k = x
         RR = _sh4_mm2(Rb, R_k)
@@ -1236,6 +1212,7 @@ def _sh4_coeffs_adding(F, e1, e2, zd, zu, dtau_in, w_in, g_in, be, b_int, Btop):
     _, (Rb, Su) = lax.scan(up, carry0, (R, T, Eu, Ed), reverse=True)
 
     def down(d, x):
+        """Downward moments at the bottom of layer k, from those at its top."""
         R_k, T_k, Ed_k, Rb_k, Su_k = x
         RR = _sh4_mm2(R_k, Rb_k)
         Td, RS = _sh4_mv2(T_k, d), _sh4_mv2(R_k, Su_k)
@@ -1243,6 +1220,7 @@ def _sh4_coeffs_adding(F, e1, e2, zd, zu, dtau_in, w_in, g_in, be, b_int, Btop):
                      (Td[0] + RS[0] + Ed_k[0], Td[1] + RS[1] + Ed_k[1]))
         return d_bot, d
 
+    # Moments at the top and bottom of every layer
     d_end, d_top = lax.scan(down, (pi * Btop, -0.25 * pi * Btop), (R, T, Ed, Rb, Su))
     d_bot = tuple(jnp.concatenate([x[1:], y[None]], axis=0) for x, y in zip(d_top, d_end))
     Rd = _sh4_mv2(Rb, d_bot)
@@ -1251,11 +1229,12 @@ def _sh4_coeffs_adding(F, e1, e2, zd, zu, dtau_in, w_in, g_in, be, b_int, Btop):
 
 
 def _sh4_coeffs_from_moments(inv, zd, zu, d_top, u_bot):
-    """Each layer's mode coefficients from its top-down and bottom-up moments.
+    """Mode coefficients from the downward moments at the top and the upward moments at the bottom of each layer.
 
-    With a = (X1, X3) (modes decaying from the top) and b = (X2, X4): Am a + Ap E b = r_t and
-    Ap E a + Am b = r_b, so S1 (a + b) = r_t + r_b and D1 (a - b) = r_t - r_b (S1, D1 from the
-    layer operators; no 4 x 4 solve)."""
+    With a = (X1, X3) decaying from the top and b = (X2, X4): Am a + Ap E b = r_t and Ap E a + Am b = r_b, so
+    S1 (a + b) = r_t + r_b and D1 (a - b) = r_t - r_b.
+    """
+    # Remove the thermal part, then solve for a + b and a - b
     S1i, D1i = inv
     rt = (d_top[0] - zd[0], d_top[1] - zd[1])
     rb = (u_bot[0] - zu[2], u_bot[1] - zu[3])
@@ -1275,19 +1254,12 @@ def solve_sh4(
     top_iso: bool = False,
     method: str = "adding",
 ) -> Tuple[jnp.ndarray, jnp.ndarray]:
-    """SH4 emission solver (Rooney et al. 2024; Exo-FMS lw_SH4).
+    """Four-stream spherical harmonics (Rooney et al. 2024; Exo-FMS lw_SH4).
 
-    Inputs are bottom-first, ``be_levels`` (nlev, nwl) and the rest (nlay, nwl). Returns the TOA
-    upward flux ``olr`` (nwl,) and a bottom-first layer contribution (nlay, nwl), zeros unless
-    ``return_layer_contrib``.
-
-    ``method``: "adding" (default) gets the interface moments from the 2 x 2 adding method
-    (the SDA layer R, T, which share SH4's eigen-solution) and then each layer's four
-    coefficients from an independent 4 x 4 solve; "thomas" solves the block-tridiagonal system
-    as the Fortran. Both give the same solution; "adding" has only two short 2 x 2 scans.
-
-    float32 inputs use :func:`_solve_sh4_f32`, the same method in a cancellation-free form.
+    ``method``: "adding" for the 2x2 adding method, "thomas" for the block-tridiagonal system as in Exo-FMS.
+    ``top_iso``: isothermal layer above the model top, as in ``toon89``. float32 inputs use ``_solve_sh4_f32``.
     """
+    # Separate solver for float32
     if jnp.asarray(be_levels).dtype == jnp.float32:
         if top_iso or method != "adding":
             raise ValueError("solve_sh4 in float32 supports only method='adding' with top_iso=False")
@@ -1295,6 +1267,7 @@ def solve_sh4(
         bi32 = jnp.broadcast_to(jnp.asarray(be_internal, jnp.float32), be32[0].shape)
         return _solve_sh4_f32(be32, *(jnp.asarray(x, jnp.float32) for x in (dtau_layers, ssa, g_phase)),
                               bi32, return_layer_contrib)
+    # Order from the top
     be = jnp.asarray(be_levels)[::-1]
     dtype = be.dtype
     nlay = be.shape[0] - 1
@@ -1303,20 +1276,23 @@ def solve_sh4(
     g_in = jnp.asarray(g_phase, dtype=dtype)[::-1]
     b_int = jnp.broadcast_to(jnp.asarray(be_internal, dtype=dtype), be[0].shape)
 
-    # Delta-M scaling, f = g^4 (guarded at f -> 0, 1 as dda)
+    # Delta-M scaling, f = g^4
     ff = (g_in * g_in) ** 2
     ff = jnp.where((w_in > 0.0) & (ff > 1.0e-12) & (ff < 1.0 - 1.0e-12), ff, 0.0)
     rf = 1.0 / (1.0 - ff)
     w0 = jnp.minimum(w_in * (1.0 - ff) / (1.0 - w_in * ff), _W_MAX)
     dtau = dtau_in * (1.0 - w_in * ff)
+    # Phase function moments, wm_l = (2l + 1) chi_l
     wm1 = 3.0 * (g_in - ff) * rf
     wm2 = 5.0 * (g_in ** 2 - ff) * rf
     wm3 = 7.0 * (g_in ** 3 - ff) * rf
+    # a_l = (2l + 1) - w0 wm_l
     a0 = 1.0 - w0
     a1 = 3.0 - w0 * wm1
     a2 = 5.0 - w0 * wm2
     a3 = 7.0 - w0 * wm3
 
+    # Planck function linear in tau, isothermal for thin layers
     iso = dtau <= _SH4_DTAU_ISO
     B1 = jnp.where(iso, 0.0, (be[1:] - be[:-1]) / jnp.where(iso, 1.0, dtau))
     B0 = jnp.where(iso, 0.5 * (be[1:] + be[:-1]), be[:-1])
@@ -1327,17 +1303,19 @@ def solve_sh4(
     disc = jnp.sqrt(jnp.maximum(beta ** 2 - 4.0 * gama, 0.0))
     lam1 = jnp.sqrt(0.5 * (beta + disc))
     lam2 = jnp.sqrt(2.0 * gama / (beta + disc))
+    # Decay of the modes across the layer, limited
     el1 = jnp.exp(-lam1 * dtau)
     el2 = jnp.exp(-lam2 * dtau)
-    e1 = jnp.maximum(el1, np.exp(-35.0))        # exp(-min(lam dtau, 35)), as the Fortran
+    e1 = jnp.maximum(el1, np.exp(-35.0))  # as in Exo-FMS
     e2 = jnp.maximum(el2, np.exp(-35.0))
 
-    # Legendre moments of the homogeneous modes and their hemispheric moments
+    # Moments of the homogeneous modes
     R1, R2 = -a0 / lam1, -a0 / lam2
     Q1 = 0.5 * (a0 * a1 / lam1 ** 2 - 1.0)
     Q2 = 0.5 * (a0 * a1 / lam2 ** 2 - 1.0)
     S1 = -1.5 / a3 * (a0 * a1 / lam1 - lam1)
     S2 = -1.5 / a3 * (a0 * a1 / lam2 - lam2)
+    # Hemispheric moments of the modes, up (pl) and down (mn)
     p1pl = _TWO_PI * (0.5 + R1 + 0.625 * Q1)
     p2pl = _TWO_PI * (0.5 + R2 + 0.625 * Q2)
     q1pl = _TWO_PI * (-0.125 + 0.625 * Q1 + S1)
@@ -1347,18 +1325,19 @@ def solve_sh4(
     q1mn = _TWO_PI * (-0.125 + 0.625 * Q1 - S1)
     q2mn = _TWO_PI * (-0.125 + 0.625 * Q2 - S2)
 
-    # Rows (down 1st, down 2nd, up 1st, up 2nd) x modes (e^-lam1 t, e^+lam1 t, e^-lam2 t, e^+lam2 t)
+    # Rows: down 1st, down 2nd, up 1st, up 2nd. Columns: e^-lam1 t, e^+lam1 t, e^-lam2 t, e^+lam2 t
     F = [[p1mn, p1pl, p2mn, p2pl],
          [q1mn, q1pl, q2mn, q2pl],
          [p1pl, p1mn, p2pl, p2mn],
          [q1pl, q1mn, q2pl, q2mn]]
 
-    # Particular-solution moments at the layer top (zd) and bottom (zu)
+    # Moments of the particular solution at the top (zd) and bottom (zu) of the layer
     fa = _TWO_PI * (1.0 - w0) / a0
     zd = [fa * (0.5 * B0 - B1 / a1), -0.125 * fa * B0, fa * (0.5 * B0 + B1 / a1), -0.125 * fa * B0]
     Bb = B0 + B1 * dtau
     zu = [fa * (0.5 * Bb - B1 / a1), -0.125 * fa * Bb, fa * (0.5 * Bb + B1 / a1), -0.125 * fa * Bb]
 
+    # Upper boundary, with or without an isothermal layer above
     if top_iso:
         tautop = dtau[0] * np.exp(-1.0)
         Btop = (1.0 - jnp.exp(-tautop / 0.5)) * be[0]
@@ -1366,14 +1345,15 @@ def solve_sh4(
         tautop = jnp.zeros_like(dtau[0])
         Btop = jnp.zeros_like(be[0])
 
+    # Mode coefficients X1 to X4
     zero = jnp.zeros_like(be[0])
     one = jnp.ones_like(be[0])
     pi = np.pi
     if method == "adding":
         X1, X2, X3, X4 = _sh4_coeffs_adding(F, e1, e2, zd, zu, dtau_in, w_in, g_in, be, b_int, Btop)
     elif method == "thomas":
-        # ---- Block-tridiagonal Thomas solve (Fortran sh4_block) -------------------------------
-        def shift(x):           # layer k+1 quantities at step k (zeros past the bottom)
+        # Block-tridiagonal Thomas solve (Exo-FMS sh4_block)
+        def shift(x):  # layer k + 1 at step k
             return jnp.concatenate([x[1:], jnp.zeros_like(x[:1])], axis=0)
 
         is_first = jnp.arange(nlay) == 0
@@ -1384,9 +1364,10 @@ def solve_sh4(
                   first=is_first, last=is_last)
 
         def fwd(carry, x):
+            """Eliminate layer k, the unknowns are the four mode coefficients."""
             Lr, Cm, Ur, wv, zu1p, zu2p = carry          # from layer k - 1
             Fk, e1k, e2k = x["F"], x["e1"], x["e2"]
-            sc_t = [one, e1k, one, e2k]                 # Gt = F * scale (top), Gb (bottom)
+            sc_t = [one, e1k, one, e2k]  # scaling at the top and bottom of the layer
             sc_b = [e1k, one, e2k, one]
             Gt = [[Fk[r][c] * sc_t[c] for c in range(4)] for r in range(4)]
             Gb = [[Fk[r][c] * sc_b[c] for c in range(4)] for r in range(4)]
@@ -1419,6 +1400,7 @@ def solve_sh4(
         _, (wv, Cm, Ur) = lax.scan(fwd, carry0, xs)
 
         def back(y_next, x):
+            """Back substitution, from the bottom."""
             wv_k, Cm_k, Ur_k = x
             v = [sum(Ur_k[i][p] * y_next[p] for p in range(4)) for i in range(2)]
             y = [wv_k[i] - Cm_k[i][0] * v[0] - Cm_k[i][1] * v[1] for i in range(4)]
@@ -1429,25 +1411,24 @@ def solve_sh4(
     else:
         raise ValueError(f"unknown SH4 method {method!r}")
 
-    # ---- Source-function technique along the 4 angles --------------------------------------
-    # The angles are unrolled (u, 1/u, P2(u), P3(u) are constants), so each angle is a fused
-    # elementwise chain over (nlay, nwl) reduced over the layers; the down and up sweeps are sums
-    # of the layer sources attenuated to the surface / TOA (no scan).
-    # Angle-independent layer factors:
+    # Source-function technique, sums of the layer sources attenuated to the bottom or top
     w0X = [w0 * X for X in (X1, X2, X3, X4)]
     q1, q2 = wm2 * Q1, wm2 * Q2                      # ev = 1 + P2(u) q
     r1, r2 = wm1 * R1, wm1 * R2                      # od = u r + P3(u) s
     s1, s2 = wm3 * S1, wm3 * S2
-    cT = w0 * (1.0 - w0) / a0 + (1.0 - w0)           # w0 * wa0 + (1 - w0): thermal term
-    cc = w0 * wm1 * (1.0 - w0) / (a0 * a1) * B1      # w0 * wm1 * Ip1: linear-Planck correction
+    cT = w0 * (1.0 - w0) / a0 + (1.0 - w0)  # thermal term
+    cc = w0 * wm1 * (1.0 - w0) / (a0 * a1) * B1  # correction for a linear Planck function
+    # Optical depth below, and above, each layer
     tau_cum = jnp.cumsum(dtau, axis=0)
     tau_tot = tau_cum[-1]
     tau_above = tau_cum - dtau
 
     def e_alp(ex, ru, lam, el):
+        """Integral of a mode that decays in the same direction as the ray, 1 / (ru + lam)."""
         return (1.0 - ex * el) / (ru + lam)
 
     def e_bet(ex, ru, lam, el):
+        """Integral of a mode that decays in the opposite direction, regular at ru = lam."""
         bet = ru - lam
         xx = bet * dtau
         small = jnp.abs(xx) < 1.0e-6
@@ -1457,24 +1438,31 @@ def solve_sh4(
     olr = jnp.zeros_like(be[0])
     contrib = jnp.zeros_like(dtau) if return_layer_contrib else None
     for m in range(4):
+        # Angle and Legendre polynomials
         u = float(_SH4_U[m]); ru = 1.0 / u
         P2u = 0.5 * (3.0 * u * u - 1.0)
         P3u = 0.5 * (5.0 * u ** 3 - 3.0 * u)
         ex = jnp.exp(-dtau * ru)
+        # Integrals of the modes along the ray
         ea1, eb1 = e_alp(ex, ru, lam1, el1), e_bet(ex, ru, lam1, el1)
         ea2, eb2 = e_alp(ex, ru, lam2, el2), e_bet(ex, ru, lam2, el2)
+        # Even and odd parts of the phase function sum
         ev1, od1 = 1.0 + P2u * q1, u * r1 + P3u * s1
         ev2, od2 = 1.0 + P2u * q2, u * r2 + P3u * s2
+        # Thermal source, up and down
         omx = 1.0 - ex
         T_up = u * (B0 * omx + B1 * (u - (dtau + u) * ex))
         T_dn = u * (B0 * omx + B1 * (dtau - u + u * ex))
         lin = cc * (u * u) * omx
+        # Scattered source, up and down
         Aup = (w0X[0] * (ev1 + od1) * ea1 + w0X[1] * (ev1 - od1) * eb1
                + w0X[2] * (ev2 + od2) * ea2 + w0X[3] * (ev2 - od2) * eb2)
         Adn = (w0X[0] * (ev1 - od1) * eb1 + w0X[1] * (ev1 + od1) * ea1
                + w0X[2] * (ev2 - od2) * eb2 + w0X[3] * (ev2 + od2) * ea2)
+        # Total source of each layer
         src_up = (_TWO_PI * ru) * (Aup + cT * T_up + lin)
         src_dn = (_TWO_PI * ru) * (Adn + cT * T_dn - lin)
+        # Downward intensity at the bottom, and the lower boundary
         ex_tot = jnp.exp(-tau_tot * ru)
         if top_iso:
             I_top = _TWO_PI * (1.0 - jnp.exp(-tautop * ru)) * be[0]
@@ -1482,6 +1470,7 @@ def solve_sh4(
             I_top = jnp.zeros_like(be[0])
         I_bot = (I_top * ex_tot + jnp.sum(src_dn * jnp.exp(-(tau_tot - tau_cum) * ru), axis=0)
                  + _TWO_PI * b_int)
+        # Upward intensity at the top, add to the flux
         up_toa = src_up * jnp.exp(-tau_above * ru)
         olr = olr + float(_SH4_WQ[m]) * (I_bot * ex_tot + jnp.sum(up_toa, axis=0))
         if return_layer_contrib:
@@ -1493,7 +1482,8 @@ def solve_sh4(
 
 
 def _sh4_slope(be, dtau):
-    """(iso mask, B0, B1, dB) for top-first levels."""
+    """B0, B1 and dB for levels from the top."""
+    # Thin layers are isothermal
     iso = dtau <= _DTAU_SLOPE_F32
     dB = jnp.where(iso, 0.0, be[1:] - be[:-1])
     return jnp.where(iso, 0.5 * (be[1:] + be[:-1]), be[:-1]), dB / jnp.where(iso, 1.0, dtau), dB
@@ -1501,6 +1491,7 @@ def _sh4_slope(be, dtau):
 
 def _sh4_h_up(x):
     """1 - (1 + x) exp(-x)"""
+    # Series for small x
     s = x < 0.3
     y = jnp.where(s, x, 0.0)
     ser = y * y * (1/2 + y * (-1/3 + y * (1/8 + y * (-1/30 + y * (1/144 - y / 840)))))
@@ -1510,6 +1501,7 @@ def _sh4_h_up(x):
 
 def _sh4_h_dn(x):
     """x - 1 + exp(-x)"""
+    # Series for small x
     s = x < 0.3
     y = jnp.where(s, x, 0.0)
     ser = y * y * (1/2 + y * (-1/6 + y * (1/24 + y * (-1/120 + y * (1/720 - y / 5040)))))
@@ -1518,7 +1510,8 @@ def _sh4_h_dn(x):
 
 
 def _sh4_exp_diff(lam, ru, dtau):
-    """(exp(-lam dtau) - exp(-ru dtau)) / (ru - lam), positive, regular at lam = ru"""
+    """(exp(-lam dtau) - exp(-ru dtau)) / (ru - lam), regular at lam = ru"""
+    # Factor out the slower decay, series for close exponents
     x = jnp.abs(ru - lam) * dtau
     s = x < 1.0e-3
     xs = jnp.where(s, 1.0, x)
@@ -1527,44 +1520,48 @@ def _sh4_exp_diff(lam, ru, dtau):
 
 
 def _solve_sh4_f32(be_levels, dtau_layers, ssa, g_phase, be_internal, return_layer_contrib=False):
-    """:func:`solve_sh4` (adding, cold top) in a form that keeps its accuracy in float32.
+    """``solve_sh4`` (adding, cold top) without small differences, for float32.
 
-    The layer operators are built from S1 = 1 - (T + R) and S2 = 1 - (T - R), both formed with
-    expm1 rather than by subtraction, as in the dda ``_layer_rt``; the thermal sources and the
-    source-function integrals are written so that the large slope dB/dtau of thin layers never
-    has to cancel. Same inputs and outputs as :func:`solve_sh4`.
+    The layer operators use S1 = 1 - (T + R) and S2 = 1 - (T - R) from expm1, as in ``_layer_rt``.
     """
     pi = float(np.pi)
     mm, mv, inv = _sh4_mm2, _sh4_mv2, _sh4_inv2
+    # Order from the top
     be = be_levels[::-1]
     w_in, g = jnp.clip(ssa[::-1], 0.0, 1.0), g_phase[::-1]
+    # Delta-M scaling, f = g^4
     ff = (g * g) ** 2
     ff = jnp.where((w_in > 0.0) & (ff > 1.0e-12) & (ff < 1.0 - 1.0e-12), ff, 0.0)
     rf = 1.0 / (1.0 - ff)
     w0 = jnp.minimum(w_in * (1.0 - ff) / (1.0 - w_in * ff), _W_MAX)
     dtau = dtau_layers[::-1] * (1.0 - w_in * ff)
+    # Phase function moments
     wm1, wm2, wm3 = 3.0 * (g - ff) * rf, 5.0 * (g**2 - ff) * rf, 7.0 * (g**3 - ff) * rf
     a0, a1, a2, a3 = 1.0 - w0, 3.0 - w0 * wm1, 5.0 - w0 * wm2, 7.0 - w0 * wm3
+    # Planck function linear in tau
     B0, B1, dB = _sh4_slope(be, dtau)
 
+    # Eigenvalues
     beta = a0 * a1 + 4.0 * a0 * a3 / 9.0 + a2 * a3 / 9.0
     gama = a0 * a1 * a2 * a3 / 9.0
     disc = jnp.sqrt(jnp.maximum(beta**2 - 4.0 * gama, 0.0))
     lam1, lam2 = jnp.sqrt(0.5 * (beta + disc)), jnp.sqrt(2.0 * gama / (beta + disc))
+    # Moments of the modes
     R1, R2 = -a0 / lam1, -a0 / lam2
     Q1, Q2 = 0.5 * (a0 * a1 / lam1**2 - 1.0), 0.5 * (a0 * a1 / lam2**2 - 1.0)
     L1, L2 = -1.5 / a3 * (a0 * a1 / lam1 - lam1), -1.5 / a3 * (a0 * a1 / lam2 - lam2)
-    # Even / odd parts of the hemispheric mode moments: Ap = ev + od (up), Am = ev - od (down)
+    # Even and odd parts of the mode moments: Ap = ev + od (up), Am = ev - od (down)
     ev = tuple(_TWO_PI * x for x in (0.5 + 0.625 * Q1, 0.5 + 0.625 * Q2, -0.125 + 0.625 * Q1, -0.125 + 0.625 * Q2))
     od = tuple(_TWO_PI * x for x in (R1, R2, L1, L2))
     Ap, Am = tuple(a + b for a, b in zip(ev, od)), tuple(a - b for a, b in zip(ev, od))
+    # Layer operators
     F1, F2 = -jnp.expm1(-lam1 * dtau), -jnp.expm1(-lam2 * dtau)
     F, E = (F1, F2, F1, F2), (1.0 - F1, 1.0 - F2, 1.0 - F1, 1.0 - F2)
     Si = inv(tuple(a + b * e for a, b, e in zip(Am, Ap, E)))
     Di = inv(tuple(-2.0 * o + b * f for o, b, f in zip(od, Ap, F)))           # Am - Ap E
     S1 = mm(tuple(-2.0 * o * f for o, f in zip(od, F)), Si)                    # 1 - (R + T)
     S2 = mm(tuple(2.0 * e * f for e, f in zip(ev, F)), Di)
-    # X = T + R = (Am E + Ap)(Am + Ap E)^-1 = 1 - S1;  Y = T - R = (Am E - Ap)(Am - Ap E)^-1 = 1 - S2
+    # T + R = 1 - S1, T - R = 1 - S2
     I = (1.0, 0.0, 0.0, 1.0)
     el1, el2 = jnp.exp(-lam1 * dtau), jnp.exp(-lam2 * dtau)
     thick = lam2 * dtau > _KTAU_THICK
@@ -1576,7 +1573,7 @@ def _solve_sh4_f32(be_levels, dtau_layers, ssa, g_phase, be_internal, return_lay
     cP = (pi, -0.25 * pi)
     sm = [Bs * (S1[2*i] * cP[0] + S1[2*i+1] * cP[1]) for i in range(2)]
     df = [2.0 * B1 * S2[2*i] * vt - dB * (2.0 * cP[i] - S2[2*i] * cP[0] - S2[2*i+1] * cP[1]) for i in range(2)]
-    # Thick layers: Eu = (1 - R) P_top - T P_bot + S2 v, Ed with top and bottom swapped (as in dda)
+    # Thick layers: Eu = (1 - R) P_top - T P_bot + S2 v, Ed with top and bottom swapped
     Bt, Bb = B0, B0 + dB
     r1 = [cP[i] - R[2*i] * cP[0] - R[2*i+1] * cP[1] for i in range(2)]
     t1 = [T[2*i] * cP[0] + T[2*i+1] * cP[1] for i in range(2)]
@@ -1584,11 +1581,13 @@ def _solve_sh4_f32(be_levels, dtau_layers, ssa, g_phase, be_internal, return_lay
     Eu = tuple(jnp.where(thick, Bt * r - Bb * t + v, 0.5 * (a + b)) for r, t, v, a, b in zip(r1, t1, sl, sm, df))
     Ed = tuple(jnp.where(thick, Bb * r - Bt * t - v, 0.5 * (a - b)) for r, t, v, a, b in zip(r1, t1, sl, sm, df))
 
+    # Lower boundary and small matrix functions
     one, zero = jnp.ones_like(be[0]), jnp.zeros_like(be[0])
     ImI = lambda M: inv((1.0 - M[0], -M[1], -M[2], 1.0 - M[3]))
     add2 = lambda a, b: tuple(x + y for x, y in zip(a, b))
 
     def up(c, x):
+        """Add layer k on top of the layers below."""
         Rb, Su = c
         Rk, Tk, Euk, Edk = x
         A = mm(Tk, ImI(mm(Rb, Rk)))
@@ -1597,15 +1596,16 @@ def _solve_sh4_f32(be_levels, dtau_layers, ssa, g_phase, be_internal, return_lay
                            (R, T, Eu, Ed), reverse=True)
 
     def down(d, x):
+        """Downward moments at the bottom of layer k, from those at its top."""
         Rk, Tk, Edk, Rbk, Suk = x
         db = mv(ImI(mm(Rk, Rbk)), add2(add2(mv(Tk, d), mv(Rk, Suk)), Edk))
         return db, (d, db)
     _, (dt, db) = lax.scan(down, (zero, zero), (R, T, Ed, Rb, Su))
+    # Mode coefficients, from the sums and differences
     ub = add2(Su, mv(Rb, db))
     s = mv(Si, tuple(dt[i] + ub[i] - cP[i] * Bs for i in range(2)))
     q = mv(Di, tuple(dt[i] - ub[i] + cP[i] * dB + (2.0 * vt * B1 if i == 0 else 0.0) for i in range(2)))
-    # Thick layers: the modes from the top (a) and from the bottom (b) nearly decouple,
-    # a = Am^-1 (r_top - Ap E b), b = Am^-1 (r_bot - Ap E a)
+    # Thick layers: a = Am^-1 (r_top - Ap E b), b = Am^-1 (r_bot - Ap E a)
     Ai = inv(Am)
     K = mm(Ai, _scale_cols(Ap, el1, el2))
     KK = ImI(mm(K, K))
@@ -1618,24 +1618,31 @@ def _solve_sh4_f32(be_levels, dtau_layers, ssa, g_phase, be_internal, return_lay
     X1, X3 = (jnp.where(thick, at[i], 0.5 * (s[i] + q[i])) for i in range(2))
     X2, X4 = (jnp.where(thick, bt[i], 0.5 * (s[i] - q[i])) for i in range(2))
 
+    # Source-function technique
     cc = w0 * wm1 / a1 * B1
     above, below, tot = _tau_above(dtau), _tau_above(dtau[::-1])[::-1], jnp.sum(dtau, axis=0)
     olr = zero
     contrib = jnp.zeros_like(dtau)
     for u, wq in zip(_SH4_U.tolist(), _SH4_WQ.tolist()):
+        # Angle, Legendre polynomials and layer transmission
         ru = 1.0 / u
         P2, P3 = 0.5 * (3 * u * u - 1), 0.5 * (5 * u**3 - 3 * u)
         x = dtau * ru
         om = -jnp.expm1(-x)
+        # Integrals of the modes along the ray
         ea = [-jnp.expm1(-(ru + l) * dtau) / (ru + l) for l in (lam1, lam2)]
         eb = [_sh4_exp_diff(l, ru, dtau) for l in (lam1, lam2)]
+        # Even and odd parts of the phase function sum
         e = [1.0 + P2 * wm2 * q_ for q_ in (Q1, Q2)]
         o = [u * wm1 * r + P3 * wm3 * l for r, l in ((R1, L1), (R2, L2))]
         lin = cc * u * u * om
+        # Scattered source, up and down
         Au = w0 * (X1*(e[0]+o[0])*ea[0] + X2*(e[0]-o[0])*eb[0] + X3*(e[1]+o[1])*ea[1] + X4*(e[1]-o[1])*eb[1])
         Ad = w0 * (X1*(e[0]-o[0])*eb[0] + X2*(e[0]+o[0])*ea[0] + X3*(e[1]-o[1])*eb[1] + X4*(e[1]+o[1])*ea[1])
+        # Total source of each layer
         su = _TWO_PI * ru * (Au + u * (B0 * om + B1 * u * _sh4_h_up(x)) + lin)
         sd = _TWO_PI * ru * (Ad + u * (B0 * om + B1 * u * _sh4_h_dn(x)) - lin)
+        # Intensity at the bottom, then at the top, add to the flux
         Ib = jnp.sum(sd * jnp.exp(-below * ru), axis=0) + _TWO_PI * be_internal
         up_toa = su * jnp.exp(-above * ru)
         olr = olr + wq * (Ib * jnp.exp(-tot * ru) + jnp.sum(up_toa, axis=0))
@@ -1644,42 +1651,17 @@ def _solve_sh4_f32(be_levels, dtau_layers, ssa, g_phase, be_internal, return_lay
     return olr, contrib[::-1]
 
 
-# ---------------------------------------------------------------------------
 # Solver selection
-# ---------------------------------------------------------------------------
 
 solve_toon89_picaso = solve_toon89  # former name
 
 
-# Solvers whose float32 form keeps its accuracy (physics.rt_precision: float32)
+# Solvers that can run in float32 (physics.rt_precision)
 FLOAT32_EM_SCHEMES = ("eaa", "alpha_eaa", "dda", "4dda", "sh4")
 
 
 def get_emission_solver(name: str):
-    """Get emission RT solver function by name.
-
-    Parameters
-    ----------
-    name : str
-        Scheme name. Supported values:
-        - "eaa", "alpha_eaa": Extended absorption approximation (linear in tau)
-        - "toon89", "toon89_picaso": Toon et al. (1989) two-stream source-function method
-        - "dda", "4dda": Four-stream discrete ordinates adding method
-        - "adding_doubling", "ad": adding-doubling (matrix operator) method, 8 streams
-        - "sh4": four-stream spherical harmonics, source-function fluxes (Rooney et al. 2024)
-
-    Returns
-    -------
-    solver : callable
-        Emission solver function with signature:
-        (be_levels, dtau_layers, ssa, g_phase, be_internal, return_layer_contrib)
-        -> (olr, layer_contrib_flux)
-
-    Raises
-    ------
-    NotImplementedError
-        If the scheme name is not recognized.
-    """
+    """Solver for ``physics.em_scheme``, see the module docstring for the names and the signature."""
     name = str(name).lower().strip()
     if name in ("eaa", "alpha_eaa"):
         return solve_alpha_eaa
@@ -1688,7 +1670,7 @@ def get_emission_solver(name: str):
     elif name in ("dda", "4dda"):
         return solve_dda
     elif name in ("adding_doubling", "ad"):
-        return make_adding_doubling_solver(n_quad=4)     # 8 streams
+        return make_adding_doubling_solver(n_quad=4)  # 8 streams
     elif name == "sh4":
         return solve_sh4
     raise NotImplementedError(f"Unknown emission scheme '{name}'")

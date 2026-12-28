@@ -1,18 +1,8 @@
 #!/usr/bin/env python3
-"""
-run_forward_model.py
-====================
-Generate an emission spectrum from a forward model configuration.
+"""Emission spectrum of a forward model config.
 
-All parameters in the YAML config must use ``dist: delta`` with explicit values.
-The script evaluates the forward model once and saves the spectrum to a text file.
+All parameters must have ``dist: delta``. --obs also writes the spectrum in the bins of a data file.
 
-Usage
------
-    # High-res only (no obs file needed):
-    python run_forward_model.py --config forward_config.yaml
-
-    # With observational binning:
     python run_forward_model.py --config forward_config.yaml --obs ../../obs_data/some_emission_obs.txt
 """
 
@@ -28,7 +18,6 @@ import numpy as np
 
 
 def main() -> None:
-
     p = argparse.ArgumentParser(description="Run a forward model and save the spectrum")
     p.add_argument("--config", required=True, help="Path to forward model YAML config")
     p.add_argument(
@@ -46,20 +35,19 @@ def main() -> None:
 
     t_start = time.perf_counter()
 
-    # Resolve paths
     config_path = Path(args.config).resolve()
     exp_dir = config_path.parent
 
-    # Add repo root to sys.path
+    # Repository root, to import exo_skryer
     repo_root = (exp_dir / "../..").resolve()
     if str(repo_root) not in sys.path:
         sys.path.insert(0, str(repo_root))
 
-    # Load config
+    # Exo Skryer, after float64 is set
     from exo_skryer.read_yaml import read_yaml
     cfg = read_yaml(config_path)
 
-    # Determine obs path: CLI flag overrides config
+    # --obs replaces the data in the config
     obs_path_raw = args.obs
     if obs_path_raw is None:
         cfg_obs = getattr(cfg.data, "obs", None)
@@ -67,7 +55,7 @@ def main() -> None:
             obs_path_raw = str(cfg_obs)
     has_obs = obs_path_raw is not None
 
-    # Configure JAX platform
+    # JAX platform
     platform = str(getattr(cfg.runtime, "platform", "cpu")).lower()
 
     if platform == "gpu":
@@ -80,6 +68,7 @@ def main() -> None:
     else:
         print("[info] Platform: CPU")
 
+    # float64
     from jax import config as jax_config
     jax_config.update("jax_enable_x64", True)
 
@@ -87,7 +76,7 @@ def main() -> None:
     print(f"[info] JAX backend: {jax.default_backend()}")
     print(f"[info] JAX devices: {jax.local_device_count()} {jax.devices()}")
 
-    # Load observational data (or create dummy for high-res-only mode)
+    # Observed data
     from exo_skryer.read_obs import read_obs_data
 
     if has_obs:
@@ -97,15 +86,14 @@ def main() -> None:
         print("[info] No obs data — will produce high-res spectrum only")
         obs = None
 
-    # Build opacities
+    # Opacity tables
     from exo_skryer.build_opacities import build_opacities, master_wavelength, master_wavelength_cut
 
     if obs is not None:
+        # Opacities, bandpasses and stellar spectrum
         build_opacities(cfg, obs, exp_dir)
     else:
-        # For high-res only mode, create a dummy obs spanning the full wl range
-        # so build_opacities / init_cut_master_wl can proceed (full_grid: True
-        # means the cut grid equals the full grid regardless).
+        # Without data, one bin over the full wavelength range
         dummy_obs = {
             "wl": np.array([1.0]),
             "dwl": np.array([0.5]),
@@ -125,13 +113,12 @@ def main() -> None:
     print(f"[info] Cut grid:    N={cut_grid.size}, "
           f"range=[{cut_grid.min():.5f}, {cut_grid.max():.5f}] um")
 
-    # Load bandpass registry
+    # Instrument response
     from exo_skryer.registry_bandpass import load_bandpass_registry
 
     if obs is not None:
         load_bandpass_registry(obs, full_grid, cut_grid)
     else:
-        # Dummy bandpass for the single dummy bin
         dummy_obs_bp = {
             "wl": np.array([cut_grid.mean()]),
             "dwl": np.array([(cut_grid.max() - cut_grid.min()) / 2.0]),
@@ -139,31 +126,31 @@ def main() -> None:
         }
         load_bandpass_registry(dummy_obs_bp, full_grid, cut_grid)
 
-    # Load NASA9 tables if needed (for chemical equilibrium)
+    # Thermodynamic data for chemical equilibrium
     from exo_skryer.build_chem import load_nasa9_if_needed
+    # Load the chemistry data
     load_nasa9_if_needed(cfg, exp_dir)
 
-    # Build forward model
+    # Forward model
     from exo_skryer.build_model import build_forward_model
     from exo_skryer.read_stellar import read_stellar_spectrum
 
     stellar_flux = read_stellar_spectrum(cfg, cut_grid, bool(cfg.opac.ck), base_dir=exp_dir)
 
-    # Use the real obs for binning, or the dummy for high-res-only
     fm_obs = obs if obs is not None else dummy_obs_bp
     fm_fnc = build_forward_model(cfg, fm_obs, stellar_flux=stellar_flux, return_highres=True)
 
-    # Evaluate forward model (all params are delta → pass empty dict)
+    # All parameters are delta
     print("[info] Evaluating forward model ...")
     t0 = time.perf_counter()
     result = fm_fnc({})
     t1 = time.perf_counter()
     print(f"[info] Forward model evaluation took {t1 - t0:.3f} s (includes JIT compile)")
 
-    # Extract arrays
+    # High-resolution spectrum
     D_hires = np.asarray(result["hires"], dtype=float)
 
-    # Save high-res spectrum
+    # High resolution spectrum
     hires_output = np.column_stack([cut_grid, D_hires])
     hires_path = exp_dir / f"{args.output_prefix}_highres.txt"
     np.savetxt(
@@ -173,8 +160,9 @@ def main() -> None:
     )
     print(f"[info] High-res spectrum saved to: {hires_path}")
 
-    # Save binned spectrum (only when real obs data was provided)
+    # Binned spectrum
     if obs is not None:
+        # Binned spectrum
         D_binned = np.asarray(result["binned"], dtype=float)
         binned_output = np.column_stack([obs["wl"], obs["dwl"], D_binned])
         binned_path = exp_dir / f"{args.output_prefix}_binned.txt"
@@ -185,7 +173,7 @@ def main() -> None:
         )
         print(f"[info] Binned spectrum saved to: {binned_path}")
 
-    # Save the atmosphere the RT used (layers bottom first)
+    # Atmosphere, bottom layer first
     if "atm" in result:
         atm = result["atm"]
         cols = {"p_bar": np.asarray(atm["p_lay"]) / 1.0e6, "T_K": np.asarray(atm["T_lay"]),
@@ -199,6 +187,7 @@ def main() -> None:
         prof_path = exp_dir / f"{args.output_prefix}_profile_used.txt"
         np.savetxt(prof_path, np.column_stack(list(cols.values())), header="  ".join(cols), fmt="%.8e")
         print(f"[info] Atmosphere used saved to: {prof_path}")
+    # Cloud optical properties
     if "cloud_optics" in result:
         co = result["cloud_optics"]
         optics_path = exp_dir / f"{args.output_prefix}_cloud_optics.npz"

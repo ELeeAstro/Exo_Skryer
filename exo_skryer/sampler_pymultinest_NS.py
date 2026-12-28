@@ -1,19 +1,4 @@
-"""
-sampler_pymultinest_NS.py
-==========================
-
-PyMultiNest nested sampler driver with JAX forward model integration.
-
-Key points:
-- Prior transform: unit cube -> physical params (in-place modification)
-- Identical likelihood to Dynesty/UltraNest (Gaussian + jitter)
-- File-based output (PyMultiNest requirement)
-- Results read via pymultinest.Analyzer
-
-PyMultiNest is a Python wrapper around the MultiNest Fortran code.
-Installation: pip install pymultinest (requires MultiNest library)
-See: https://johannesbuchner.github.io/PyMultiNest/
-"""
+"""PyMultiNest nested sampling (https://johannesbuchner.github.io/PyMultiNest/). Needs the MultiNest library."""
 
 from __future__ import annotations
 from typing import Dict, Any, Tuple, List, Callable
@@ -31,9 +16,7 @@ from .limb_asymmetry import jitter_param_name
 from .likelihood import (LOG_FLOOR, OFFSET_VECTOR_KEY, extract_offset_params, is_sampled, make_data_loglike,
                          marginal_specs)
 
-# Without the MultiNest library, importing pymultinest calls sys.exit on Linux. On
-# macOS the import succeeds with a handle to the Python process instead, so check
-# that the library's entry point is really there.
+# Without the MultiNest library the import exits on Linux, and works on macOS without the run function
 try:
     import pymultinest
     PYMULTINEST_AVAILABLE = hasattr(sys.modules["pymultinest.run"].lib, "run")
@@ -48,14 +31,12 @@ __all__ = [
     "run_nested_pymultinest",
 ]
 
-
-
-
-_extract_offset_params = extract_offset_params   # shared: exo_skryer.likelihood
+_extract_offset_params = extract_offset_params
 
 
 def _prior_center_theta0(cfg, param_names: List[str]) -> np.ndarray:
-    """Compute prior-centered initial point for warmup compilation."""
+    """Middle of the prior, used to compile the likelihood."""
+    # Centre of each prior
     theta0 = np.zeros((len(param_names),), dtype=np.float64)
     name_to_param = {p.name: p for p in cfg.params}
     for i, name in enumerate(param_names):
@@ -79,7 +60,8 @@ def _build_offset_pack_arrays(
     delta_dict: Dict[str, float],
     optional_defaults_active: Dict[str, float],
 ) -> Tuple[jnp.ndarray, jnp.ndarray]:
-    """Precompute sampled/fixed offset metadata for packed offset lookup."""
+    """Index in the sampled parameters (-1 if fixed) and fixed value of each offset."""
+    # Index of each offset in the sampled parameters, or its fixed value
     name_to_idx = {name: i for i, name in enumerate(param_names)}
     sample_indices = []
     fixed_values = []
@@ -98,29 +80,17 @@ def _build_offset_pack_arrays(
 
 
 def build_prior_transform_pymultinest(cfg) -> Tuple[Callable, List[str]]:
+    """Prior transform from the unit cube, for uniform, normal and lognormal priors, and the parameter names.
+
+    PyMultiNest changes the cube in place.
     """
-    Build PyMultiNest prior transform from cfg.params.
+    from scipy.special import ndtri  # inverse normal CDF
 
-    PyMultiNest expects in-place transformation:
-      - Input: cube (mutable np.ndarray), ndim (int), nparams (int)
-      - Action: Transform cube[i] from [0,1] to physical parameter in-place
-      - Return: None (modifies cube in-place)
-
-    Supports:
-      - uniform(low, high)
-      - normal(mu, sigma)
-      - lognormal(mu, sigma) where underlying normal is N(mu, sigma)
-      - delta parameters are excluded (handled separately)
-
-    Returns:
-      prior_transform(cube, ndim, nparams), param_names
-    """
-    from scipy.special import ndtri  # inverse standard normal CDF
-
+    # Sampled parameters
     params_cfg = [p for p in cfg.params if is_sampled(p)]
     param_names = [p.name for p in params_cfg]
 
-    # Pre-extract parameter info to avoid closure issues and for efficiency
+    # Numbers of each prior
     param_info = []
     for p in params_cfg:
         dist_name = str(getattr(p, "dist", "")).lower()
@@ -141,10 +111,11 @@ def build_prior_transform_pymultinest(cfg) -> Tuple[Callable, List[str]]:
         param_info.append(info)
 
     def prior_transform(cube, ndim, nparams):
-        """PyMultiNest prior callback (in-place transformation)."""
-        # Avoid ndtri(0/1) -> +/- inf
+        """Transform the cube in place."""
+        # Avoid infinite ndtri
         eps = 1e-12
 
+        # Transform each parameter in place
         for i, info in enumerate(param_info):
             u = np.clip(cube[i], eps, 1.0 - eps)
             dist_name = info["dist"]
@@ -162,23 +133,11 @@ def build_prior_transform_pymultinest(cfg) -> Tuple[Callable, List[str]]:
 
 
 def build_loglikelihood_pymultinest(cfg, obs: dict, fm: Callable, param_names: List[str]) -> Callable:
-    """
-    Build PyMultiNest log-likelihood function that wraps a JAX-jitted loglike.
+    """Log likelihood function for PyMultiNest."""
 
-    PyMultiNest expects:
-      - Input: cube (np.ndarray of transformed physical params), ndim, nparams
-      - Return: float (log-likelihood value)
-
-    Implements Gaussian + jitter model:
-      - residual r = y_obs - mu
-      - inflate via sigma_jit^2 = 10^(2c) (c in log10 space)
-      - reject NaNs/Infs via -inf on device, and return LOG_FLOOR on host
-    """
-
-    # Extract offset parameters
     offset_param_names, offset_group_idx, has_offsets = _extract_offset_params(cfg, obs)
 
-    # Collect delta params once
+    # Delta parameters
     delta_dict: Dict[str, float] = {}
     for p in cfg.params:
         if str(getattr(p, "dist", "")).lower() == "delta":
@@ -186,25 +145,23 @@ def build_loglikelihood_pymultinest(cfg, obs: dict, fm: Callable, param_names: L
             if val is not None:
                 delta_dict[p.name] = float(val)
 
-    # Silent defaults that only apply if the parameter is NOT present in YAML at all
+    # No error inflation if c is not in the config
     jitter_key = jitter_param_name(getattr(getattr(cfg, "physics", None), "rt_scheme", None))
     OPTIONAL_DEFAULTS: Dict[str, float] = {
-        jitter_key: -99.0,  # log10(sigma_jit): "effectively zero jitter"
+        jitter_key: -99.0,
     }
+    # Defaults of parameters that are not in the config
     cfg_names = {p.name for p in cfg.params}
     optional_defaults_active = {k: v for k, v in OPTIONAL_DEFAULTS.items() if k not in cfg_names}
     offset_sample_indices, offset_fixed_values = _build_offset_pack_arrays(
         param_names, offset_param_names, delta_dict, optional_defaults_active
     )
 
-    # Make static-key dict builder for JIT: keys are fixed at trace time.
-    # theta_vec is (D,) JAX array.
     def _vec_to_theta_dict(theta_vec: jnp.ndarray) -> Dict[str, jnp.ndarray]:
+        """Vector to dictionary, with the fixed parameters, defaults and offsets."""
         d = {name: theta_vec[i] for i, name in enumerate(param_names)}
-        # Inject deltas as JAX scalars (static values)
         for k, v in delta_dict.items():
             d[k] = jnp.asarray(v, dtype=theta_vec.dtype)
-        # Inject optional defaults only if not explicitly configured in YAML
         for k, v in optional_defaults_active.items():
             if k not in d:
                 d[k] = jnp.asarray(v, dtype=theta_vec.dtype)
@@ -218,8 +175,8 @@ def build_loglikelihood_pymultinest(cfg, obs: dict, fm: Callable, param_names: L
             )
         return d
 
-    # Jitter key is guaranteed present in the theta dict: in YAML or the injected default
-    c_spec, o_spec = marginal_specs(cfg, obs)     # integrated out in the likelihood (None if nothing is)
+    # Likelihood
+    c_spec, o_spec = marginal_specs(cfg, obs)  # integrated out
     data_loglike = make_data_loglike(obs, jitter_key=jitter_key, offset_group_idx=offset_group_idx,
                                      has_offsets=has_offsets, c_spec=c_spec, o_spec=o_spec)
 
@@ -228,24 +185,22 @@ def build_loglikelihood_pymultinest(cfg, obs: dict, fm: Callable, param_names: L
         params = _vec_to_theta_dict(theta_vec)
         return data_loglike(bind_runtime(fm, runtime)(params), params)
 
+    # Arrays of the forward model
     runtime_args = runtime_args_of(fm)
 
     def loglike_jax(theta_vec):
         return _loglike_jax(theta_vec, runtime_args)
 
-    # Warmup compilation with prior-centered theta
+    # Compile the likelihood
     theta0 = _prior_center_theta0(cfg, param_names)
     _ = float(loglike_jax(jnp.asarray(theta0)))
 
     def loglikelihood(cube, ndim, nparams):
-        """PyMultiNest log-likelihood callback.
-
-        Note: cube already contains transformed physical parameters (after prior_transform).
-        """
-        # PyMultiNest passes numpy float array; cube[:ndim] to handle potential oversized array
+        """Log likelihood, the cube holds the parameters."""
+        # Floor for failed models
         theta_vec = jnp.asarray(cube[:ndim], dtype=jnp.float64)
         ll = loglike_jax(theta_vec)
-        val = float(ll)  # single device sync per call
+        val = float(ll)
         if not np.isfinite(val):
             return LOG_FLOOR
         return val
@@ -259,12 +214,7 @@ def run_nested_pymultinest(
     fm: Callable,
     exp_dir: Path,
 ) -> Tuple[Dict[str, np.ndarray], Dict[str, Any]]:
-    """
-    Run PyMultiNest nested sampling and return (samples_dict, evidence_info).
-
-    PyMultiNest creates many output files with basename prefix.
-    Results are read using pymultinest.Analyzer after sampling completes.
-    """
+    """Run PyMultiNest, returns the samples and the evidence."""
     if not PYMULTINEST_AVAILABLE:
         raise ImportError(
             "PyMultiNest cannot load the MultiNest library, which pip does not install.\n"
@@ -274,11 +224,11 @@ def run_nested_pymultinest(
             "  https://johannesbuchner.github.io/PyMultiNest/install.html"
         )
 
+    # Settings
     pmn_cfg = getattr(cfg.sampling, "pymultinest", None)
     if pmn_cfg is None:
         raise ValueError("Missing cfg.sampling.pymultinest configuration.")
 
-    # Extract configuration parameters
     n_live_points = int(getattr(pmn_cfg, "n_live_points", 400))
     evidence_tolerance = float(getattr(pmn_cfg, "evidence_tolerance", 0.5))
     sampling_efficiency = float(getattr(pmn_cfg, "sampling_efficiency", 0.8))
@@ -289,6 +239,7 @@ def run_nested_pymultinest(
     seed = int(getattr(pmn_cfg, "seed", -1))
     verbose = bool(getattr(pmn_cfg, "verbose", True))
     resume = bool(getattr(pmn_cfg, "resume", False))
+    # Output files
     outputfiles_basename_path = Path(
         getattr(pmn_cfg, "outputfiles_basename", "pymultinest_")
     )
@@ -296,8 +247,7 @@ def run_nested_pymultinest(
         outputfiles_basename_path = exp_dir / outputfiles_basename_path
     outputfiles_basename_path.parent.mkdir(parents=True, exist_ok=True)
     outputfiles_basename = str(outputfiles_basename_path)
-    # MultiNest stores file names in 100-character Fortran buffers, so the
-    # basename plus its longest suffix ("post_equal_weights.dat") must fit.
+    # MultiNest file names are limited to 100 characters
     max_basename = 100 - len("post_equal_weights.dat")
     if len(outputfiles_basename) > max_basename:
         relative = os.path.relpath(outputfiles_basename_path)
@@ -309,19 +259,20 @@ def run_nested_pymultinest(
                 "experiment or use a shorter outputfiles_basename."
             )
         outputfiles_basename = relative
+    # Sampling modes
     importance_nested_sampling = bool(getattr(pmn_cfg, "importance_nested_sampling", False))
     multimodal = bool(getattr(pmn_cfg, "multimodal", True))
     const_efficiency_mode = bool(getattr(pmn_cfg, "const_efficiency_mode", False))
 
-    # Ensure the experiment directory exists.
     exp_dir.mkdir(parents=True, exist_ok=True)
 
-    # Build prior and likelihood
+    # Prior and likelihood
     prior_fn, param_names = build_prior_transform_pymultinest(cfg)
     loglike_fn = build_loglikelihood_pymultinest(cfg, obs, fm, param_names)
 
     ndim = len(param_names)
 
+    # Print the settings
     print(f"[PyMultiNest] Running nested sampling...")
     print(f"[PyMultiNest] Free parameters: {ndim}")
     print(f"[PyMultiNest] Parameter names: {param_names}")
@@ -332,12 +283,12 @@ def run_nested_pymultinest(
     print(f"[PyMultiNest] outputfiles_basename: {outputfiles_basename}")
     print(f"[PyMultiNest] resume: {resume}")
 
-    # Run PyMultiNest
+    # Run
     pymultinest.run(
         LogLikelihood=loglike_fn,
         Prior=prior_fn,
         n_dims=ndim,
-        n_params=ndim,  # same as n_dims for our case
+        n_params=ndim,
         outputfiles_basename=outputfiles_basename,
         verbose=verbose,
         resume=resume,
@@ -357,21 +308,19 @@ def run_nested_pymultinest(
     if verbose:
         print(f"[PyMultiNest] Sampling complete. Reading results...")
 
-    # Read results using Analyzer
+    # Read the output
     analyzer = pymultinest.Analyzer(
         n_params=ndim,
         outputfiles_basename=outputfiles_basename,
     )
 
-    # Get statistics
     stats = analyzer.get_stats()
 
-    # Extract evidence information
+    # Evidence
     logZ_ns = float(stats['nested sampling global log-evidence'])
     logZ_ns_err = float(stats['nested sampling global log-evidence error'])
 
-    # Importance nested sampling uses every point, not just the dead ones, and is
-    # the more accurate estimate. MultiNest only reports it when that mode is on.
+    # Importance nested sampling is the more accurate estimate, only if turned on
     logZ_ins = stats.get('nested importance sampling global log-evidence')
     if logZ_ins is None:
         logZ, logZ_err = logZ_ns, logZ_ns_err
@@ -379,15 +328,12 @@ def run_nested_pymultinest(
         logZ = float(logZ_ins)
         logZ_err = float(stats['nested importance sampling global log-evidence error'])
 
-    # Extract posterior samples (equal-weighted)
+    # Equal weight samples, columns are the parameters, -2 ln L and ln L
     posterior = analyzer.get_equal_weighted_posterior()
-    # posterior is array with shape (n_samples, ndim + 2)
-    # columns: [params..., -2*logL, logL]
-    samples = posterior[:, :ndim]  # extract parameter columns
+    samples = posterior[:, :ndim]
     n_samples = samples.shape[0]
 
-    # Kish effective sample size of the weighted posterior (<basename>.txt, first
-    # column is the sample weight); fall back to the equal-weight sample count.
+    # Effective sample size of the weights, first column of <basename>.txt
     try:
         wts = np.asarray(analyzer.get_data())[:, 0]
         wts = wts[wts > 0]
@@ -395,7 +341,7 @@ def run_nested_pymultinest(
     except Exception:  # noqa: BLE001
         ess = float(n_samples)
 
-    # Get best fit
+    # Best fit
     best_fit = analyzer.get_best_fit()
     best_logL = float(best_fit['log_likelihood'])
 
@@ -406,15 +352,15 @@ def run_nested_pymultinest(
         print(f"[PyMultiNest] Posterior samples: {n_samples}")
         print(f"[PyMultiNest] Best-fit log-likelihood: {best_logL:.3f}")
 
-    # Build evidence_info dict
+    # Evidence
     evidence_info: Dict[str, Any] = {
         "logZ": logZ,
         "logZ_err": logZ_err,
         "logZ_ns": logZ_ns,
         "logZ_ns_err": logZ_ns_err,
         "ESS": ess,
-        "H": np.nan,  # MultiNest doesn't report H directly
-        "n_like": np.nan,  # Not easily accessible from PyMultiNest
+        "H": np.nan,  # not given by MultiNest
+        "n_like": np.nan,  # not given by PyMultiNest
         "n_samples": n_samples,
         "best_logL": best_logL,
         "sampler": "pymultinest",
@@ -424,7 +370,7 @@ def run_nested_pymultinest(
         "resumed": resume,
     }
 
-    # Save stats to pickle for future reference
+    # Save the statistics
     stats_path = exp_dir / "pymultinest_stats.pkl"
     with open(stats_path, "wb") as f:
         pickle.dump(stats, f)
@@ -433,10 +379,10 @@ def run_nested_pymultinest(
     if verbose:
         print(f"[PyMultiNest] Stats saved to {stats_path}")
 
-    # Build samples_dict
+    # Samples as a dictionary
     samples_dict: Dict[str, np.ndarray] = {}
 
-    # Free parameters
+    # Sampled parameters
     for i, name in enumerate(param_names):
         samples_dict[name] = samples[:, i]
 

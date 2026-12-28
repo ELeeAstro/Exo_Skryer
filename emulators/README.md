@@ -1,7 +1,8 @@
-Emulators bundled with Exo Skryer, each with its Exo Skryer interface. This directory is a
-Python package (`emulators`), installed together with `exo_skryer`.
+# Emulators
 
-- `chemulator/`: Chemulator, a neural-network emulator of FastChem equilibrium chemistry
-  (vendored inference code, trained weights, licence and provenance README), and
-  `chem_chemulator.py`, the `physics.vert_chem: chemulator` kernel.
-- `sync_chemulator.py`: compares the bundled Chemulator with an upstream checkout.
+Emulators that come with Exo Skryer, installed together with it as the package `emulators`.
+
+| File | Content |
+|---|---|
+| `chemulator/` | Chemulator, a neural network emulator of FastChem, for `physics.vert_chem: chemulator` |
+| `sync_chemulator.py` | compares this copy of Chemulator with the original |

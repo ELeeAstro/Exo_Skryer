@@ -25,9 +25,11 @@ import seaborn as sns
 
 
 def _build_param_draws_from_posterior(posterior_ds, params_cfg) -> tuple[Dict[str, np.ndarray], int]:
+    """Samples of each parameter, fixed parameters as constant arrays."""
     if "chain" not in posterior_ds.dims or "draw" not in posterior_ds.dims:
         raise ValueError("posterior.nc must have dims ('chain', 'draw').")
 
+    # Number of samples
     n_total = int(posterior_ds.sizes["chain"]) * int(posterior_ds.sizes["draw"])
     out: Dict[str, np.ndarray] = {}
 
@@ -57,6 +59,7 @@ def _quantiles(samples: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]
 
 def main() -> None:
     ap = argparse.ArgumentParser()
+    # Options
     ap.add_argument("--config", default="retrieval_rcb_1p5D_agn.yaml")
     ap.add_argument("--posterior", default="posterior.nc")
     ap.add_argument("--output", default="bestfit_limb_spectra.png")
@@ -67,7 +70,7 @@ def main() -> None:
 
     config_path = Path(args.config).resolve()
     exp_dir = config_path.parent
-    # Run outputs: next to retrieval_config.yaml, or in <name>/ for retrieval_<name>.yaml
+    # Output folder, next to retrieval_config.yaml or <name>/ for retrieval_<name>.yaml
     out_dir = exp_dir if config_path.stem == "retrieval_config" else exp_dir / config_path.stem.removeprefix("retrieval_")
     repo_root = (exp_dir / "../..").resolve()
     if str(repo_root) not in sys.path:
@@ -76,32 +79,41 @@ def main() -> None:
     import jax
     jax.config.update("jax_enable_x64", True)
 
+    # Exo Skryer, after float64 is set
     from exo_skryer.read_yaml import read_yaml
     from exo_skryer.read_obs import read_obs_data, resolve_obs_path
     from exo_skryer.build_opacities import build_opacities, master_wavelength_cut
+    # Bandpasses
     from exo_skryer.registry_bandpass import load_bandpass_registry
     from exo_skryer.build_chem import load_nasa9_if_needed
     from exo_skryer.build_model import build_forward_model
     from exo_skryer.read_stellar import read_stellar_spectrum
 
     cfg = read_yaml(config_path)
+    # Posterior samples
     posterior_path = out_dir / args.posterior
     posterior_ds = az.from_netcdf(posterior_path).posterior
     param_draws, n_total = _build_param_draws_from_posterior(posterior_ds, getattr(cfg, "params", []))
 
+    # Data
     obs_spec = resolve_obs_path(cfg)
     obs = read_obs_data(obs_spec, base_dir=exp_dir)
     if "wl_east" not in obs or "wl_west" not in obs:
         raise ValueError("bestfit_plot.py expects separate limb observations with east/west wavelength grids.")
 
+    # Opacities, bandpasses and stellar spectrum
     build_opacities(cfg, obs, exp_dir)
     hi_wl = np.asarray(master_wavelength_cut(), dtype=float)
     load_bandpass_registry(obs, hi_wl, hi_wl)
+    # Load the chemistry data
     load_nasa9_if_needed(cfg, exp_dir)
     stellar_flux = read_stellar_spectrum(cfg, hi_wl, bool(cfg.opac.ck), base_dir=exp_dir)
+    # Forward model
     predict_fn = build_forward_model(cfg, obs, stellar_flux=stellar_flux, return_highres=True)
 
+    # Random draws
     rng = np.random.default_rng(args.seed)
+    # Number of draws
     max_samples = None if args.max_samples <= 0 else args.max_samples
     if max_samples is not None and max_samples < n_total:
         idx = np.sort(rng.choice(n_total, size=max_samples, replace=False))
@@ -109,6 +121,7 @@ def main() -> None:
         idx = np.arange(n_total)
 
     m = idx.size
+    # Spectrum of each draw
     east_binned = np.empty((m, obs["wl_east"].shape[0]), dtype=float)
     west_binned = np.empty((m, obs["wl_west"].shape[0]), dtype=float)
     east_hires = np.empty((m, hi_wl.shape[0]), dtype=float)
@@ -129,6 +142,7 @@ def main() -> None:
     if not np.all(np.isfinite(east_binned)) or not np.all(np.isfinite(west_binned)):
         raise RuntimeError("Non-finite model values encountered while evaluating posterior draws.")
 
+    # Median and 1 sigma range in percent
     east_q16, east_q50, east_q84 = _quantiles(east_binned * 100.0)
     west_q16, west_q50, west_q84 = _quantiles(west_binned * 100.0)
     east_hq16, east_hq50, east_hq84 = _quantiles(east_hires * 100.0)
@@ -157,8 +171,10 @@ def main() -> None:
     )
 
     palette = sns.color_palette("colorblind")
+    # One panel for each limb
     fig, axes = plt.subplots(2, 1, figsize=(8, 7), sharex=True)
 
+    # Data and model of each limb [%]
     panels = [
         (
             axes[0],
@@ -186,6 +202,7 @@ def main() -> None:
         ),
     ]
 
+    # Plot each limb
     for ax, title, wl, dwl, y, dy, q16, q50, q84, hq50 in panels:
         ax.plot(hi_wl, hq50, lw=1.0, alpha=0.7, label="Median (hi-res)", color=palette[4], rasterized=True)
         ax.fill_between(wl, q16, q84, alpha=0.3, color=palette[1], label=r"1$\sigma$")
@@ -210,7 +227,7 @@ def main() -> None:
         ax.grid(False)
         ax.legend()
 
-    # HD 209458b NIRCam (2.4-5.1 um): linear axis, limits from the data in both panels
+    # 2.4 to 5.1 um, linear axis
     x_lo = min(float(np.min(l.get_xdata())) for ax in axes for l in ax.get_lines() if len(l.get_xdata()))
     x_hi = max(float(np.max(l.get_xdata())) for ax in axes for l in ax.get_lines() if len(l.get_xdata()))
     pad = 0.02 * (x_hi - x_lo)
@@ -218,6 +235,7 @@ def main() -> None:
     axes[1].set_xlabel("Wavelength [µm]", fontsize=14)
     fig.tight_layout()
 
+    # Save the figure
     out_png = out_dir / args.output
     out_pdf = out_dir / (Path(args.output).stem + ".pdf")
     fig.savefig(out_png, dpi=300)

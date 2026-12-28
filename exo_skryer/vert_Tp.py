@@ -1,7 +1,4 @@
-"""
-vert_Tp.py
-==========
-"""
+"""Temperature-pressure profiles, ``(p_lev, params) -> (T_lev, T_lay)``. Pressure in dyne cm^-2, bottom first."""
 
 from __future__ import annotations
 
@@ -13,7 +10,7 @@ import jax.scipy as jsp
 
 from .data_constants import bar
 
-# ---------------- Hopf function ----------------
+# Hopf function, rational fit in log10 tau
 FIT_P = jnp.asarray([0.6162, -0.3799, 2.395, -2.041, 2.578])
 FIT_Q = jnp.asarray([-0.9799, 3.917, -3.17, 3.69])
 
@@ -33,40 +30,26 @@ __all__ = [
 
 
 def hopf_function(tau: jnp.ndarray) -> jnp.ndarray:
-    """Compute the Hopf function for radiative transfer.
-
-    This function provides a rational polynomial approximation for the Hopf
-    function, used in analytical T-P profiles.
-
-    Parameters
-    ----------
-    tau : `~jax.numpy.ndarray`
-        Optical depth (dimensionless).
-
-    Returns
-    -------
-    hopf : `~jax.numpy.ndarray`
-        Hopf function value at the given optical depth.
-    """
+    """Hopf function q(tau)."""
     tau = jnp.asarray(tau)
     tiny = jnp.finfo(tau.dtype).tiny
     tau_safe = jnp.maximum(tau, tiny)
 
     x = jnp.log10(tau_safe)
 
-    # Rational fit in x via Horner
+    # Rational fit, Horner
     p0, p1, p2, p3, p4 = FIT_P
     q0, q1, q2, q3 = FIT_Q
     num = ((((p0 * x + p1) * x + p2) * x + p3) * x + p4)
     den = ((((1.0 * x + q0) * x + q1) * x + q2) * x + q3)
     mid = num / den
 
-    # Low-tau patch (linear in tau)
+    # Linear in tau for low tau
     low = 0.577351 + (tau_safe - 0.0) * (0.588236 - 0.577351) / (0.01 - 0.0)
 
-    # High-tau patch (linear in log10(tau)) -- corrected denominator
+    # Linear in log10 tau for high tau
     x0 = jnp.log10(5.0)
-    x1 = jnp.log10(10000.0) 
+    x1 = jnp.log10(10000.0)
     high = 0.710398 + (x - x0) * (0.710446 - 0.710398) / (x1 - x0)
 
     out = jnp.where(tau_safe < 0.01, low, mid)
@@ -74,56 +57,15 @@ def hopf_function(tau: jnp.ndarray) -> jnp.ndarray:
     return out
 
 def isothermal(p_lev: jnp.ndarray, params: Dict[str, jnp.ndarray]) -> Tuple[jnp.ndarray, jnp.ndarray]:
-    """Generate an isothermal temperature profile.
-
-    Parameters
-    ----------
-    p_lev : `~jax.numpy.ndarray`, shape (nlev,)
-        Pressure at atmospheric levels.
-    params : dict[str, `~jax.numpy.ndarray`]
-        Parameter dictionary containing:
-
-        - `T_iso` : float
-            Isothermal temperature in Kelvin.
-
-    Returns
-    -------
-    T_lev : `~jax.numpy.ndarray`, shape (nlev,)
-        Temperature at levels in Kelvin.
-    T_lay : `~jax.numpy.ndarray`, shape (nlev-1,)
-        Temperature at layer midpoints in Kelvin.
-    """
+    """Isothermal profile at ``T_iso`` [K]."""
     nlev = jnp.size(p_lev)
-    # Parameter values are already JAX arrays, no need to wrap
     T_iso = params["T_iso"]
     T_lev = jnp.full((nlev,), T_iso)
     T_lay = jnp.full((nlev-1,), T_iso)
     return T_lev, T_lay
 
 def Barstow(p_lev: jnp.ndarray, params: Dict[str, jnp.ndarray]) -> Tuple[jnp.ndarray, jnp.ndarray]:
-    """Generate a Barstow et al. (2020) temperature profile.
-
-    This profile is isothermal at low pressures, follows an adiabat in the
-    middle, and becomes isothermal again at high pressures.
-
-    Parameters
-    ----------
-    p_lev : `~jax.numpy.ndarray`, shape (nlev,)
-        Pressure at atmospheric levels.
-    params : dict[str, `~jax.numpy.ndarray`]
-        Parameter dictionary containing:
-
-        - `T_strat` : float
-            Upper-atmosphere isothermal temperature in Kelvin.
-
-    Returns
-    -------
-    T_lev : `~jax.numpy.ndarray`, shape (nlev,)
-        Temperature at levels in Kelvin.
-    T_lay : `~jax.numpy.ndarray`, shape (nlev-1,)
-        Temperature at layer midpoints in Kelvin.
-    """
-    # Parameter values are already JAX arrays, no need to wrap
+    """Barstow et al. (2020) profile: isothermal at ``T_strat`` [K] above 0.1 bar, adiabat to 1 bar, isothermal below."""
     T_strat = params["T_strat"]
     kappa = 2.0 / 7.0
     p1 = 0.1 * bar
@@ -141,27 +83,21 @@ STRAT_RCB_PARAMS = ("T_strat", "T_deep", "log_10_p_strat", "log_10_p_rcb")
 def strat_rcb(p_lev: jnp.ndarray, params: Dict[str, jnp.ndarray]) -> Tuple[jnp.ndarray, jnp.ndarray]:
     """Isothermal stratosphere joined to a deep adiabat at the radiative-convective boundary (RCB).
 
-    Barstow-like, anchored at the RCB so the deep atmosphere can be shared between columns
-    (multi-D: ``T_deep``, ``log_10_p_strat``, ``log_10_p_rcb`` with ``_joint``):
-
-    - p <= p_strat: isothermal ``T_strat``;
-    - p_strat < p < p_rcb: linear in log p, ``T_strat`` -> ``T_deep``;
-    - p >= p_rcb: dry adiabat ``T_deep (p / p_rcb)^kappa``.
-
-    Linear in (T_strat, T_deep) at fixed p, so mixing two columns (two-profile field scheme)
-    equals the profile of the mixed parameters.
+    - p <= p_strat: ``T_strat``
+    - p_strat < p < p_rcb: linear in log p, from ``T_strat`` to ``T_deep``
+    - p >= p_rcb: T_deep (p / p_rcb)^kappa
 
     Parameters
     ----------
     params : dict
-        ``T_strat`` [K], ``T_deep`` [K] (temperature at the RCB), ``log_10_p_strat`` [bar],
-        ``log_10_p_rcb`` [bar] (> log_10_p_strat); optional ``kappa_ad`` (R / c_p, default 2/7).
+        ``T_strat`` [K], ``T_deep`` [K] at the RCB, ``log_10_p_strat`` [bar], ``log_10_p_rcb`` [bar], optional
+        ``kappa_ad`` (R / c_p, default 2/7).
     """
     T_strat, T_deep = params["T_strat"], params["T_deep"]
     lp1, lp2 = params["log_10_p_strat"], params["log_10_p_rcb"]
     kappa = params.get("kappa_ad", 2.0 / 7.0)
     lp = jnp.log10(jnp.maximum(p_lev / bar, 1e-300))
-    # Guard p_rcb <= p_strat: ramp becomes a step, avoids 0/0 (NaN gradients)
+    # p_rcb <= p_strat gives a step, not 0/0
     x = jnp.clip((lp - lp1) / jnp.maximum(lp2 - lp1, 1e-6), 0.0, 1.0)
     T_ramp = T_strat + x * (T_deep - T_strat)
     T_adiabat = T_deep * 10.0 ** (kappa * jnp.maximum(lp - lp2, 0.0))
@@ -170,38 +106,16 @@ def strat_rcb(p_lev: jnp.ndarray, params: Dict[str, jnp.ndarray]) -> Tuple[jnp.n
     return T_lev, T_lay
 
 def Modified_Milne(p_lev: jnp.ndarray, params: Dict[str, jnp.ndarray]) -> Tuple[jnp.ndarray, jnp.ndarray]:
-    """Generate a modified Milne temperature profile with stretched exponential transition.
-
-    This profile uses a grey optical depth model with a stretched exponential
-    transition from a skin temperature at low pressure to the standard Milne
-    profile at high pressure.
+    """Milne profile with a stretched exponential change to a skin temperature at low pressure.
 
     Parameters
     ----------
-    p_lev : `~jax.numpy.ndarray`, shape (nlev,)
-        Pressure at atmospheric levels in dyne cm⁻².
-    params : dict[str, `~jax.numpy.ndarray`]
-        Parameter dictionary containing:
-
-        - `T_int` : float
-            Internal temperature in Kelvin.
-        - `log_10_tau_ref` : float
-            Log₁₀ infrared optical depth at reference pressure (1 bar, dimensionless).
-        - `T_ratio` : float
-            Skin-to-internal temperature ratio (T_skin / T_int, dimensionless).
-        - `log_10_p_t` : float
-            Log₁₀ transition pressure in bar.
-        - `beta` : float
-            Stretching exponent for transition (0 < beta <= 1, dimensionless).
-
-    Returns
-    -------
-    T_lev : `~jax.numpy.ndarray`, shape (nlev,)
-        Temperature at levels in Kelvin.
-    T_lay : `~jax.numpy.ndarray`, shape (nlev-1,)
-        Temperature at layer midpoints in Kelvin.
+    params : dict
+        ``T_int`` [K], ``log_10_k_ir`` [cm2 g-1], ``log_10_g`` [cm s-2], ``T_ratio`` (T_skin / T_int),
+        ``log_10_p_t`` transition pressure [bar], ``beta`` stretching exponent.
     """
 
+    # Parameters
     g = 10.0**params["log_10_g"]
     T_int = params["T_int"]
     k_ir = 10.0**params["log_10_k_ir"]
@@ -209,148 +123,86 @@ def Modified_Milne(p_lev: jnp.ndarray, params: Dict[str, jnp.ndarray]) -> Tuple[
     p_t = (10.0**params["log_10_p_t"]) * bar
     beta = params["beta"]
 
+    # Optical depth
     tau_ir = k_ir / g * p_lev
 
+    # Hopf function, from its value at the top to the deep limit
     q_inf = 0.710446
     q0 = (4.0 / 3.0) * (T_ratio**4)
 
     sig = jnp.exp(-((p_lev / p_t) ** beta))
     q = q_inf + (q0 - q_inf) * sig
 
+    # T-p profile
     T_lev = (0.75 * T_int**4 * (q + tau_ir)) ** 0.25
 
     T_lay = 0.5 * (T_lev[:-1] + T_lev[1:])
     return T_lev, T_lay
 
 
-
 def Milne(p_lev: jnp.ndarray, params: Dict[str, jnp.ndarray]) -> Tuple[jnp.ndarray, jnp.ndarray]:
-    """Generate a Milne temperature profile for an internally heated atmosphere.
+    """Milne profile for internal heating only.
 
     Parameters
     ----------
-    p_lev : `~jax.numpy.ndarray`, shape (nlev,)
-        Pressure at atmospheric levels.
-    params : dict[str, `~jax.numpy.ndarray`]
-        Parameter dictionary containing:
-
-        - `log_10_g` : float
-            Log₁₀ surface gravity in cm s⁻².
-        - `T_int` : float
-            Internal temperature in Kelvin.
-        - `k_ir` : float
-            Infrared opacity in cm² g⁻¹.
-
-    Returns
-    -------
-    T_lev : `~jax.numpy.ndarray`, shape (nlev,)
-        Temperature at levels in Kelvin.
-    T_lay : `~jax.numpy.ndarray`, shape (nlev-1,)
-        Temperature at layer midpoints in Kelvin.
+    params : dict
+        ``T_int`` [K], ``log_10_k_ir`` [cm2 g-1], ``log_10_g`` [cm s-2].
     """
-    # Parameter values are already JAX arrays, no need to wrap
+    # Parameters
     g = 10.0**params["log_10_g"]
     T_int = params["T_int"]
     k_ir = 10.0**params["log_10_k_ir"]
+    # Optical depth
     tau_ir = k_ir / g * p_lev
+    # T-p profile
     T_lev = (0.75 * T_int**4 * (hopf_function(tau_ir) + tau_ir)) ** 0.25
     T_lay = 0.5 * (T_lev[:-1] + T_lev[1:])
     return T_lev, T_lay
 
 
 def Guillot(p_lev: jnp.ndarray, params: Dict[str, jnp.ndarray]) -> Tuple[jnp.ndarray, jnp.ndarray]:
-    """Generate a Guillot (2010) analytical temperature profile.
-
-    This profile combines internal heating and external irradiation using a
-    two-stream approximation with separate visible and infrared opacities.
+    """Guillot (2010) semi-grey profile.
 
     Parameters
     ----------
-    p_lev : `~jax.numpy.ndarray`, shape (nlev,)
-        Pressure at atmospheric levels.
-    params : dict[str, `~jax.numpy.ndarray`]
-        Parameter dictionary containing:
-
-        - `T_int` : float
-            Internal temperature in Kelvin.
-        - `T_eq` : float
-            Equilibrium temperature in Kelvin.
-        - `log_10_k_ir` : float
-            Log₁₀ infrared opacity in cm² g⁻¹.
-        - `log_10_gam_v` : float
-            Log₁₀ visible-to-IR opacity ratio (dimensionless).
-        - `log_10_g` : float
-            Log₁₀ surface gravity in cm s⁻².
-        - `f_hem` : float
-            Hemispheric redistribution factor (dimensionless).
-
-    Returns
-    -------
-    T_lev : `~jax.numpy.ndarray`, shape (nlev,)
-        Temperature at levels in Kelvin.
-    T_lay : `~jax.numpy.ndarray`, shape (nlev-1,)
-        Temperature at layer midpoints in Kelvin.
+    params : dict
+        ``T_int`` [K], ``T_eq`` [K], ``log_10_k_ir`` [cm2 g-1], ``log_10_gam_v`` visible / infrared opacity,
+        ``log_10_g`` [cm s-2], ``f_hem`` redistribution factor.
     """
-    # Parameter values are already JAX arrays, no need to wrap
+    # Parameters
     T_int = params["T_int"]
     T_eq = params["T_eq"]
     k_ir = 10.0**params["log_10_k_ir"]
     gam = 10.0**params["log_10_gam_v"]
     g = 10.0**params["log_10_g"]
     f = params["f_hem"]
+    # Optical depth
     tau_ir = k_ir / g * p_lev
     sqrt3 = jnp.sqrt(3.0)
+    # Internal and irradiated parts
     milne = 0.75 * T_int**4 * (2.0 / 3.0 + tau_ir)
     guillot = 0.75 * T_eq**4 * 4.0*f * (
         2.0 / 3.0
         + 1.0 / (gam * sqrt3)
         + (gam / sqrt3 - 1.0 / (gam * sqrt3)) * jnp.exp(-gam * tau_ir * sqrt3)
     )
+    # T-p profile
     T_lev = (milne + guillot) ** 0.25
     T_lay = 0.5 * (T_lev[:-1] + T_lev[1:])
     return T_lev, T_lay
 
 
 def Modified_Guillot(p_lev: jnp.ndarray, params: Dict[str, jnp.ndarray]) -> Tuple[jnp.ndarray, jnp.ndarray]:
-    """Generate a modified Guillot profile with a flexible irradiated Hopf term.
+    """Guillot (2010) profile with a pressure-dependent Hopf term for the irradiation.
 
-    This profile keeps the Guillot (2010) semi-grey structure but replaces the
-    fixed 2/3 term in the irradiation component with a stretched-exponential
-    Hopf-like transition in pressure.
+    The irradiated Hopf term goes from ``q_irr_0`` at low pressure to 2/3 at depth.
 
     Parameters
     ----------
-    p_lev : `~jax.numpy.ndarray`, shape (nlev,)
-        Pressure at atmospheric levels.
-    params : dict[str, `~jax.numpy.ndarray`]
-        Parameter dictionary containing:
-
-        - `T_int` : float
-            Internal temperature in Kelvin.
-        - `T_eq` : float
-            Equilibrium temperature in Kelvin.
-        - `log_10_k_ir` : float
-            Log10 infrared opacity in cm^2 g^-1.
-        - `log_10_gam_v` : float
-            Log10 visible-to-IR opacity ratio.
-        - `log_10_g` : float
-            Log10 surface gravity in cm s^-2.
-        - `f_hem` : float
-            Hemispheric redistribution factor.
-        - `q_irr_0` : float
-            Irradiated Hopf value at low optical depth.
-        - `log_10_p_t` : float
-            Log10 transition pressure in bar.
-        - `beta` : float
-            Stretching exponent for the Hopf transition.
-
-    Returns
-    -------
-    T_lev : `~jax.numpy.ndarray`, shape (nlev,)
-        Temperature at levels in Kelvin.
-    T_lay : `~jax.numpy.ndarray`, shape (nlev-1,)
-        Temperature at layer midpoints in Kelvin.
+    params : dict
+        As ``Guillot``, and ``q_irr_0``, ``log_10_p_t`` transition pressure [bar], ``beta`` stretching exponent.
     """
+    # Parameters
     T_int = params["T_int"]
     T_eq = params["T_eq"]
     k_ir = 10.0 ** params["log_10_k_ir"]
@@ -361,17 +213,19 @@ def Modified_Guillot(p_lev: jnp.ndarray, params: Dict[str, jnp.ndarray]) -> Tupl
     p_t = (10.0 ** params["log_10_p_t"]) * bar
     beta = params["beta"]
 
+    # Optical depth
     tau_ir = (k_ir / g) * p_lev
     sqrt3 = jnp.sqrt(3.0)
 
-    # Keep internal Hopf at the Eddington limit.
+    # Internal Hopf term in the Eddington limit
     q_int = 2.0 / 3.0
 
-    # Flexible irradiated Hopf term: q_irr -> 2/3 at depth.
+    # Irradiated Hopf term, 2/3 at depth
     q_irr_inf = 2.0/3.0
     sig = jnp.exp(-((p_lev / p_t) ** beta))
     q_irr = q_irr_inf + (q_irr_0 - q_irr_inf) * sig
 
+    # Internal and irradiated parts
     internal = 0.75 * T_int**4 * (q_int + tau_ir)
     irradiated = 0.75 * T_eq**4 * 4.0 * f * (
         q_irr
@@ -379,62 +233,43 @@ def Modified_Guillot(p_lev: jnp.ndarray, params: Dict[str, jnp.ndarray]) -> Tupl
         + (gam / sqrt3 - 1.0 / (gam * sqrt3)) * jnp.exp(-gam * tau_ir * sqrt3)
     )
 
+    # T-p profile
     T_lev = jnp.maximum(internal + irradiated, 0.0) ** 0.25
     T_lay = 0.5 * (T_lev[:-1] + T_lev[1:])
     return T_lev, T_lay
 
 
 def MandS(p_lev: jnp.ndarray, params: Dict[str, jnp.ndarray]) -> Tuple[jnp.ndarray, jnp.ndarray]:
-    """Generate a Madhusudhan & Seager (2009) three-region T-P profile.
+    """Madhusudhan & Seager (2009) three-region profile, with slopes per dex in pressure.
 
-    This profile divides the atmosphere into three regions defined by
-    pressure boundaries and slope parameters.
+    T = T0 + ((log10 P - log10 P0) / a1)^2, so a1 and a2 are those of Madhusudhan & Seager (2009) divided by ln 10.
 
     Parameters
     ----------
-    p_lev : `~jax.numpy.ndarray`, shape (nlev,)
-        Pressure at atmospheric levels.
-    params : dict[str, `~jax.numpy.ndarray`]
-        Parameter dictionary containing:
-
-        - `a1`, `a2` : float
-            Shape/slope parameters controlling the inversion strength.
-        - `log_10_P1`, `log_10_P2`, `log_10_P3` : float
-            Transition pressures in log₁₀(bar). Profile is computed in log₁₀
-            space throughout, matching the Madhusudhan & Seager (2009) convention.
-        - `T_ref` : float
-            Reference temperature at the top of the atmosphere in Kelvin.
-
-    Returns
-    -------
-    T_lev : `~jax.numpy.ndarray`, shape (nlev,)
-        Temperature at levels in Kelvin.
-    T_lay : `~jax.numpy.ndarray`, shape (nlev-1,)
-        Temperature at layer midpoints in Kelvin.
+    params : dict
+        ``a1``, ``a2`` [dex K^-1/2], ``log_10_P1``, ``log_10_P2``, ``log_10_P3`` [bar], ``T_ref`` [K] at the top.
     """
     p_lev = jnp.asarray(p_lev)
 
     a1     = params["a1"]
     a2     = params["a2"]
-    log_P1 = params["log_10_P1"]   # log10(bar), no unit conversion needed
+    log_P1 = params["log_10_P1"]  # log10(bar)
     log_P2 = params["log_10_P2"]
     log_P3 = params["log_10_P3"]
     T0     = params["T_ref"]
 
-    # Work entirely in log10(bar) space
     log_P  = jnp.log10(p_lev / bar)
-    log_P0 = jnp.min(log_P)        # TOA
+    log_P0 = jnp.min(log_P)  # top of the atmosphere
 
     def inv_sq(lp, lp_ref, a):
         a_safe = jnp.where(jnp.abs(a) > 1e-12, a, 1e-12)
         return ((lp - lp_ref) / a_safe) ** 2
 
-    # Continuity
+    # Continuity at the boundaries
     T1 = T0 + inv_sq(log_P1, log_P0, a1)
     T2 = T1 - inv_sq(log_P1, log_P2, a2)
     T3 = T2 + inv_sq(log_P3, log_P2, a2)
 
-    # Piecewise inversion T(P)
     T_reg1 = T0 + inv_sq(log_P, log_P0, a1)   # P0 < P <= P1
     T_reg2 = T2 + inv_sq(log_P, log_P2,  a2)  # P1 < P <= P3
 
@@ -446,30 +281,15 @@ def MandS(p_lev: jnp.ndarray, params: Dict[str, jnp.ndarray]) -> Tuple[jnp.ndarr
     return T_lev, T_lay
 
 def Line(p_lev: jnp.ndarray,params: Dict[str, jnp.ndarray],) -> Tuple[jnp.ndarray, jnp.ndarray]:
-    """Line et al. (2013) (two visible channels) analytic T(p) profile.
+    """Line et al. (2013) profile with two visible channels.
 
     Parameters
     ----------
-    p_lev : jnp.ndarray, shape (nlev,)
-        Pressure at atmospheric levels.
-    params : dict[str, jnp.ndarray]
-        Expected keys (all scalar JAX arrays):
-        - "T_int" : internal temperature [K]
-        - "T_eq"  : equilibrium temperature [K]
-        - "f_hem" : redistribution factor
-        - "log_10_k_ir" : log10 thermal/IR opacity [cm^2 g^-1]
-        - "log_10_g"    : log10 gravity [cm s^-2]
-        - "log_10_gam_v1": log10(γ1) visible/thermal opacity ratio (channel 1)
-        - "log_10_gam_v2": log10(γ2) visible/thermal opacity ratio (channel 2)
-        - "alpha" : partition between visible channels, α in [0, 1]
-
-    Returns
-    -------
-    T_lev : jnp.ndarray, shape (nlev,)
-        Temperature at levels [K]
-    T_lay : jnp.ndarray, shape (nlev-1,)
-        Temperature at layer midpoints [K]
+    params : dict
+        ``T_int`` [K], ``T_eq`` [K], ``f_hem`` redistribution factor, ``log_10_k_ir`` [cm2 g-1], ``log_10_g`` [cm s-2],
+        ``log_10_gam_v1`` and ``log_10_gam_v2`` visible / infrared opacity, ``alpha`` share of the second channel.
     """
+    # Parameters
     T_int = params["T_int"]
     T_eq = params["T_eq"]
     f = params["f_hem"]
@@ -481,13 +301,15 @@ def Line(p_lev: jnp.ndarray,params: Dict[str, jnp.ndarray],) -> Tuple[jnp.ndarra
     gam2 = 10.0 ** params["log_10_gam_v2"]
     alpha = params["alpha"]
 
+    # Optical depth
     tau = (k_ir / g) * p_lev
 
     T_irr4 = (4.0 * f) * (T_eq**4)
 
     def xi_gamma(tau_: jnp.ndarray, gamma: jnp.ndarray) -> jnp.ndarray:
+        """Absorption term of one visible band."""
         x = gamma * tau_
-        # E2(x) = exponential integral of order 2
+        # Exponential integral E2
         E2 = jsp.special.expn(2, x)
 
         term0 = 2.0 / 3.0
@@ -495,7 +317,7 @@ def Line(p_lev: jnp.ndarray,params: Dict[str, jnp.ndarray],) -> Tuple[jnp.ndarra
         term2 = (2.0 * gamma / 3.0) * (1.0 - (tau_**2) / 2.0) * E2
         return term0 + term1 + term2
 
-    # Eq. (13)
+    # Line et al. (2013), Eq. 13
     T4 = (3.0 * T_int**4 / 4.0) * (2.0 / 3.0 + tau)
     T4 += (3.0 * T_irr4 / 4.0) * (1.0 - alpha) * xi_gamma(tau, gam1)
     T4 += (3.0 * T_irr4 / 4.0) * alpha * xi_gamma(tau, gam2)
@@ -504,46 +326,20 @@ def Line(p_lev: jnp.ndarray,params: Dict[str, jnp.ndarray],) -> Tuple[jnp.ndarra
     T_lay = 0.5 * (T_lev[:-1] + T_lev[1:])
     return T_lev, T_lay
 
-# Half-width (in log10 R) of the band around the grey limit R = 1 that is bridged
-# with a cubic Hermite: there gamma_1 = gamma_2 = gamma_P = 1 and the closed form is 0/0.
+# Half-width in log10 R around the grey limit R = 1, where the closed form is 0/0
 _PF_GREY_DELTA = 1.0e-3
 
 
 def picket_fence(p_lev: jnp.ndarray, params: Dict[str, jnp.ndarray]) -> Tuple[jnp.ndarray, jnp.ndarray]:
-    """Generate a Parmentier & Guillot (2014,2015) picket fence T-P profile.
+    """Picket fence profile (Parmentier & Guillot 2014; Parmentier et al. 2015).
 
-    This profile uses a picket fence approximation for radiative transfer,
-    treating opacity as a combination of discrete spectral bins.
-
-    The closed form is singular (0/0) in the grey limit R = 1, and loses
-    precision just around it. For ``|log_10_R| < 1e-3`` the profile is
-    bridged by a cubic Hermite matching value and slope at ``log_10_R = +-1e-3``, which keeps
-    the value and its gradient finite (the change in T is far below a kelvin).
+    Close to the grey limit R = 1, where the closed form is 0/0, a cubic Hermite in log10 R joins the two sides.
 
     Parameters
     ----------
-    p_lev : `~jax.numpy.ndarray`, shape (nlev,)
-        Pressure at atmospheric levels.
-    params : dict[str, `~jax.numpy.ndarray`]
-        Parameter dictionary containing:
-
-        - `T_int`, `T_eq` : float
-            Internal and equilibrium temperatures in Kelvin.
-        - `log_10_k_ir`, `log_10_gam_v` : float
-            Log₁₀ infrared opacity (cm² g⁻¹) and log₁₀ visible-to-IR ratio.
-        - `log_10_R`, `Beta` : float
-            Picket-fence parameters (dimensionless).
-        - `log_10_g` : float
-            Log₁₀ surface gravity in cm s⁻².
-        - `f_hem` : float
-            Hemispheric redistribution factor (dimensionless).
-
-    Returns
-    -------
-    T_lev : `~jax.numpy.ndarray`, shape (nlev,)
-        Temperature at levels in Kelvin.
-    T_lay : `~jax.numpy.ndarray`, shape (nlev-1,)
-        Temperature at layer midpoints in Kelvin.
+    params : dict
+        ``T_int`` [K], ``T_eq`` [K], ``log_10_k_ir`` [cm2 g-1], ``log_10_gam_v`` visible / infrared opacity,
+        ``log_10_R``, ``Beta``, ``log_10_g`` [cm s-2], ``f_hem`` redistribution factor.
     """
 
     x = jnp.asarray(params["log_10_R"])
@@ -551,19 +347,20 @@ def picket_fence(p_lev: jnp.ndarray, params: Dict[str, jnp.ndarray]) -> Tuple[jn
     near_grey = jnp.abs(x) < delta
     T_far = _picket_fence_T_lev(p_lev, params, jnp.where(near_grey, delta, x))
 
-    # Cubic Hermite bridge across the band, matching value and slope at both
-    # edges so the profile stays C1 in log_10_R.
+    # Cubic Hermite with the value and slope at both edges
     def _T_and_slope(x0):
         x0 = jnp.asarray(x0, dtype=x.dtype)
         return jax.jvp(lambda xx: _picket_fence_T_lev(p_lev, params, xx), (x0,), (jnp.ones_like(x0),))
 
     T_lo, dT_lo = _T_and_slope(-delta)
     T_hi, dT_hi = _T_and_slope(delta)
+    # Cubic Hermite polynomial between them
     h = 2.0 * delta
     t = jnp.clip((x + delta) / h, 0.0, 1.0)
     t2, t3 = t * t, t * t * t
     T_bridge = ((2.0 * t3 - 3.0 * t2 + 1.0) * T_lo + (t3 - 2.0 * t2 + t) * h * dT_lo
                 + (-2.0 * t3 + 3.0 * t2) * T_hi + (t3 - t2) * h * dT_hi)
+    # Use it only near the grey limit
     T_lev = jnp.where(near_grey, T_bridge, T_far)
 
     T_lay = 0.5 * (T_lev[:-1] + T_lev[1:])
@@ -571,7 +368,8 @@ def picket_fence(p_lev: jnp.ndarray, params: Dict[str, jnp.ndarray]) -> Tuple[jn
 
 
 def _picket_fence_T_lev(p_lev: jnp.ndarray, params: Dict[str, jnp.ndarray], log_10_R) -> jnp.ndarray:
-    """Picket-fence level temperatures for a given log10 R (eqs 76-81)."""
+    """Picket fence T_lev for a given log10 R (Parmentier & Guillot 2014, Eqs. 76-81)."""
+    # Parameters
     T_int = params["T_int"]
     T_eq = params["T_eq"]
     k_ir = 10.0**params["log_10_k_ir"]
@@ -581,24 +379,29 @@ def _picket_fence_T_lev(p_lev: jnp.ndarray, params: Dict[str, jnp.ndarray], log_
     g = 10.0**params["log_10_g"]
     f = params["f_hem"]
 
+    # Optical depth
     tau_ir = k_ir / g * p_lev
 
     mu = 1.0/jnp.sqrt(3.0)
 
-    gv = gam_v / mu 
+    gv = gam_v / mu
 
+    # Ratios of the two opacities to the Rosseland mean
     s = B + R - B * R
-    gam_p = s + s / R - (s * s) / R     
-    gam_1 = s                              
-    gam_2 = s / R                             
+    gam_p = s + s / R - (s * s) / R
+    gam_1 = s
+    gam_2 = s / R
 
+    # Optical depth where the two bands become coupled
     tau_lim = (jnp.sqrt(R) * jnp.sqrt(B * (1.0 - B) * (R - 1.0) ** 2 + R)) / (jnp.sqrt(3.0) * s ** 2)
 
+    # Logarithmic terms
     At1 = gam_1**2 * jnp.log(1.0 + 1.0 / (tau_lim * gam_1))
     At2 = gam_2**2 * jnp.log(1.0 + 1.0 / (tau_lim * gam_2))
     Av1 = gam_1**2 * jnp.log(1.0 + gv / gam_1)
     Av2 = gam_2**2 * jnp.log(1.0 + gv / gam_2)
 
+    # Coefficients a and b
     a0 = 1.0 / gam_1 + 1.0 / gam_2
 
     a1 = -(1.0 / (3.0 * tau_lim**2)) * (
@@ -607,6 +410,7 @@ def _picket_fence_T_lev(p_lev: jnp.ndarray, params: Dict[str, jnp.ndarray], log_
         - (At1 + At2) * tau_lim**2
     )
 
+    # Coefficients a2 and a3, from the visible heating
     den_v = (1.0 - (gv**2) * (tau_lim**2))
 
     num_a2 = (
@@ -623,6 +427,7 @@ def _picket_fence_T_lev(p_lev: jnp.ndarray, params: Dict[str, jnp.ndarray], log_
         * (Av2 + Av1)
     ) / (gam_p * gv**3 * den_v)
 
+    # Coefficients b
     term_b0 = (
         (gam_1 * gam_2 / (gam_1 - gam_2)) * (At1 - At2) / 3.0
         - (gam_1 * gam_2) ** 2 / jnp.sqrt(3.0 * gam_p)
@@ -643,7 +448,7 @@ def _picket_fence_T_lev(p_lev: jnp.ndarray, params: Dict[str, jnp.ndarray], log_
 
     b3 = (Av2 - Av1) / (gv * (gam_1 - gam_2))
 
-    # ---------- A..E (eqs 77-81) ----------
+    # Eqs. 77-81
     A_pf = (a0 + a1 * b0) / 3.0
     B_pf = -(1.0 / 3.0) * ((gam_1 * gam_2) ** 2 / gam_p) * b0
     C_pf = -(1.0 / 3.0) * (b0 * b1 * (1.0 + b2 + b3) * a1 + a2 + a3)
@@ -652,7 +457,7 @@ def _picket_fence_T_lev(p_lev: jnp.ndarray, params: Dict[str, jnp.ndarray], log_
         (3.0 - (gv / gam_1) ** 2) * (3.0 - (gv / gam_2) ** 2)
     ) / (9.0 * gv * ((gv * tau_lim) ** 2 - 1.0))
 
-    # ---------- Temperature profile (eq 76): returns T^4 ----------
+    # Eq. 76
     T_lev = (3.0 * T_int**4 / 4.0) * (tau_ir + A_pf + B_pf * jnp.exp(-tau_ir / tau_lim)) \
         + (3.0 * T_eq**4 / 4.0) * 4.0*f * (C_pf + D_pf * jnp.exp(-tau_ir / tau_lim) + E_pf * jnp.exp(-gv * tau_ir))
     return T_lev**0.25

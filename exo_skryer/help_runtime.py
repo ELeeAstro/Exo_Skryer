@@ -1,9 +1,4 @@
-"""Runtime environment configuration.
-
-This module intentionally does not import JAX. The environment must be set
-before JAX (and therefore NumPyro) is imported so that the requested backend
-and devices are discovered correctly.
-"""
+"""Set the runtime environment (platform, devices, threads). Must run before JAX is imported."""
 
 import os
 
@@ -11,7 +6,7 @@ __all__ = ["apply_runtime_env", "normalize_runtime_platform"]
 
 
 _PLATFORM_ALIASES = {
-    "gpu": "cuda",  # Backwards compatibility with existing configurations.
+    "gpu": "cuda",  # old name
     "amd": "rocm",
     "hip": "rocm",
 }
@@ -19,7 +14,7 @@ _SUPPORTED_PLATFORMS = frozenset(("cpu", "cuda", "rocm"))
 
 
 def normalize_runtime_platform(platform):
-    """Return the JAX backend name for a configured runtime platform."""
+    """JAX platform name of runtime.platform."""
     normalized = str(platform or "cpu").strip().lower()
     normalized = _PLATFORM_ALIASES.get(normalized, normalized)
     if normalized not in _SUPPORTED_PLATFORMS:
@@ -31,12 +26,12 @@ def normalize_runtime_platform(platform):
 
 
 def _append_env_flags(name, flags):
-    """Append flags without discarding flags supplied by the user."""
+    """Add flags to an environment variable, keeping the ones already set."""
     current = os.environ.get(name, "").strip()
     os.environ[name] = " ".join(part for part in (current, flags) if part)
 
 
-# Launcher variables giving a process's rank among those on the same node.
+# Rank of the process on its node, set by the MPI or Slurm launcher
 _LOCAL_RANK_VARS = (
     "OMPI_COMM_WORLD_LOCAL_RANK",
     "MPI_LOCALRANKID",
@@ -47,14 +42,12 @@ _LOCAL_RANK_VARS = (
 
 
 def _limit_cpu_threads(threads):
-    """Restrict this process to ``threads`` CPU cores.
+    """Limit the process to a number of CPU cores (Linux only).
 
-    XLA has no flag for its CPU thread count, but it sizes its thread pool
-    from the cores the process may run on, so CPU affinity is the supported
-    limit. Processes sharing a node (MPI/Slurm) take consecutive blocks of
-    cores by local rank so they do not pile onto the same cores. Affinity is
-    Linux-only; elsewhere JAX uses every core.
+    XLA has no thread flag, it uses the cores the process is allowed to run on. Processes on the same node take
+    different cores.
     """
+    # Only on Linux
     if threads < 1:
         raise ValueError(f"runtime.threads must be >= 1, got {threads}")
     if not hasattr(os, "sched_setaffinity"):
@@ -63,9 +56,11 @@ def _limit_cpu_threads(threads):
             "JAX will use all available cores."
         )
         return
+    # Cores that this process can use
     allowed = sorted(os.sched_getaffinity(0))
     if threads >= len(allowed):
         return
+    # Different cores for each task on a node
     local_rank = next(
         (int(os.environ[v]) for v in _LOCAL_RANK_VARS if os.environ.get(v, "").isdigit()),
         0,
@@ -76,30 +71,25 @@ def _limit_cpu_threads(threads):
 
 
 def apply_runtime_env(rc):
-    """Apply runtime settings before importing JAX or NumPyro.
+    """Set the environment from the runtime config. Must run before JAX is imported.
 
-    ``rc`` may be the complete configuration object (with a ``runtime``
-    attribute) or the runtime namespace itself. Supported settings are::
+    Options::
 
-      runtime:
-        platform: cpu | gpu | cuda | rocm
-        cuda_visible_devices: "0" or "0,1"
-        rocm_visible_devices: "0" or "0,1"
-        preallocate: true/false
-        mem_fraction: 0.75
-        threads: 4
-        jax_threads: 4
-        blackjax_threads: 4
-        numpyro_threads: 4
-        numpyro_platform: cpu | gpu
-
-    ``gpu`` remains an alias for ``cuda`` for backwards compatibility. AMD
-    GPUs and APUs must explicitly select ``rocm``.
+        runtime:
+          platform: cpu | cuda | rocm    # gpu is the same as cuda
+          cuda_visible_devices: "0,1"
+          rocm_visible_devices: "0,1"
+          preallocate: true | false      # GPU memory
+          mem_fraction: 0.75             # GPU memory fraction
+          threads: 4                     # CPU cores
+          blackjax_threads: 4            # CPU devices
+          numpyro_threads: 4             # CPU devices
+          numpyro_platform: cpu | cuda | rocm
 
     Returns
     -------
     int or None
-        The optional NumPyro host-device count hint.
+        Number of NumPyro host devices.
     """
     rt = getattr(rc, "runtime", rc)
     if rt is None:
@@ -107,10 +97,10 @@ def apply_runtime_env(rc):
 
     platform = normalize_runtime_platform(getattr(rt, "platform", "cpu"))
     os.environ["JAX_PLATFORMS"] = platform
-    # The deprecated setting takes precedence over JAX_PLATFORMS in current
-    # JAX releases.
+    # JAX_PLATFORM_NAME would override JAX_PLATFORMS
     os.environ.pop("JAX_PLATFORM_NAME", None)
 
+    # CUDA settings
     if platform == "cuda":
         visible = getattr(rt, "cuda_visible_devices", None)
         if visible is not None and str(visible) != "":
@@ -126,20 +116,18 @@ def apply_runtime_env(rc):
             "--xla_gpu_enable_highest_priority_async_stream=true "
             "--xla_gpu_deterministic_ops=true",
         )
-        # Capture short kernel sequences into CUDA graphs (XLA's default threshold is
-        # conservative), cutting launch overhead from the forward model's small kernels
-        # and sequential RT/altitude/search loops. Added only if the user has not set it.
+        # Put short kernel sequences into CUDA graphs, less launch overhead
         if "--xla_gpu_graph_min_graph_size" not in os.environ.get("XLA_FLAGS", ""):
             _append_env_flags("XLA_FLAGS", "--xla_gpu_graph_min_graph_size=2")
     elif platform == "rocm":
         visible = getattr(rt, "rocm_visible_devices", None)
         if visible is not None and str(visible) != "":
-            # AMD recommends ROCR_VISIBLE_DEVICES for isolation on Linux.
+            # ROCR_VISIBLE_DEVICES is the AMD recommendation for Linux
             os.environ["ROCR_VISIBLE_DEVICES"] = str(visible)
     else:
-        # Avoid accelerator probing and expose configured CPU parallelism.
+        # Do not look for GPUs
         os.environ["CUDA_VISIBLE_DEVICES"] = ""
-        # jax_threads is a legacy alias for threads.
+        # jax_threads is the old name of threads
         threads = getattr(rt, "threads", None)
         if threads is None:
             threads = getattr(rt, "jax_threads", None)
@@ -147,7 +135,7 @@ def apply_runtime_env(rc):
             _limit_cpu_threads(int(threads))
 
     if platform in ("cuda", "rocm"):
-        # Default false (set in __init__.py); runtime.preallocate overrides it, a user-exported env var wins
+        # An exported environment variable takes priority over runtime.preallocate
         from . import PREALLOCATE_ENV_FROM_USER
         want = "true" if bool(getattr(rt, "preallocate", False) or False) else "false"
         if not PREALLOCATE_ENV_FROM_USER:
@@ -162,14 +150,12 @@ def apply_runtime_env(rc):
         mem_fraction = getattr(rt, "mem_fraction", 0.75)
         os.environ.setdefault("XLA_PYTHON_CLIENT_MEM_FRACTION", str(mem_fraction))
 
-    # JAX_PLATFORM_NAME (what numpyro.set_platform used) no longer exists in
-    # JAX, so an explicit NumPyro platform overrides JAX_PLATFORMS instead.
+    # NumPyro platform replaces JAX_PLATFORMS
     np_platform = getattr(rt, "numpyro_platform", None)
     if np_platform:
         os.environ["JAX_PLATFORMS"] = normalize_runtime_platform(np_platform)
 
-    # The adding-doubling emission solver spreads its wavelengths over CPU devices
-    # (RT_em_solvers.make_adding_doubling_solver); give it one per thread unless a device count is already set.
+    # Adding-doubling splits the wavelengths over CPU devices, one per thread
     phys = getattr(rc, "physics", None)
     em_scheme = str(getattr(phys, "em_scheme", "") or "").lower()
     if (platform == "cpu" and em_scheme in ("adding_doubling", "ad")
@@ -178,6 +164,7 @@ def apply_runtime_env(rc):
         n_dev = getattr(rt, "threads", None) or getattr(rt, "jax_threads", None) or os.cpu_count() or 1
         _append_env_flags("XLA_FLAGS", f"--xla_force_host_platform_device_count={int(n_dev)}")
 
+    # Threads of blackjax and NumPyro
     blackjax_threads = getattr(rt, "blackjax_threads", None)
     if blackjax_threads is not None:
         _append_env_flags(

@@ -1,11 +1,9 @@
-# AMD GPU (ROCm 10.2) conda environment for Exo_Skryer, Linux x86-64.
-#   Make a ROCm 10.2 toolchain available first (with environment modules, e.g. `module load gcc rocm/10.2`;
-#   batch jobs need the same), then:
+# Conda environment, AMD GPU (ROCm 10.2), Linux x86-64
+# Load ROCm 10.2 first, also in batch jobs, e.g. module load gcc rocm/10.2
 #   conda env create -f environment_rocm.yml
 #   conda activate exo_skryer_rocm
 #
-# Same conda-forge base as environment.yml, plus the `rocm` extra of pyproject.toml: JAX with AMD's jax-rocm10 plugin
-# for a system ROCm 10.2, from AMD's wheel index.
+# Same as environment.yml, with the rocm extra: JAX and the jax-rocm10 plugin from AMD
 name: exo_skryer_rocm
 channels:
   - conda-forge
@@ -25,9 +23,9 @@ dependencies:
   - dynesty
   - ultranest
   - nautilus-sampler
-  # The compiled library PyMultiNest loads at runtime; pip cannot provide it.
+  # MultiNest library, not available with pip
   - multinest
-  # pocoMC and nessai need PyTorch: take both from conda-forge so PyTorch shares OpenMP with NumPy.
+  # pocoMC and nessai need PyTorch, from conda-forge so that it uses the same OpenMP as NumPy
   - pytorch
   - nessai
   - pip:

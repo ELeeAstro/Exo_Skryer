@@ -45,17 +45,14 @@ gpu = [
     "jax[cuda13]",
 ]
 rocm = [
-    # AMD GPUs with a system ROCm 10.2: AMD's jax-rocm10 plugin built for exactly ROCm 10.2.0, with
-    # the matching jax / jaxlib. The plugin and PJRT wheels are on AMD's index, so pip needs
-    #   --extra-index-url https://stable.repo.amd.com/rocm/whl-next/
-    # (pixi and environment_rocm.yml add it themselves).
+    # AMD GPU, needs ROCm 10.2. The plugin is on the AMD index:
+    # --extra-index-url https://stable.repo.amd.com/rocm/whl-next/
     "jax==0.11.2",
     "jaxlib==0.11.2",
     "jax-rocm10-plugin==0.11.2+rocm10.2.0",
     "jax-rocm10-pjrt==0.11.2+rocm10.2.0",
 ]
 atmodeller = [
-    # 2.x API, used by vert_chem.load_atmodeller_cache
     "atmodeller>=2.1,<3",
 ]
 test = [
@@ -89,10 +86,8 @@ build-backend = "setuptools.build_meta"
 channels = ["conda-forge"]
 platforms = ["osx-arm64", "linux-64"]
 
-# Compiled, JAX-independent libraries come from conda-forge. JAX and everything
-# that depends on it (numpyro, jaxns, distrax, optimistix, ...) is resolved from
-# PyPI via the project dependencies so the latest JAX releases are used and no
-# conda-forge jax is pulled in alongside the PyPI one.
+# Compiled libraries are from conda-forge. JAX and the packages that need it are from PyPI, do not mix it with JAX
+# from conda-forge
 [tool.pixi.dependencies]
 python = "3.14.*"
 numpy = "*"
@@ -108,21 +103,20 @@ corner = "*"
 dynesty = "*"
 ultranest = "*"
 nautilus-sampler = "*"
-# The compiled library PyMultiNest loads at runtime; pip cannot provide it.
+# MultiNest library, not available with pip
 multinest = "*"
-# pocoMC and nessai need PyTorch: take it (and nessai) from conda-forge rather than the
-# PyPI wheels so it shares the OpenMP runtime with NumPy.
+# pocoMC and nessai need PyTorch, from conda-forge so that it uses the same OpenMP as NumPy
 pytorch = "*"
 nessai = "*"
 
 [tool.pixi.pypi-dependencies]
 exo_skryer = { path = ".", editable = true }
 
-# NVIDIA: jax[cuda13] wheels bundle the CUDA runtime; only the driver is needed.
+# NVIDIA GPU, only the driver is needed
 [tool.pixi.feature.gpu]
 platforms = ["linux-64"]
 
-# AMD: the rocm extra (AMD's jax-rocm10 plugin for a system ROCm 10.2), from AMD's wheel index.
+# AMD GPU, needs ROCm 10.2
 [tool.pixi.feature.rocm]
 platforms = ["linux-64"]
 activation = { env = { LLVM_PATH = "/opt/rocm/llvm" } }
@@ -130,7 +124,7 @@ activation = { env = { LLVM_PATH = "/opt/rocm/llvm" } }
 [tool.pixi.feature.rocm.pypi-options]
 extra-index-urls = ["https://stable.repo.amd.com/rocm/whl-next/"]
 
-# Every environment uses Python 3.14 (set in [tool.pixi.dependencies]); the test tools are part of default.
+# All environments use Python 3.14
 [tool.pixi.environments]
 default = ["atmodeller", "test"]
 cuda = ["gpu", "atmodeller"]
@@ -152,11 +146,10 @@ zip-safe = false
 include-package-data = true
 
 [tool.setuptools.packages.find]
-# Only the code packages: without this every top-level directory (experiments/, opac_data/, ...) becomes a
-# namespace package and is copied into the wheel.
+# Only these packages, otherwise every folder is installed
 include = ["exo_skryer*", "emulators*"]
 
-# Data shipped inside the package (bundled emulator weights and their licence).
+# Files in the packages
 [tool.setuptools.package-data]
 "emulators.chemulator" = ["models/*.npz", "LICENSE", "README.md"]
 
@@ -190,17 +183,11 @@ omit = [
 
 [tool.coverage.report]
 exclude_lines = [
-  # Have to re-enable the standard pragma
   "pragma: no cover",
-  # Don't complain about packages we have installed
   "except ImportError",
-  # Don't complain if tests don't hit assertions
   "raise AssertionError",
   "raise NotImplementedError",
-  # Don't complain about script hooks
   "def main(.*):",
-  # Ignore branches that don't pertain to this version of Python
   "pragma: py{ignore_python_version}",
-  # Don't complain about IPython completion helper
   "def _ipython_key_completions_",
 ]

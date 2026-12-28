@@ -1,12 +1,10 @@
 data:
-
   obs: None
   obs_east: None
   obs_west: None
   stellar: None
 
 physics:
-
   nlay: 99
 
   vert_Tp: Guillot
@@ -29,7 +27,6 @@ physics:
   refraction: None
 
 opac:
-
   wl_master: ../../opac_data/ck/wl_ck_R250.txt
   full_grid: True
   ck: True
@@ -50,31 +47,30 @@ opac:
   cloud: None
 
 params:
-
-  # System parameters
+  # System
   - { name: R_s,          dist: delta, value: 1.0,   transform: identity, init: 1.0 }
   - { name: p_bot,        dist: delta, value: 1000.0, transform: identity, init: 1000.0 }
   - { name: p_top,        dist: delta, value: 1e-8,   transform: identity, init: 1e-8 }
   - { name: log_10_p_ref, dist: delta, value: 1.0,    transform: identity, init: 1.0 }
 
-  # Planet parameters
+  # Planet
   - { name: log_10_g, dist: delta, value: 3.0, transform: identity, init: 3.0 }
   - { name: R_p,      dist: delta, value: 1.0, transform: identity, init: 1.0 }
 
-  # Guillot T-P profile parameters
+  # T-p profile (guillot)
   - { name: T_eq,        dist: delta, value: 1000.0,  transform: identity, init: 1000.0 }
   - { name: T_int,       dist: delta, value: 100.0,  transform: identity, init: 100.0 }
   - { name: log_10_k_ir, dist: delta, value: -2.0,   transform: identity, init: -2.0 }
   - { name: log_10_gam_v, dist: delta, value: -1.0,  transform: identity, init: -1.0 }
   - { name: f_hem,       dist: delta, value: 0.25,   transform: identity, init: 0.25 }
 
-  # Gas abundances (log10 VMR)
+  # Chemistry (log10 VMR)
   - { name: log_10_f_H2O, dist: delta, value: -3.5, transform: identity, init: -3.5 }
   - { name: log_10_f_CO2, dist: delta, value: -7.0, transform: identity, init: -7.0 }
   - { name: log_10_f_CO,  dist: delta, value: -3.0, transform: identity, init: -3.0 }
   - { name: log_10_f_CH4, dist: delta, value: -6.0, transform: identity, init: -6.0 }
 
-  # Cloud parameters (exponential decay + F18)
+  # Clouds (f_sed profile, f18 opacity)
   - { name: log_10_q_c,        dist: delta, value: -6.0, transform: identity, init: -6.0 }
   - { name: log_10_p_base,     dist: delta, value: 0.0,  transform: identity, init: 0.0 }
   - { name: log_10_cld_r,      dist: delta, value: -1.0, transform: identity, init: -1.0 }
@@ -86,6 +82,6 @@ params:
   - { name: cld_sigma,         dist: delta, value: 1.0,  transform: identity, init: 1.0 }
 
 runtime:
-  platform: cpu                 # cpu | cuda | rocm (GPU: pixi run -e cuda / -e rocm)
+  platform: cpu  # cpu | cuda | rocm
   cuda_visible_devices: 0
   threads: 1

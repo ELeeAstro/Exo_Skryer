@@ -1,11 +1,4 @@
-"""
-sampler_pocomc_SMC.py
-=====================
-
-pocoMC preconditioned Monte Carlo driver. pocoMC needs PyTorch; use the pixi
-``pocomc`` environment or ``pip install pocomc``. The likelihood is evaluated
-in batches, so all active particles reach the forward model together.
-"""
+"""pocoMC preconditioned Monte Carlo (tempered SMC with normalising flows). Needs the pixi ``pocomc`` environment."""
 
 from __future__ import annotations
 from pathlib import Path
@@ -27,9 +20,8 @@ __all__ = [
     "run_smc_pocomc",
 ]
 
-# pocoMC pickles the likelihood into its state files, but the forward-model
-# closure cannot be pickled. State files store _likelihood by name, and
-# run_smc_pocomc() points it at the model rebuilt in the current process.
+# pocoMC saves the likelihood in its state files, but the forward model cannot be pickled. The file stores _likelihood
+# by name, set to the likelihood of this run by run_smc_pocomc
 _active_likelihood = None
 
 
@@ -48,14 +40,13 @@ def run_smc_pocomc(
     fm,
     exp_dir: Path,
 ) -> Tuple[Dict[str, np.ndarray], Dict[str, Any]]:
-    """
-    Run pocoMC and return (samples_dict, evidence_info).
-    """
+    """Run pocoMC, returns the samples and the evidence."""
     global _active_likelihood
 
     if not POCOMC_AVAILABLE:
         raise ImportError("pocomc is not installed. Run pixi install or: pip install pocomc")
 
+    # Settings
     pcfg = getattr(cfg.sampling, "pocomc", None)
     if pcfg is None:
         raise ValueError("Missing cfg.sampling.pocomc configuration.")
@@ -64,7 +55,7 @@ def run_smc_pocomc(
     n_active = int(getattr(pcfg, "n_active", 256))
     n_total = int(getattr(pcfg, "n_total", 4096))
     n_evidence = int(getattr(pcfg, "n_evidence", 4096))
-    # Absent = 32; an explicit null means n_active.
+    # null is n_active
     batch_size = int(getattr(pcfg, "batch_size", 32) or n_active)
     posterior_samples = int(getattr(pcfg, "posterior_samples", 5000))
     seed = int(getattr(pcfg, "seed", 42))
@@ -73,17 +64,21 @@ def run_smc_pocomc(
     pytorch_threads = int(getattr(pcfg, "pytorch_threads", 1))
     progress = bool(getattr(pcfg, "progress", False))
 
+    # Output folder
     output = Path(getattr(pcfg, "output", "pocomc_run"))
     if not output.is_absolute():
         output = exp_dir / output
     output.mkdir(parents=True, exist_ok=True)
 
+    # Prior and likelihood
     target = build_target(cfg, obs, fm)
     loglik = batched(target.loglik_u, batch_size, target.runtime)
     _active_likelihood = lambda theta: loglik(target.theta_to_u(theta))
 
+    # State to resume from
     state_path = _latest_state(output) if resume else None
 
+    # Print the settings
     print(f"[pocomc] Running preconditioned Monte Carlo...")
     print(f"[pocomc] Free parameters: {len(target.names)}")
     print(f"[pocomc] Parameter names: {target.names}")
@@ -94,6 +89,7 @@ def run_smc_pocomc(
     print(f"[pocomc] output: {output}")
     print(f"[pocomc] resuming from: {state_path}")
 
+    # Run
     sampler = pocomc.Sampler(
         pocomc.Prior(target.priors),
         _likelihood,
@@ -112,15 +108,18 @@ def run_smc_pocomc(
         save_every=None if save_every is None else int(save_every),
     )
 
+    # Weights and ESS
     theta, log_w, _, _ = sampler.posterior(return_logw=True)
     weights = np.exp(log_w - np.max(log_w))
     weights /= weights.sum()
     ess = float(1.0 / np.sum(weights**2))
 
+    # Draw the posterior samples
     rng = np.random.default_rng(seed + 1)
     theta = theta[rng.choice(weights.size, size=posterior_samples, p=weights)]
     samples_dict = target.samples_dict(theta)
 
+    # Evidence
     log_z, log_z_err = sampler.evidence()
     evidence_info: Dict[str, Any] = {
         "logZ": float(log_z),

@@ -1,9 +1,4 @@
-"""
-build_common.py
-===============
-Pieces shared by the 1D and 1.5D forward-model builders: scheme selection,
-build-time validation, and the atmosphere / opacity steps of the model.
-"""
+"""Shared by the transit and emission model builders: scheme selection, config checks, atmosphere and opacity steps."""
 
 from __future__ import annotations
 
@@ -105,7 +100,7 @@ class ModelState(TypedDict, total=False):
 @dataclass(frozen=True)
 class ModelSpec:
     """Schemes selected from ``cfg.physics`` / ``cfg.opac``."""
-    geometry: str                      # "1d" | "1_5d" | "1_5d_map" | "3d" (emission: "1d" | "1_5d"); see TRANSIT_GEOMETRY
+    geometry: str  # 1d | 1_5d | 1_5d_map | 3d, see TRANSIT_GEOMETRY
     rt_scheme: str
     tp: Callable
     alt: Callable
@@ -140,10 +135,7 @@ class ModelSpec:
         }
 
 
-
-# ---------------------------------------------------------------------------
 # Selection
-# ---------------------------------------------------------------------------
 
 def _scheme_name(phys, key: str, default=None, required: bool = False) -> str:
     raw = getattr(phys, key, default)
@@ -207,14 +199,15 @@ def _parse_refraction(phys) -> Refraction:
     raise NotImplementedError(f"Unknown physics.refraction='{raw}'. Options: none | cutoff")
 
 
-# Transmission rt_scheme -> zone-grid geometry. transit_1_5d_map: one full-chord column per limb;
-# transit_2d (orange slices): transit_3d grid with one latitude bin per limb (sw_n_phi 2).
+# rt_scheme -> column geometry. transit_1_5d_map has one full-chord column per limb,
+# transit_2d is the transit_3d grid with one latitude bin per limb (sw_n_phi: 2)
 TRANSIT_GEOMETRY = {"transit_1d": "1d", "transit_1_5d": "1_5d", "transit_1_5d_map": "1_5d_map",
                     "transit_2d": "3d", "transit_3d": "3d"}
 
 
 def select_model(cfg, geometry: str = "1d") -> ModelSpec:
     """Select every kernel named in the config from the kernel registry."""
+    # Geometry
     phys = cfg.physics
 
     rt_raw = getattr(phys, "rt_scheme", None)
@@ -229,6 +222,7 @@ def select_model(cfg, geometry: str = "1d") -> ModelSpec:
         if rt_scheme.startswith("transit") and emission_mode not in ("planet", "none"):
             raise NotImplementedError(f"{rt_scheme} is only implemented for transit radiative transfer.")
 
+    # Vertical structure
     schemes = {
         "vert_Tp": getattr(phys, "vert_Tp", None) or getattr(phys, "vert_struct", None),
         "vert_alt": getattr(phys, "vert_alt", None),
@@ -238,6 +232,7 @@ def select_model(cfg, geometry: str = "1d") -> ModelSpec:
     }
     kernels = {kind: KR.get(kind, name) for kind, name in schemes.items()}
 
+    # Opacities
     for kind in ("opac_line", "opac_ray", "opac_cia", "opac_cloud"):
         schemes[kind] = _scheme_name(phys, kind, required=True)
     schemes["opac_special"] = _scheme_name(phys, "opac_special", default="on")
@@ -246,18 +241,18 @@ def select_model(cfg, geometry: str = "1d") -> ModelSpec:
         if kernels[kind].fn is None and kind != "opac_special":
             print(f"[info] physics.{kind} is None")
 
+    # Opacity sampling or correlated-k
     ck = schemes["opac_line"] == "ck"
     ck_mix = _parse_ck_mix(cfg) if ck else None
     mode = "os" if not ck else ("ck_trans" if ck_mix is CkMix.TRANS else "ck")
-    # Transmission builds every geometry from single columns (build_model_trans); spec.rt is
-    # the single-column kernel, also usable directly.
-    # Likewise emission: emission_1_5d runs the single-column emission kernel per column.
+    # Every geometry is built from the single-column RT kernels
     if rt_scheme.startswith("transit"):
         rt_key = f"transit_1d/{mode}"
     elif rt_scheme.startswith("emission"):
         rt_key = f"emission_1d/{mode}"
     else:
         rt_key = f"{rt_scheme}/{mode}"
+    # Radiative transfer, with the emission solver
     if rt_scheme.startswith("emission") and rt_scheme != f"emission_{geometry}":
         raise ValueError(f"physics.rt_scheme='{rt_scheme}' does not match the {geometry} model builder.")
     rt_entry = KR.get("rt", rt_key, "physics.rt_scheme")
@@ -266,6 +261,7 @@ def select_model(cfg, geometry: str = "1d") -> ModelSpec:
         rt = partial(rt, emission_solver=get_emission_solver(getattr(phys, "em_scheme", "eaa")))
     _check_no_cloud_radius(phys)
 
+    # Collect everything
     return ModelSpec(
         geometry=geometry,
         rt_scheme=rt_scheme,
@@ -306,9 +302,7 @@ def _parse_condensate(phys) -> Optional[str]:
     return name
 
 
-# ---------------------------------------------------------------------------
 # Validation
-# ---------------------------------------------------------------------------
 
 def _param_names(cfg) -> set:
     return {str(p.name) for p in getattr(cfg, "params", []) if getattr(p, "name", None) is not None}
@@ -316,6 +310,7 @@ def _param_names(cfg) -> set:
 
 def validate_model(cfg, spec: ModelSpec, opac_cache: Mapping[str, jnp.ndarray]) -> None:
     """Raise at build time on any config / kernel / data inconsistency."""
+    # Opacity tables of every scheme
     for kind, keys in spec.cache.items():
         missing = [k for k in keys if k not in opac_cache]
         if missing:
@@ -326,14 +321,15 @@ def validate_model(cfg, spec: ModelSpec, opac_cache: Mapping[str, jnp.ndarray]) 
 
     names = _param_names(cfg)
     transit = spec.rt_scheme.startswith("transit")
-    # f_cloud (clear / cloudy area mix) needs one column per sector; transit_2d / 3d vary the cloud by slice
+    # f_cloud needs one column per sector
     if transit and spec.geometry not in ("1d", "1_5d", "1_5d_map") and any(split_limb_tag(n)[0] == "f_cloud" for n in names):
         raise ValueError(f"f_cloud (partial cloud cover) needs one column per sector (transit_1d / 1_5d / 1_5d_map), not "
                          f"{spec.rt_scheme}: let the cloud vary through the column parameters (or physics.maps).")
+    # strat_rcb parameters
     if spec.schemes.get("vert_Tp") == "strat_rcb":
         from .vert_Tp import STRAT_RCB_PARAMS
         bases = {split_limb_tag(n)[0] for n in names}
-        # Isothermal T_field with T_field_target: T_strat sets T_strat per column (rest untagged)
+        # The isothermal T_field sets T_strat for each column
         from .shallow_water import sw_settings as _sws
         _sw = _sws(cfg, spec.geometry) if transit and spec.geometry in ("1_5d_map", "3d") else None
         field_strat = _sw is not None and _sw.mode == "isothermal" and _sw.target == "T_strat"
@@ -345,6 +341,7 @@ def validate_model(cfg, spec: ModelSpec, opac_cache: Mapping[str, jnp.ndarray]) 
                              "radiative-convective boundary p_rcb, pressures in log10 bar (e.g. "
                              "{name: log_10_p_strat, dist: delta, value: -1.0}, {name: log_10_p_rcb, dist: delta, "
                              "value: 1.0}).")
+        # The interior is shared between columns
         multi = ((transit and spec.geometry != "1d") or spec.rt_scheme == "emission_1_5d") and not field_strat
         unshared = [b for b in STRAT_RCB_PARAMS[1:] + ("kappa_ad",) if b in bases and multi
                     and any(split_limb_tag(n)[0] == b and split_limb_tag(n)[1] != "joint" for n in names)]
@@ -352,13 +349,13 @@ def validate_model(cfg, spec: ModelSpec, opac_cache: Mapping[str, jnp.ndarray]) 
             raise ValueError(f"vert_Tp: strat_rcb in {spec.rt_scheme}: {unshared} describe the shared interior "
                              "below the RCB; give them with _joint (only T_strat varies per column).")
     if spec.refraction is Refraction.CUTOFF:
-        # The transit RT is being unified for 1D/1.5D/2D/3D (RT_trans_geometry + RT_trans_core_*);
-        # refraction (refraction.py) is not wired into it yet.
+        # Refraction is not included yet in the transit RT for all geometries
         raise NotImplementedError(
             "physics.refraction: cutoff is temporarily unavailable while the transmission RT is "
             "being unified (1D/1.5D/2D/3D). Use physics.refraction: None."
         )
 
+    # TRANS mixing
     if spec.ck_mix is CkMix.TRANS:
         if not transit:
             raise NotImplementedError("ck_mix: TRANS is only supported for transit rt_schemes.")
@@ -366,6 +363,7 @@ def validate_model(cfg, spec: ModelSpec, opac_cache: Mapping[str, jnp.ndarray]) 
             raise ValueError("physics.contri_func=True is not supported with opac.ck_mix=TRANS. "
                              "Use ck_mix=RORR/PRAS or disable contribution functions.")
 
+    # Condensation curve
     if spec.condensate is not None:
         if spec.cloud is None or spec.schemes.get("vert_cloud", "none") == "none":
             raise ValueError("physics.cloud_condensate masks the cloud by its stability: set vert_cloud / opac_cloud.")
@@ -374,11 +372,12 @@ def validate_model(cfg, spec: ModelSpec, opac_cache: Mapping[str, jnp.ndarray]) 
                              "condensation curve, e.g. {name: cond_MH, dist: delta, value: 0.0} "
                              "(cond_MH_joint in multi-column models).")
 
+    # Iceberg clouds
     if str(getattr(cfg.physics, "iceberg_cloud", False)).strip().lower() in ("true", "1", "yes", "on"):
         if not transit:
             raise NotImplementedError("physics.iceberg_cloud is for transit rt_schemes.")
         has = lambda base: base in names or f"{base}_joint" in names
-        if has("log_10_k_cld"):          # POSEIDON grey deck (benchmarks): kappa [m^-1] below P_cld
+        if has("log_10_k_cld"):  # POSEIDON grey deck: kappa [m^-1] below P_cld
             if not has("log_10_p_cld"):
                 raise ValueError("physics.iceberg_cloud with log_10_k_cld (grey deck, m^-1) needs log_10_p_cld [bar].")
         elif spec.cloud is None:
@@ -389,14 +388,15 @@ def validate_model(cfg, spec: ModelSpec, opac_cache: Mapping[str, jnp.ndarray]) 
         if spec.contri_func:
             raise NotImplementedError("physics.iceberg_cloud does not support contri_func.")
 
+    # Horizontal temperature field
     from .shallow_water import missing_params, sw_settings
     sw = sw_settings(cfg, spec.geometry) if transit else None
     if sw is not None:
         two = sw.mode == "two_profile"
         if two:
-            # Reference atmospheres _day (h = 1) / _night (h = 0); shape parameters _joint
+            # Reference atmospheres _day (h = 1) and _night (h = 0), shape parameters _joint
             from .limb_asymmetry import validate_limb_parameter_names
-            # Per-limb <name>_east / <name>_west pairs: set per sector, not mixed
+            # _east / _west pairs are set per sector, not mixed
             limb = {n for n in names if split_limb_tag(n)[1] in ("east", "west")}
             if limb:
                 if spec.geometry not in ("1_5d_map", "3d"):
@@ -411,6 +411,7 @@ def validate_model(cfg, spec: ModelSpec, opac_cache: Mapping[str, jnp.ndarray]) 
                         raise ValueError(f"{b} is given per limb (_east / _west) and also as {other}: use one.")
             names = [n for n in names if n not in limb]
             validate_limb_parameter_names(names, ("day", "night"))
+            # Shape parameters of the field
             field_names = {split_limb_tag(n)[0] for n in names if split_limb_tag(n)[1] == "joint"}
             amp = [k for k in ("T_nightside", "dT_eq", "T_term", "dT_DN")
                    if any(split_limb_tag(n)[0] == k for n in names)]
@@ -421,6 +422,7 @@ def validate_model(cfg, spec: ModelSpec, opac_cache: Mapping[str, jnp.ndarray]) 
                 raise NotImplementedError("T_field_mode: two_profile needs log_10_g, not M_p.")
             if spec.ck_mix is CkMix.PRAS:
                 raise NotImplementedError("T_field_mode: two_profile does not support ck_mix: PRAS.")
+            # Maps, and the parameters they need
             from .shallow_water import map_requirements, parse_maps
             maps = parse_maps(cfg.physics)
             for key, m in maps.items():
@@ -435,6 +437,7 @@ def validate_model(cfg, spec: ModelSpec, opac_cache: Mapping[str, jnp.ndarray]) 
                     if miss:
                         raise ValueError(f"physics.maps.{key}: field {model!r} needs _joint parameters "
                                          f"{[prefix + k for k in miss]} (or unprefixed).")
+            # Cold trap clouds
             if sw.cloud == "cold":
                 if "T_c" not in field_names:
                     raise ValueError("physics.T_field_cloud: cold needs the cold-trap temperature T_c_joint [K].")
@@ -448,6 +451,7 @@ def validate_model(cfg, spec: ModelSpec, opac_cache: Mapping[str, jnp.ndarray]) 
                     raise ValueError("physics.T_field_cloud and physics.iceberg_cloud both place the cloud: use one.")
             elif "T_c" in field_names:
                 raise ValueError("T_c is the cold-trap temperature of physics.T_field_cloud: cold; set it or remove T_c.")
+            # Parameters given as spherical harmonic fields
             from .shallow_water import sh_field_names
             for tgt, pre in sw.sh_fields:
                 if tgt.startswith("log_10_f_") or tgt.startswith("T_") or tgt in ("log_10_p_strat", "log_10_p_rcb", "kappa_ad"):
@@ -468,6 +472,7 @@ def validate_model(cfg, spec: ModelSpec, opac_cache: Mapping[str, jnp.ndarray]) 
                 bad_tag = [n for n in names if n.startswith(pre) and split_limb_tag(n)[1] != "joint"]
                 if stray or bad_tag:
                     raise ValueError(f"physics.sh_fields.{tgt}: {stray or bad_tag}; use {[o + '_joint' for o in own]}.")
+            # Map of the cloud amount
             if "cloud" in maps:
                 if spec.cloud is None:
                     raise ValueError("physics.maps.cloud scales the cloud opacity: set vert_cloud / opac_cloud.")
@@ -476,6 +481,7 @@ def validate_model(cfg, spec: ModelSpec, opac_cache: Mapping[str, jnp.ndarray]) 
         else:
             if getattr(cfg.physics, "maps", None) is not None:
                 raise ValueError("physics.maps needs physics.T_field_mode: two_profile.")
+            # Isothermal mode, the field sets one parameter of vert_Tp
             field_names = [n for n in names if n != "T_c"]
             vtp = spec.schemes.get("vert_Tp")
             if sw.target == "T_iso" and vtp not in ("isothermal", "constant"):
@@ -486,6 +492,7 @@ def validate_model(cfg, spec: ModelSpec, opac_cache: Mapping[str, jnp.ndarray]) 
                 raise ValueError("physics.T_field_target: T_strat needs vert_Tp: strat_rcb.")
             if sw.target in names:
                 raise ValueError(f"physics.T_field sets {sw.target} per column: remove the {sw.target} parameter.")
+            # Cold trap clouds
             if sw.cloud == "cold":
                 if "T_c" not in names:
                     raise ValueError("physics.T_field_cloud: cold needs the cold-trap temperature T_c [K].")
@@ -497,6 +504,7 @@ def validate_model(cfg, spec: ModelSpec, opac_cache: Mapping[str, jnp.ndarray]) 
                     raise ValueError("physics.T_field_cloud and physics.iceberg_cloud both place the cloud: use one.")
             elif "T_c" in names:
                 raise ValueError("T_c is the cold-trap temperature of physics.T_field_cloud: cold; set it or remove T_c.")
+            # Parameters given as spherical harmonic fields
             from .shallow_water import sh_field_names
             for tgt, pre in sw.sh_fields:
                 if tgt == "f_cloud" and spec.geometry != "1_5d_map":
@@ -514,6 +522,7 @@ def validate_model(cfg, spec: ModelSpec, opac_cache: Mapping[str, jnp.ndarray]) 
                     raise ValueError(f"physics.sh_fields.{tgt}: unknown {stray}; use {list(own)}.")
             field_names = [n for n in field_names
                            if not any(n.startswith(pre) for _, pre in sw.sh_fields)]
+        # Parameters of the field itself
         missing = missing_params(sw.model, field_names, sw.mode, sw.anchor)
         if sw.anchor != "nightside":
             from .shallow_water import ANCHOR_PARAMS
@@ -527,7 +536,7 @@ def validate_model(cfg, spec: ModelSpec, opac_cache: Mapping[str, jnp.ndarray]) 
                     if sw.model == "hp" else "")
             raise ValueError(f"physics.T_field model {sw.model!r} needs parameters {missing} "
                              f"({'with _joint' if two else 'untagged names'}).{hint}")
-        # Isothermal mode: physics params untagged; offset_<group>_joint and c_joint keep _joint
+        # Isothermal mode: untagged parameters, except offset_<group>_joint and c_joint
         tagged = [n for n in names if split_limb_tag(n)[1] is not None
                   and not (split_limb_tag(n)[1] == "joint" and (n.startswith("offset_") or n == "c_joint"))]
         if tagged and not two:
@@ -537,6 +546,7 @@ def validate_model(cfg, spec: ModelSpec, opac_cache: Mapping[str, jnp.ndarray]) 
             raise NotImplementedError("physics.T_field does not support contri_func.")
         return
 
+    # Two emission columns
     if spec.rt_scheme == "emission_1_5d":
         from .limb_asymmetry import ANCHOR_TAGS, validate_limb_parameter_names
         validate_limb_parameter_names(names, ANCHOR_TAGS["emission_1_5d"])
@@ -545,6 +555,7 @@ def validate_model(cfg, spec: ModelSpec, opac_cache: Mapping[str, jnp.ndarray]) 
                              "(column c2 covers 1 - f_area_joint).")
         return
 
+    # Separate limbs
     if transit and spec.geometry == "1_5d":
         from .limb_asymmetry import ANCHOR_TAGS, validate_limb_parameter_names
         scheme = f"transit_{spec.geometry}"
@@ -564,9 +575,9 @@ def validate_model(cfg, spec: ModelSpec, opac_cache: Mapping[str, jnp.ndarray]) 
 def check_model_traces(cfg, fn: Callable, *args, param_names=None) -> None:
     """Trace ``fn(params, *args)`` once so missing inputs fail at build time.
 
-    Parameters are taken from the free entries of ``cfg.params``; a missing
-    key is reported with the kernel that asked for it.
+    Uses the free entries of ``cfg.params``. A missing key is reported with the kernel that asked for it.
     """
+    # Trace with dummy parameters, to find errors before the run
     if param_names is None:
         param_names = [p.name for p in cfg.params if str(getattr(p, "dist", "")).lower() != "delta"]
     dummy = {name: jax.ShapeDtypeStruct((), jnp.float64) for name in param_names}
@@ -581,12 +592,7 @@ def check_model_traces(cfg, fn: Callable, *args, param_names=None) -> None:
         ) from None
 
 
-# ---------------------------------------------------------------------------
-# Runtime arguments
-#
-# A jitted function bakes any array it captures into the compiled program as a
-# constant, so the opacity tables are handed to jit as arguments instead.
-# ---------------------------------------------------------------------------
+# Arrays captured by a jitted function are compiled in as constants, so pass the opacity tables as arguments
 
 def attach_runtime(forward_model: Callable, impl: Callable, runtime_args: tuple) -> Callable:
     """Record the jitted ``impl(params, *runtime_args)`` behind ``forward_model``."""
@@ -607,12 +613,11 @@ def bind_runtime(fm: Callable, runtime: Optional[tuple]) -> Callable:
     return lambda params: fm.impl(params, *runtime)
 
 
-# ---------------------------------------------------------------------------
 # Model building blocks
-# ---------------------------------------------------------------------------
 
 def extract_fixed_params(cfg, geometry: str = "1d") -> Dict[str, jnp.ndarray]:
     """Delta-distribution parameters and physics.cloud_dist as a fixed-params dict."""
+    # Values of the delta parameters
     fixed: Dict[str, jnp.ndarray] = {}
     for param in cfg.params:
         if param.dist == "delta":
@@ -622,6 +627,7 @@ def extract_fixed_params(cfg, geometry: str = "1d") -> Dict[str, jnp.ndarray]:
                 raw = (low == "true") if low in ("true", "false") else float(raw)
             fixed[param.name] = jnp.asarray(raw)
 
+    # Size distribution as a number
     cloud_dist_raw = getattr(cfg.physics, "cloud_dist", None)
     if cloud_dist_raw is not None:
         s = str(cloud_dist_raw).lower().strip()
@@ -631,7 +637,7 @@ def extract_fixed_params(cfg, geometry: str = "1d") -> Dict[str, jnp.ndarray]:
             code = 2
         else:
             raise ValueError("physics.cloud_dist must be 'mono' or 'log_normal' (or 1/2).")
-        # 1.5D shares it across limbs via the _joint tag.
+        # Shared between columns
         key = "cloud_dist_joint" if geometry in ("1_5d", "1_5d_map", "3d") else "cloud_dist"
         fixed[key] = jnp.asarray(code, dtype=jnp.int32)
     return fixed
@@ -639,12 +645,14 @@ def extract_fixed_params(cfg, geometry: str = "1d") -> Dict[str, jnp.ndarray]:
 
 def make_mu_kernel(cfg, spec: ModelSpec, trace_species: tuple) -> Callable:
     """Mean-molecular-weight kernel; constant-VMR chemistry uses a fixed species list."""
+    # Other chemistry schemes use the general function
     if spec.chem not in (constant_vmr, constant_vmr_clr):
         return spec.mu
     mu_mode = str(getattr(cfg.physics, "vert_mu", "auto")).lower()
     if mu_mode not in ("auto", "dynamic", "variable", "vmr"):
         return spec.mu
 
+    # Fixed species list, faster than looping over the dictionary
     base_names = {split_limb_tag(n)[0] for n in _param_names(cfg)}
     include_h = "log_10_H_over_H2" in base_names
     species = tuple(dict.fromkeys((*trace_species, "H2", "He", *(("H",) if include_h else ()))))
@@ -664,10 +672,8 @@ def make_mu_kernel(cfg, spec: ModelSpec, trace_species: tuple) -> Callable:
 def _cloud_profile_caller(fn: Callable) -> Callable:
     """Wrap a vert_cloud kernel as ``(p_lev, p_lay, ...) -> (q_c_lay, cloud_cover_lay)``.
 
-    Kernels that accept ``p_lev`` get the level grid so partial layers can be
-    filled fractionally; kernels that accept ``return_cover`` also report the
-    fraction of each layer inside the cloud. Other (user) kernels keep the plain
-    signature, and their cover is ``q_c_lay > 0``.
+    ``p_lev`` and ``return_cover`` are passed to kernels that accept them. Without ``return_cover`` the
+    cloud cover is ``q_c_lay > 0``.
     """
     try:
         sig_params = inspect.signature(fn).parameters
@@ -687,10 +693,9 @@ def _cloud_profile_caller(fn: Callable) -> Callable:
 
 
 def resolve_gravity(params):
-    """Fixed-mass gravity: with ``M_p`` [M_jup] and ``R_p`` [R_jup] but no ``log_10_g``, set
-    ``log_10_g = log10(G M_p / R_p**2)`` at R_p (the radius at p_ref), as POSEIDON does with a fixed
-    planet mass and a free reference radius. Given ``log_10_g`` (with or without ``M_p``), params are
-    returned unchanged; with both ``M_p`` and ``log_10_g`` the radius follows from them (``column``).
+    """Set ``log_10_g`` from ``M_p`` [M_jup] and ``R_p`` [R_jup] if it is not given.
+
+    With ``M_p`` and ``log_10_g`` the radius follows from them instead, see ``make_column_fn``.
     """
     if "M_p" in params and "log_10_g" not in params and "R_p" in params:
         g = G * params["M_p"] * M_jup / (params["R_p"] * R_jup) ** 2
@@ -701,12 +706,11 @@ def resolve_gravity(params):
 def make_profile_fn(spec: ModelSpec, chem: Callable, nlay: int) -> Callable:
     """Return ``profiles(params) -> prof`` with the pressure grid, T-p and chemistry.
 
-    ``prof`` holds ``p_lev``, ``p_lay``, ``T_lev``, ``T_lay`` and ``vmr_lay``. Multi-column
-    transmission computes these for anchor columns and interpolates them for the rest
-    before ``make_column_fn``.
+    ``prof`` holds ``p_lev``, ``p_lay``, ``T_lev``, ``T_lay`` and ``vmr_lay``.
     """
     from . import profile_io
 
+    # Profile file sets the pressure grid
     file_grid = spec.schemes.get("vert_Tp") == "file"
     if file_grid:
         p_lev_file, p_lay_file = profile_io.profile_grid()
@@ -717,13 +721,13 @@ def make_profile_fn(spec: ModelSpec, chem: Callable, nlay: int) -> Callable:
     def profiles(params):
         params = resolve_gravity(params)
         if file_grid:
-            # Layers (and derived levels) of the user T-p-mu-Kzz file
+            # Grid of the user profile file
             p_lev, p_lay = p_lev_file, p_lay_file
         else:
             p_lev = jnp.logspace(jnp.log10(params["p_bot"] * bar), jnp.log10(params["p_top"] * bar), nlev)
             p_lay = (p_lev[1:] - p_lev[:-1]) / jnp.log(p_lev[1:] / p_lev[:-1])
         T_lev, T_lay = spec.tp(p_lev, params)
-        # A Kzz profile from the file reaches chemistry (quench_approx) as params["Kzz_lay"]
+            # Kzz from the file, for quench_approx
         chem_params = params if kzz_file is None else {**params, "Kzz_lay": kzz_file}
         vmr_lay = chem(p_lay, T_lay, chem_params, nlay)
         return {"p_lev": p_lev, "p_lay": p_lay, "T_lev": T_lev, "T_lay": T_lay, "vmr_lay": vmr_lay}
@@ -734,14 +738,12 @@ def make_profile_fn(spec: ModelSpec, chem: Callable, nlay: int) -> Callable:
 def make_column_fn(spec: ModelSpec, mu: Callable, nlay: int) -> Callable:
     """Return ``column(prof, params, wl, opac) -> (state, params)`` from given profiles.
 
-    Adds the radius, mean molecular weight, hydrostatic altitude, densities and cloud
-    profile to the T-p and chemistry in ``prof`` (from ``make_profile_fn``, or
-    interpolated between anchor columns). With ``M_p`` and ``log_10_g`` the radius follows from mass
-    and gravity and is written back as ``R_p`` so altitude kernels use the same radius as the RT; with
-    ``M_p`` and ``R_p`` but no ``log_10_g`` the gravity follows from them (``resolve_gravity``).
+    Adds the radius, mu, altitude, densities and cloud profile to the T-p and chemistry in ``prof``.
+    With ``M_p`` and ``log_10_g`` the radius follows from them and is returned as ``R_p``.
     """
     from . import profile_io
 
+    # Profile file sets the pressure grid
     file_grid = spec.schemes.get("vert_Tp") == "file"
     if file_grid:
         nlay = int(profile_io.profile_grid()[1].shape[0])
@@ -750,6 +752,7 @@ def make_column_fn(spec: ModelSpec, mu: Callable, nlay: int) -> Callable:
 
     def column(prof, params, wl, opac):
         params = resolve_gravity(params)
+        # Radius and gravity
         if "M_p" in params:
             M_p = params["M_p"] * M_jup
             g = 10.0 ** params["log_10_g"]
@@ -758,6 +761,7 @@ def make_column_fn(spec: ModelSpec, mu: Callable, nlay: int) -> Callable:
         else:
             R0 = params["R_p"] * R_jup
 
+        # Vertical structure, from the pressures and temperatures
         p_lev, p_lay, T_lev, T_lay, vmr_lay = (prof[k] for k in ("p_lev", "p_lay", "T_lev", "T_lay", "vmr_lay"))
         mu_lay = mu(params, vmr_lay, nlay)
         z_lev, z_lay, dz = spec.alt(p_lev, T_lay, mu_lay, params)
@@ -765,10 +769,11 @@ def make_column_fn(spec: ModelSpec, mu: Callable, nlay: int) -> Callable:
         nd_lay = p_lay / (kb * T_lay)
         q_c_lay, cloud_cover_lay = cloud_profile(p_lev, p_lay, T_lay, mu_lay, rho_lay, nd_lay, params)
         if spec.condensate is not None:
-            # Cloud only where the condensate is stable (T below condensation curve, smooth step)
+            # Cloud only where the condensate is stable
             s_cond = condensation_fraction(spec.condensate, p_lay, T_lay, params["cond_MH"], spec.cond_width)
             q_c_lay, cloud_cover_lay = q_c_lay * s_cond, cloud_cover_lay * s_cond
 
+        # Input of the opacity and RT functions
         state: ModelState = {
             "nwl": wl.shape[0],
             "nlay": nlay,
@@ -793,6 +798,7 @@ def make_column_fn(spec: ModelSpec, mu: Callable, nlay: int) -> Callable:
             "opac_T_interp": T_INTERP_SCHEMES.index(spec.t_interp),
             "opac_cloud_interp": T_INTERP_SCHEMES.index(spec.cloud_interp),
         }
+        # Cloud tables and optional entries
         if "cloud_nk_n" in opac:
             state["cloud_nk_n"] = opac["cloud_nk_n"]
             state["cloud_nk_k"] = opac["cloud_nk_k"]
@@ -809,11 +815,7 @@ def make_column_fn(spec: ModelSpec, mu: Callable, nlay: int) -> Callable:
 
 
 def make_atmosphere_fn(spec: ModelSpec, chem: Callable, mu: Callable, nlay: int) -> Callable:
-    """Return ``atmosphere(params, wl, opac) -> (state, params)``: profiles then the column.
-
-    Builds the pressure grid, T-p, chemistry (``make_profile_fn``) and then mu, altitude,
-    densities and cloud profile (``make_column_fn``).
-    """
+    """Return ``atmosphere(params, wl, opac) -> (state, params)``: ``make_profile_fn`` then ``make_column_fn``."""
     profiles = make_profile_fn(spec, chem, nlay)
     column = make_column_fn(spec, mu, nlay)
 
@@ -827,6 +829,7 @@ def make_opacity_fn(spec: ModelSpec) -> Callable:
     """Return ``opacities(state, params, opac) -> components`` (disabled sources are zero)."""
 
     def opacities(state, params, opac):
+        # Zero opacity for everything that is off
         k_cld, ssa, g = zero_cloud_opacity(state, params)
         comps = {
             "line": zero_ck_opacity(state, opac, params) if spec.ck else zero_line_opacity(state, params),
@@ -837,16 +840,19 @@ def make_opacity_fn(spec: ModelSpec) -> Callable:
             "cloud_ssa": ssa,
             "cloud_g": g,
         }
+        # Line opacity
         if spec.line is not None:
             if spec.ck_mix is CkMix.TRANS:
-                # Per-species tables; mixing happens in the RT.
+                # Per-species tables, mixed in the RT
                 comps["line_perspecies"], comps["vmr_perspecies"] = compute_ck_opacity_perspecies(
                     state, opac, params)
             else:
                 comps["line"] = spec.line(state, opac, params)
+        # Continuum opacities
         for key, kernel in (("rayleigh", spec.ray), ("cia", spec.cia), ("special", spec.special)):
             if kernel is not None:
                 comps[key] = kernel(state, opac, params)
+        # Cloud opacity
         if spec.cloud is not None:
             comps["cloud"], comps["cloud_ssa"], comps["cloud_g"] = spec.cloud(state, params)
         return comps

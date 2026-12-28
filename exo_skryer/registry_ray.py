@@ -1,7 +1,4 @@
-"""
-registry_ray.py
-===============
-"""
+"""Rayleigh scattering cross sections on the model wavelength grid."""
 
 from __future__ import annotations
 
@@ -31,18 +28,15 @@ __all__ = [
 ]
 
 
-# Dataclass for the Rayleigh cross section data
-# Note: During preprocessing, all arrays are NumPy (CPU)
-# They get converted to JAX (device) only at the final cache creation step
-# Float64 for wavelengths, float32 for cross sections.
+# Rayleigh cross section of one species
 @dataclass(frozen=True)
 class RayRegistryEntry:
     name: str
     idx: int
-    wavelengths: np.ndarray     # NumPy during preprocessing (float64)
-    cross_sections: np.ndarray  # NumPy during preprocessing (float64)
+    wavelengths: np.ndarray     # [um]
+    cross_sections: np.ndarray  # log10 [cm2]
 
-# Global Rayleigh cross section caches
+# Global caches
 _RAY_ENTRIES: Tuple[RayRegistryEntry, ...] = ()
 _RAY_SIGMA_CACHE: jnp.ndarray | None = None
 _RAY_WAVELENGTH_CACHE: jnp.ndarray | None = None
@@ -52,19 +46,18 @@ _RAY_SPECIES_NAMES: Tuple[str, ...] = ()
 _RAY_SIGMA_LINEAR_CACHE: jnp.ndarray | None = None
 _RAY_REFRACTIVITY_COEFF_CACHE: jnp.ndarray | None = None
 
-# Some required constants
+# Constants
 PI = np.pi
-C_LIGHT = 2.99792458e10
-SIGMA_T = 6.6524587321e-25
-WL_LY_CM = 121.567e-7
+C_LIGHT = 2.99792458e10  # [cm s-1]
+SIGMA_T = 6.6524587321e-25  # Thomson cross section [cm2]
+WL_LY_CM = 121.567e-7  # Lyman alpha [cm]
 F_LY = C_LIGHT / WL_LY_CM
 W_L = (2.0 * PI * F_LY) / 0.75
 CP = np.array([1.26537, 3.73766, 8.8127, 19.1515, 39.919, 81.1018, 161.896, 319.001, 622.229, 1203.82])
-N_STP_AIR = 2.68678e19
-N_STP_2547 = 2.546899e19
-N_STP_H2 = 2.65163e19
+N_STP_AIR = 2.68678e19  # [cm-3]
+N_STP_2547 = 2.546899e19  # [cm-3]
+N_STP_H2 = 2.65163e19  # [cm-3]
 
-# Clear cache helper functions
 def _clear_cache():
     ray_species_names.cache_clear()
     ray_runtime_species_order.cache_clear()
@@ -77,7 +70,6 @@ def _clear_cache():
     ray_pick_arrays.cache_clear()
 
 
-# Clear global data helper function
 def reset_registry():
     global _RAY_ENTRIES, _RAY_SIGMA_CACHE, _RAY_WAVELENGTH_CACHE, _RAY_NM1_CACHE, _RAY_NDREF_CACHE
     global _RAY_SPECIES_NAMES, _RAY_SIGMA_LINEAR_CACHE, _RAY_REFRACTIVITY_COEFF_CACHE
@@ -91,11 +83,10 @@ def reset_registry():
     _RAY_REFRACTIVITY_COEFF_CACHE = None
     _clear_cache()
 
-# Check if Rayleigh data exists helper functions
 def has_ray_data() -> bool:
     return bool(_RAY_ENTRIES)
 
-# Functions to calculate index n and King factor (same as gCMCRT)
+# Refractive index and King factor (as in gCMCRT)
 def _n_func(wn: np.ndarray, A: float, B: float, C: float) -> np.ndarray:
     nm1 = A + B / (C - wn**2)
     return nm1 / 1.0e8 + 1.0
@@ -113,11 +104,14 @@ def _king_from_Dpol_1(Dpol: float) -> float:
 def _king_from_Dpol_2(Dpol: float) -> float:
     return (3.0 + 6.0 * Dpol) / (3.0 - 4.0 * Dpol)
 
-# Special H Rayleigh scattering calculation
+# Atomic H
 def _sigma_H(freq: np.ndarray, wl_A: np.ndarray) -> np.ndarray:
+    """Rayleigh cross section of atomic hydrogen [cm2]."""
+    # Frequency relative to the Lyman limit
     w = 2.0 * PI * freq
     wwl = w / W_L
     xsec = np.zeros_like(wl_A)
+    # Power series at low frequency
     mask_low = wwl <= 0.6
     if np.any(mask_low):
         x = wwl[mask_low]
@@ -125,6 +119,7 @@ def _sigma_H(freq: np.ndarray, wl_A: np.ndarray) -> np.ndarray:
         for p in range(CP.size):
             poly += CP[p] * x**(2 * p)
         xsec[mask_low] = poly * x**4
+    # Fit near the Lyman lines
     mask_high = ~mask_low
     if np.any(mask_high):
         w_h = w[mask_high]
@@ -134,7 +129,7 @@ def _sigma_H(freq: np.ndarray, wl_A: np.ndarray) -> np.ndarray:
     xsec *= SIGMA_T
     return xsec
 
-# Go through each species and calculate the Rayleigh scattering cross sections (same as gCMCRT)
+# Cross section of each species (as in gCMCRT)
 def _compute_species_sigma(name: str, wl_um: np.ndarray) -> np.ndarray:
     xsec, _, _ = _compute_species_sigma_nm1_ndref(name, wl_um)
     return xsec
@@ -144,12 +139,15 @@ def _compute_species_sigma_nm1_ndref(
     name: str,
     wl_um: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, float]:
+    """Cross section [cm2], n - 1 and reference number density [cm-3] of a species."""
+    # Wavelength in the units of the fits
     name = name.strip()
     wl_um = np.asarray(wl_um, dtype=float)
     wn = 1.0e4 / wl_um
     wl_A = wl_um * 1.0e4
     wl_cm = wl_um * 1.0e-4
     freq = C_LIGHT / wl_cm
+    # Refractive index, King factor and reference density of each gas
     if name == "H2":
         n = _n_func2(wl_um, 13.58e-5, 7.52e-3)
         King = 1.0
@@ -159,10 +157,12 @@ def _compute_species_sigma_nm1_ndref(
         King = 1.0
         nd_stp = N_STP_2547
     elif name in ("e-", "el"):
+        # Free electrons, Thomson scattering
         xsec = np.full_like(wl_um, SIGMA_T)
         nm1 = np.zeros_like(wl_um)
         return xsec, nm1, 1.0
     elif name == "H":
+        # H, fit to the cross section
         xsec = _sigma_H(freq, wl_A)
         nm1 = np.zeros_like(wl_um)
         return xsec, nm1, 1.0
@@ -216,6 +216,7 @@ def _compute_species_sigma_nm1_ndref(
         King = 1.0
         nd_stp = N_STP_2547
     elif name == "HCl":
+        # No refractive index: cross section from the polarisability a_vol [cm3]
         a_vol = 2.515 / (1.0e8**3)
         King = 1.0
         xsec = (128.0 / 3.0) * PI**5 * a_vol**2 * wn**4 * King
@@ -267,14 +268,17 @@ def _compute_species_sigma_nm1_ndref(
         raise NotImplementedError("Layer-dependent H2O Rayleigh must be handled in opacity calculations.")
     else:
         raise ValueError(f"Unsupported Rayleigh species '{name}' in ray registry.")
+    # Cross section from the refractive index
     xsec = ((24.0 * PI**3 * wn**4) / (nd_stp**2)) * (((n**2 - 1.0) / (n**2 + 2.0))**2) * King
     nm1 = np.maximum(n - 1.0, 0.0)
     return np.maximum(xsec, 1.0e-99), nm1, float(nd_stp)
 
-# Calculate and set the global Rayleigh cross section data caches
+# Calculate the cross sections of all species in the config
 def load_ray_registry(cfg, obs, lam_master: Optional[np.ndarray] = None) -> None:
+    """Compute the Rayleigh tables and move them to the device."""
     global _RAY_ENTRIES, _RAY_SIGMA_CACHE, _RAY_WAVELENGTH_CACHE, _RAY_NM1_CACHE, _RAY_NDREF_CACHE
     global _RAY_SPECIES_NAMES, _RAY_SIGMA_LINEAR_CACHE, _RAY_REFRACTIVITY_COEFF_CACHE
+    # No Rayleigh scattering
     entries: List[RayRegistryEntry] = []
     nm1_entries: List[np.ndarray] = []
     ndref_entries: List[float] = []
@@ -285,14 +289,13 @@ def load_ray_registry(cfg, obs, lam_master: Optional[np.ndarray] = None) -> None
 
     wavelengths = np.asarray(obs["wl"], dtype=float) if lam_master is None else np.asarray(lam_master, dtype=float)
 
+    # Compute every species
     for index, spec in enumerate(cfg.opac.ray):
         name = getattr(spec, "species", str(spec))
         print("[Ray] Computing Rayleigh xs for", name)
         xs, nm1, nd_ref = _compute_species_sigma_nm1_ndref(name, wavelengths)
         log_xs = np.log10(xs)
 
-        # Create entry with NumPy arrays (will be converted to JAX later)
-        # Float64 for wavelengths and cross sections.
         entries.append(
             RayRegistryEntry(
                 name=name,
@@ -309,38 +312,31 @@ def load_ray_registry(cfg, obs, lam_master: Optional[np.ndarray] = None) -> None
         reset_registry()
         return
 
-    # ============================================================================
-    # CRITICAL: Convert NumPy arrays to JAX arrays here (ONE transfer to device)
-    # ============================================================================
-    # All preprocessing is done in NumPy (CPU). Now we send the final data
-    # to the device (GPU/CPU as configured) for use in JIT-compiled forward model.
-    # Float64 strategy for wavelengths and cross sections to keep dtype consistent.
-    # ============================================================================
-
+    # Move to the device
     print(f"[Ray] Transferring {len(_RAY_ENTRIES)} species to device...")
 
-    # Stack cross sections: (n_species, nwl) - already float64 from preprocessing
+    # Stack the species
     sigma_stacked = np.stack([entry.cross_sections for entry in _RAY_ENTRIES], axis=0)
     _RAY_SIGMA_CACHE = jnp.asarray(sigma_stacked, dtype=jnp.float32)
 
+    # Refractivity, for refraction
     _RAY_WAVELENGTH_CACHE = jnp.asarray(_RAY_ENTRIES[0].wavelengths, dtype=jnp.float64)
     nm1_stacked = np.stack(nm1_entries, axis=0)
     _RAY_NM1_CACHE = jnp.asarray(nm1_stacked, dtype=jnp.float32)
     _RAY_NDREF_CACHE = jnp.asarray(np.asarray(ndref_entries, dtype=np.float64), dtype=jnp.float64)
     _RAY_SPECIES_NAMES = tuple(entry.name for entry in _RAY_ENTRIES)
+    # Tables used by the forward model
     _RAY_SIGMA_LINEAR_CACHE = 10.0 ** _RAY_SIGMA_CACHE.astype(jnp.float64)
     _RAY_REFRACTIVITY_COEFF_CACHE = _RAY_NM1_CACHE.astype(jnp.float64) / _RAY_NDREF_CACHE[:, None]
 
     print(f"[Ray] Cross section cache: {_RAY_SIGMA_CACHE.shape} (dtype: {_RAY_SIGMA_CACHE.dtype})")
 
-    # Estimate memory usage
+    # Memory use
     sigma_mb = _RAY_SIGMA_CACHE.size * _RAY_SIGMA_CACHE.itemsize / 1024**2
     print(f"[Ray] Estimated device memory: {sigma_mb:.1f} MB")
 
     _clear_cache()
 
-
-### -- lru cached helper functions below --- ###
 
 @lru_cache(None)
 def ray_species_names() -> Tuple[str, ...]:
@@ -407,7 +403,7 @@ def ray_pick_arrays():
 
 
 def runtime_cache() -> dict:
-    """Device arrays the opacity kernels read, keyed for the forward-model cache."""
+    """Arrays used by the forward model."""
     if not has_ray_data():
         return {}
     return {

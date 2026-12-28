@@ -1,51 +1,29 @@
 #!/usr/bin/env python3
-"""
-gen_lxmie_optics_grid.py
-========================
-
-Size-distribution-averaged Mie optics grid for ``physics.opac_cloud: optics_grid``
-(``registry_cloud.read_cloud_optics_grid``), from LX-MIE (Kitzmann & Heng 2018) single-particle
-efficiencies. Log-normal size distributions, n(r) ~ 1/r exp(-ln^2(r/r_g) / (2 ln^2 sigma_g)).
-
-Run with Python bindings of LX-MIE (see README.md in this directory; ``make_grids.sh`` makes every grid):
+"""Make a lognormal Mie optics grid for ``opac_cloud: optics_grid``, with LX-MIE (Kitzmann & Heng 2018).
 
     python gen_lxmie_optics_grid.py --nk Fe                 # nk_data/Fe.txt -> opac_data/cld/fe_optics_grid.zarr.zip
-    python gen_lxmie_optics_grid.py --nk <name> --check     # convergence test on a few cells
+    python gen_lxmie_optics_grid.py --nk <name> --check     # convergence test
 
-Output: ``opac_data/cld/<name>_optics_grid.zarr.zip`` with the datasets of the existing Mg2SiO4 grid
-(r_g_micron, sigma_g, wavelength_micron, c_ext_cm2, c_sca_cm2, c_abs_cm2, asymmetry_parameter,
-single_scattering_albedo, mean_particle_volume_cm3, mean_geometric_cross_section_cm2, r_eff_micron,
-n_real, n_imag) plus ``computed`` (nr, ns): False where a cell was extrapolated (see below).
+Needs the Python bindings of LX-MIE, see README.md. make_grids.sh makes all grids.
 
-Integration (the gCMCRT / LX-MIE rule). With u = ln(r / r_g) / ln(sigma_g) the distribution is the unit
-Gaussian in u, and <C> = int C(r) n(r) dr / int n(r) dr is the trapezium rule on a uniform ln r grid with the
-Gaussian weight exp(-u^2/2) / sqrt(2 pi) (gCMCRT's z = u / sqrt 2: the same quadrature). The limits differ
-from both codes:
+Size distribution n(r) ~ 1/r exp(-ln^2(r/r_g) / (2 ln^2 sigma_g)). Cross sections are integrated with the trapezoid
+rule in u = ln(r/r_g) / s, with s = ln sigma_g, from
 
-- lower u = -n_w (default 5): every cross section weights the distribution by r^k with k >= 2, so the
-  integrand peaks at u = k s (s = ln sigma_g) and its lower tail is shorter than the number distribution's.
-- upper u = min(6 s + n_w, max(2 s + n_w, u(x = x_cut))): in the geometric regime C ~ r^2 (peak at 2 s);
-  Rayleigh scattering C_sca ~ r^6 (peak at 6 s) only while the particles are small, so the r^6 tail is
-  followed only up to size parameter x_cut (default 100) at each wavelength. gCMCRT's fixed |z| <= 5
-  (|u| <= 7.1) misses the r^6 tail for broad distributions (half of it at sigma_g = 3); LX-MIE's default
-  upper limit 6 s + 6 always covers it, reaching ~1e6 r_g at sigma_g = 3 (metre-sized particles, x ~ 1e9).
+    u_low = -n_w
+    u_up  = min(6 s + n_w, max(2 s + n_w, u(x_cut)))
 
-Two evaluation paths, both the same rule:
+The integrand is largest at u = 2 s for large particles and u = 6 s for Rayleigh scattering, x_cut is the size
+parameter where the Rayleigh limit ends.
 
-- broad distributions (s (6 s + 2 n_w) / n_direct > h): efficiencies Q(r, lambda) computed once on one shared
-  ln r grid (spacing h, default 0.005), each (r_g, sigma_g) a weighted sum over it;
-- narrow ones (sigma_g <= ~1.2): their own radii, uniform in u, with spacing min(du_max, h_direct / s)
-  (h_direct = 0.001 in ln r: narrow distributions do not average the Mie resonances out).
-- sigma_g = 1: a single particle of radius r_g.
+- Broad distributions use one ln r grid for all (r_g, sigma_g), spacing h.
+- Narrow distributions use their own radii, spacing h_direct in ln r.
+- sigma_g = 1 is a single radius.
 
-Refractive indices are interpolated and extrapolated to the grid wavelengths as in gCMCRT (``nk_on_grid``);
-the conducting flag comes from the first line of the gCMCRT-format tables (the repository's ``nk_data/``)
-or ``--conducting``.
+n,k are interpolated and extrapolated as in gCMCRT. Conducting materials are set in the first line of the nk_data
+tables, or with --conducting.
 
-Every cell is computed by default. ``--reachable-only`` computes only the cells reachable with
-r_eff = r_g exp(2.5 s^2) <= ``--r-eff-max`` (default the largest r_g) and fills the rest by scaling the last
-computed r_g with <r^2> (geometric limit, 15-25% off at long wavelengths), flagged computed = False: cheaper,
-but wrong for retrievals of the median radius log_10_cld_r with broad sigma_g.
+--reachable-only computes the cells with r_eff = r_g exp(2.5 s^2) <= --r-eff-max. The other cells are scaled from the
+last computed r_g with <r^2>, and have computed = False.
 """
 
 from __future__ import annotations
@@ -61,23 +39,22 @@ import numpy as np
 UM2_TO_CM2 = 1.0e-8
 UM3_TO_CM3 = 1.0e-12
 HERE = Path(__file__).resolve().parent
-NK_DIR = HERE.parent.parent / "nk_data"          # the repository's n,k tables
+NK_DIR = HERE.parent.parent / "nk_data"  # n,k tables
 
-
-# ---------------------------------------------------------------------------
-# Inputs
-# ---------------------------------------------------------------------------
 
 def read_nk(path: Path):
-    """(wl [um], n, k, conducting, header) from a gCMCRT-format nk table (nk_data/; first line: number of points
-    and the conducting flag, e.g. ``300 .True.``) or an LX-MIE compilation file (no flag: None). Data rows are
-    the lines whose first three tokens are numbers; n and k are floored at 1e-12 as in gCMCRT."""
+    """Read an n,k table: (wl [um], n, k, conducting, header).
+
+    The first line has the number of points and the conducting flag, e.g. ``300 .True.`` (None if there is no flag).
+    """
     lines = Path(path).read_text(errors="replace").splitlines()
     conducting = None
+    # First line can say if the material conducts
     first = lines[0].split() if lines else []
     if len(first) >= 2 and first[1].strip(".").lower() in ("true", "false", "t", "f"):
         conducting = first[1].strip(".").lower() in ("true", "t")
     rows, header = [], []
+    # Rows of numbers, other lines are the header
     for line in lines:
         tok = line.split()
         try:
@@ -89,10 +66,10 @@ def read_nk(path: Path):
     a = np.array(rows)
     if np.any(np.diff(a[:, 0]) < 0):
         raise ValueError(f"{path}: wavelengths must be increasing")
+    # Average rows with the same wavelength
     dup = np.diff(a[:, 0]) == 0
     if dup.any():
-        # Repeated wavelengths (overlapping data sources, e.g. KCl at 0.108-0.116 um): gCMCRT stops on these;
-        # here n and k at a repeated wavelength are averaged in log space.
+        # Average n and k at repeated wavelengths, in log space
         wl_u, inv = np.unique(a[:, 0], return_inverse=True)
         cnt = np.bincount(inv)
         mean = lambda c: np.exp(np.bincount(inv, np.log(np.maximum(np.abs(a[:, c]), 1e-12))) / cnt)
@@ -104,24 +81,24 @@ def read_nk(path: Path):
 
 
 def nk_on_grid(wl_nk, n, k, wl, conducting):
-    """n, k on the grid wavelengths, as gCMCRT (cloud_tables_interp.f90):
+    """n, k at the grid wavelengths, as in gCMCRT, and True where extrapolated.
 
-    - inside the data: linear in log10 wavelength of log10 n and log10 k (linear_log_interp);
-    - below the data: the first values;
-    - above the data, non-conducting: n held at the last value, k * (wl_max / wl);
-    - above the data, conducting: ln-ln extrapolation of n and k from the last point through the point at
-      0.7 wl_max (at least 3 points back).
-    Returns (n, k, extrapolated mask).
+    - inside the data: linear in log10 wl, log10 n and log10 k
+    - below the data: first values
+    - above, non-conducting: n constant, k * (wl_max / wl)
+    - above, conducting: log extrapolation from the point at 0.7 wl_max
     """
     nwl = wl_nk.size
+    # Linear in log-log between the points
     lw = np.log(wl)
     n_g = np.exp(np.interp(lw, np.log(wl_nk), np.log(n)))
     k_g = np.exp(np.interp(lw, np.log(wl_nk), np.log(k)))
     lo, hi = wl < wl_nk[0], wl > wl_nk[-1]
     n_g[lo], k_g[lo] = n[0], k[0]
+    # Above the data: power law for conductors, k falling as 1 / wl for others
     if hi.any():
         if conducting:
-            j = int(np.searchsorted(wl_nk, 0.7 * wl_nk[-1], side="right")) - 1   # locate(): wl[j] <= 0.7 wl_max
+            j = int(np.searchsorted(wl_nk, 0.7 * wl_nk[-1], side="right")) - 1  # wl[j] <= 0.7 wl_max
             if j > nwl - 4 or j < 0:
                 j = nwl - 4
             fac = np.log(wl[hi] / wl_nk[-1]) / np.log(wl_nk[j] / wl_nk[-1])
@@ -136,7 +113,7 @@ def nk_on_grid(wl_nk, n, k, wl, conducting):
 def default_axes(r_min, r_max, per_decade, sigma_max, n_wl, wl_min, wl_max):
     n_r = int(round(math.log10(r_max / r_min) * per_decade)) + 1
     r_g = np.logspace(math.log10(r_min), math.log10(r_max), n_r)
-    # The Mg2SiO4 grid's sigma_g nodes (fine near 1), then 0.1 steps above 2
+    # sigma_g grid, fine near 1
     base = [1.0, 1.001, 1.003, 1.01, 1.02, 1.03, 1.05] + list(np.round(np.arange(1.1, 2.0001, 0.05), 3))
     extra = list(np.round(np.arange(2.1, sigma_max + 1e-9, 0.1), 3))
     sigma = np.array([s for s in base if s <= sigma_max] + extra)
@@ -144,12 +121,8 @@ def default_axes(r_min, r_max, per_decade, sigma_max, n_wl, wl_min, wl_max):
     return r_g, sigma, wl
 
 
-# ---------------------------------------------------------------------------
-# Mie
-# ---------------------------------------------------------------------------
-
 def mie_batch(lxmie, n, k, x, chunk=400_000):
-    """Q_ext, Q_sca, g for flat arrays (OpenMP-parallel, dynamic schedule, in chunks)."""
+    """Q_ext, Q_sca and g."""
     qe, qs, g = (np.empty(x.size) for _ in range(3))
     for i in range(0, x.size, chunk):
         sl = slice(i, i + chunk)
@@ -161,14 +134,13 @@ def mie_batch(lxmie, n, k, x, chunk=400_000):
 
 
 def u_upper(s, r_g, wl, n_w, x_cut):
-    """Upper integration limit in u per wavelength (see module docstring)."""
+    """Upper limit of u at each wavelength."""
     u_x = np.log(x_cut * wl / (2.0 * np.pi * r_g)) / s
     return np.minimum(6.0 * s + n_w, np.maximum(2.0 * s + n_w, u_x))
 
 
 def integrate(lnr, h, Qe, Qs, G, r_g, s, wl, n_w, x_cut):
-    """<C_ext>, <C_sca> [um^2] and g on ln r nodes ``lnr`` with spacing h (per-node weights h):
-    Qe/Qs/G (nwl, nr), NaN where not computed (only outside the limits)."""
+    """<C_ext>, <C_sca> [um2] and g, from Q (nwl, nr) on a ln r grid with spacing h."""
     u_hi = u_upper(s, r_g, wl, n_w, x_cut)
     u_all = (lnr - math.log(r_g)) / s
     sl = slice(int(np.searchsorted(u_all, -n_w)), int(np.searchsorted(u_all, u_hi.max(), side="right")))
@@ -185,7 +157,7 @@ def integrate(lnr, h, Qe, Qs, G, r_g, s, wl, n_w, x_cut):
 
 
 def direct_point(lxmie, n, k, wl, r_g, s, n_w, x_cut, h_direct, du_max):
-    """A narrow distribution on its own radii, uniform in u."""
+    """One narrow distribution, on its own radii."""
     lo = -n_w
     hi = float(np.max(u_upper(s, r_g, wl, n_w, x_cut)))
     du = min(du_max, h_direct / s)
@@ -200,7 +172,7 @@ def direct_point(lxmie, n, k, wl, r_g, s, n_w, x_cut, h_direct, du_max):
 
 
 def broad_table(lxmie, n, k, wl, points, n_w, x_cut, h, log=print):
-    """Q on one shared ln r grid covering every broad point's limits at each wavelength."""
+    """Q (nwl, nr) on the ln r grid of the broad distributions."""
     lo = min(math.log(r) - n_w * s for r, s in points)
     hi_wl = np.max([math.log(r) + s * u_upper(s, r, wl, n_w, x_cut) for r, s in points], axis=0)  # (nwl,)
     nr = int(math.ceil((hi_wl.max() - lo) / h)) + 1
@@ -219,25 +191,25 @@ def broad_table(lxmie, n, k, wl, points, n_w, x_cut, h, log=print):
     return lnr, Q
 
 
-# ---------------------------------------------------------------------------
-# Grid
-# ---------------------------------------------------------------------------
-
 def build_grid(lxmie, wl, n, k, r_g, sigma, *, n_w, x_cut, h, n_direct, du_max, r_eff_max, full, h_direct=0.001,
                log=print):
+    # Arrays
+    """Optical properties for every r_g and sigma_g, summed over the sizes."""
     nr, ns, nwl = r_g.size, sigma.size, wl.size
     ce = np.full((nr, ns, nwl), np.nan)
     cs = np.full((nr, ns, nwl), np.nan)
     gg = np.full((nr, ns, nwl), np.nan)
     computed = np.zeros((nr, ns), bool)
 
-    # Reachable r_g per sigma_g: up to the first node at or above r_eff_max exp(-2.5 s^2)
+    # Largest r_g to compute at each sigma_g
     jmax = np.full(ns, nr - 1)
+    # Largest r_g to compute for each width
     if not full:
         for j, sg in enumerate(sigma):
             bound = r_eff_max * math.exp(-2.5 * math.log(sg) ** 2)
             jmax[j] = min(nr - 1, int(np.searchsorted(r_g, bound * (1 - 1e-12))))
 
+    # Broad distributions share one table of radii, narrow ones have their own
     broad, narrow = [], []
     for j, sg in enumerate(sigma):
         s = math.log(sg)
@@ -252,6 +224,7 @@ def build_grid(lxmie, wl, n, k, r_g, sigma, *, n_w, x_cut, h, n_direct, du_max, 
         f"{len(narrow)} narrow/single)")
 
     t = time.perf_counter()
+    # Narrow distributions and single sizes
     for i, j in narrow:
         s = math.log(sigma[j])
         if s == 0.0:
@@ -264,6 +237,7 @@ def build_grid(lxmie, wl, n, k, r_g, sigma, *, n_w, x_cut, h, n_direct, du_max, 
         computed[i, j] = True
     log(f"  narrow / single cells: {time.perf_counter() - t:.1f} s")
 
+    # Broad distributions
     if broad:
         lnr, (Qe, Qs, G) = broad_table(lxmie, n, k, wl, [(r_g[i], math.log(sigma[j])) for i, j in broad],
                                        n_w, x_cut, h, log)
@@ -273,8 +247,9 @@ def build_grid(lxmie, wl, n, k, r_g, sigma, *, n_w, x_cut, h, n_direct, du_max, 
             computed[i, j] = True
         log(f"  broad cells (weighted sums): {time.perf_counter() - t:.1f} s")
 
-    # Unreachable cells: geometric-limit scaling of the last computed r_g (C ~ <r^2> ~ r_g^2)
+    # Scale the other cells with r_g^2
     for j in range(ns):
+        # Above the largest r_g: scale with the area
         i0 = jmax[j]
         for i in range(i0 + 1, nr):
             f = (r_g[i] / r_g[i0]) ** 2
@@ -285,7 +260,9 @@ def build_grid(lxmie, wl, n, k, r_g, sigma, *, n_w, x_cut, h, n_direct, du_max, 
 
 
 def write_grid(path, species, nk_file, nk_header, wl, n, k, r_g, sigma, ce, cs, gg, computed, settings):
+    """Write the grid as one zarr zip file."""
     import zarr
+    # Mean volume and area, and effective radius
     s = np.log(sigma)
     vol = 4.0 / 3.0 * np.pi * r_g[:, None] ** 3 * np.exp(4.5 * s[None, :] ** 2) * UM3_TO_CM3
     geo = np.pi * r_g[:, None] ** 2 * np.exp(2.0 * s[None, :] ** 2) * UM2_TO_CM2
@@ -299,11 +276,12 @@ def write_grid(path, species, nk_file, nk_header, wl, n, k, r_g, sigma, ce, cs, 
         "n_real": n, "n_imag": k, "computed": computed,
     }
     path.parent.mkdir(parents=True, exist_ok=True)
+    # Write to a temporary file first
     tmp = path.with_name(path.name + ".tmp")
     if tmp.exists():
         tmp.unlink()
     store = zarr.storage.ZipStore(str(tmp), mode="w")
-    # Attributes at creation: a later attrs update rewrites zarr.json, a duplicate entry in the zip.
+    # Give the attributes here, adding them later writes zarr.json twice
     attrs = {
         "description": (f"Optical properties of {species} cloud particles for log-normal size distributions, "
                         "calculated with LX-MIE as a function of r_g, sigma_g, and wavelength"),
@@ -325,12 +303,9 @@ def write_grid(path, species, nk_file, nk_header, wl, n, k, r_g, sigma, ce, cs, 
     tmp.replace(path)
 
 
-# ---------------------------------------------------------------------------
-# Convergence check
-# ---------------------------------------------------------------------------
-
 def check(lxmie, wl, n, k, args, log=print):
-    """Default settings vs tighter limits (n_w 7, x_cut 1000) and half the spacing, on a few cells."""
+    """Compare with wider limits and half the spacing, on a few cells."""
+    # Test cells and settings
     cells = [(0.001, 3.0), (0.1, 3.0), (1.0, 3.0), (4.9, 3.0), (0.1, 2.0), (10.0, 2.0), (30.0, 2.0),
              (1.0, 1.5), (100.0, 1.25), (1.0, 1.1), (100.0, 1.05)]
     base = dict(n_w=args.n_w, x_cut=args.x_cut, h=args.h, n_direct=args.n_direct, du_max=args.du_max,
@@ -340,6 +315,7 @@ def check(lxmie, wl, n, k, args, log=print):
                 "limits n_w 7, x_cut 1000": {**base, "n_w": 7.0, "x_cut": 1000.0},
                 "spacing h/2": {**base, "h": args.h / 2, "du_max": args.du_max / 2, "h_direct": args.h_direct / 2}}
     log("  cell (r_g, sigma_g): time [s] (default); max relative change in C_ext, C_sca and max |dg| over wavelength")
+    # Compare each setting with the default
     for r, sg in cells:
         out = {}
         for name, kw in variants.items():
@@ -355,6 +331,7 @@ def check(lxmie, wl, n, k, args, log=print):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    # Options
     ap.add_argument("--nk", required=True,
                     help="n,k table: a name in the repository's nk_data/ (e.g. Mg2SiO4_amorph) or a file path "
                          "(gCMCRT / mini_cloud format with the conducting flag, or an LX-MIE compilation file)")
@@ -383,8 +360,10 @@ def main():
     args = ap.parse_args()
 
     import lxmie
+    # Axes of the grid
     r_g, sigma, wl = default_axes(args.r_min, args.r_max, args.r_per_decade, args.sigma_max,
                                   args.n_wl, args.wl_min, args.wl_max)
+    # Optical constants, from a file or by name
     nk_path = Path(args.nk).expanduser()
     if not nk_path.is_file():
         nk_path = NK_DIR / f"{args.nk}.txt"
@@ -394,6 +373,7 @@ def main():
     stem = nk_path.stem.replace("[s]", "")
     if args.species is None:
         args.species = stem
+    # Read them and interpolate to the grid
     wl_nk, n_nk, k_nk, conducting, header = read_nk(nk_path)
     if args.conducting is not None:
         conducting = args.conducting == "true"
@@ -406,6 +386,7 @@ def main():
     if outside.any():
         print(f"  {outside.sum()} grid wavelengths outside the n,k data ({wl[outside].min():.3g}-"
               f"{wl[outside].max():.3g} um): gCMCRT extrapolation")
+    # Convergence test only
     if args.check:
         check(lxmie, wl, n, k, args)
         return
@@ -414,10 +395,12 @@ def main():
           f"x {wl.size} wl ({wl[0]:g}-{wl[-1]:g} um)")
     t0 = time.perf_counter()
     r_eff_max = args.r_eff_max if args.r_eff_max is not None else args.r_max
+    # Compute the grid
     ce, cs, gg, computed = build_grid(lxmie, wl, n, k, r_g, sigma, n_w=args.n_w, x_cut=args.x_cut, h=args.h,
                                       n_direct=args.n_direct, du_max=args.du_max, h_direct=args.h_direct,
                                       r_eff_max=r_eff_max,
                                       full=not args.reachable_only)
+    # Write the grid with its settings
     out = Path(args.out) if args.out else HERE.parent / "cld" / f"{stem.lower()}_optics_grid.zarr.zip"
     settings = {k: v for k, v in vars(args).items() if k not in ("check", "out")}
     settings["nk"] = str(nk_path.relative_to(NK_DIR.parent)) if nk_path.is_relative_to(NK_DIR.parent) else str(nk_path)

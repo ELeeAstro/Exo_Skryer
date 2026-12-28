@@ -1,14 +1,11 @@
-"""
-build_opacities.py
-==================
-"""
+"""Load the opacity tables and set the model wavelength grid."""
 
 from pathlib import Path
 from typing import Optional
 import numpy as np
 
 from . import registry_line, registry_ck, registry_cia, registry_ray, registry_special, registry_cloud
-# Re-exported registry accessors used by the opacity kernels and analysis scripts.
+# Used by the opacity kernels and analysis scripts
 from .registry_line import (
     has_line_data,
     line_sigma_cube,
@@ -74,12 +71,13 @@ __all__ = [
     "runtime_opacity_cache",
 ]
 
-# Global wavelength array registries
+# Full and cut wavelength grids
 _MASTER_WL: Optional[np.ndarray] = None
 _MASTER_WL_CUT: Optional[np.ndarray] = None
 
 
 def _load_wavelength_file(path: Path) -> np.ndarray:
+    """Wavelengths [um] from a .npy or text file (one column, or the second of several)."""
     resolved = path.expanduser().resolve()
     if resolved.suffix == ".npy":
         return np.asarray(np.load(resolved), dtype=float)
@@ -87,7 +85,7 @@ def _load_wavelength_file(path: Path) -> np.ndarray:
     with resolved.open("r", encoding="utf-8") as handle:
         first = handle.readline().strip()
 
-    # Check if first line is a header (integer count) or data
+    # First line can be the number of wavelengths
     try:
         n_expected = int(first.split()[0])
         has_header = True
@@ -98,10 +96,10 @@ def _load_wavelength_file(path: Path) -> np.ndarray:
     arr = np.loadtxt(resolved, comments="#", skiprows=1 if has_header else 0)
 
     if arr.ndim == 1:
-        # Single column file: entire array is wavelengths
+        # One column
         lam = np.asarray(arr, dtype=float)
     else:
-        # Multi-column file: second column is wavelengths
+        # Several columns: wavelength is the second
         lam = np.asarray(arr[:, 1], dtype=float)
 
     if n_expected is not None and lam.shape[0] != n_expected:
@@ -111,6 +109,8 @@ def _load_wavelength_file(path: Path) -> np.ndarray:
 
 
 def read_master_wl(cfg, obs, exp_dir: Optional[Path] = None) -> np.ndarray:
+    """Full master wavelength grid [um], from opac.wl_master or the observed wavelengths."""
+    # Already loaded
     global _MASTER_WL
     if _MASTER_WL is not None:
         return _MASTER_WL
@@ -119,6 +119,7 @@ def read_master_wl(cfg, obs, exp_dir: Optional[Path] = None) -> np.ndarray:
     lam_master = getattr(opac_cfg, "wl_master", None) if opac_cfg is not None else None
     master: Optional[np.ndarray] = None
 
+    # From a file or the YAML
     if lam_master is not None:
         if isinstance(lam_master, str):
             path = Path(lam_master)
@@ -135,12 +136,14 @@ def read_master_wl(cfg, obs, exp_dir: Optional[Path] = None) -> np.ndarray:
             print("[master_wl] using wl_master array from YAML")
             master = np.asarray(lam_master, dtype=float)
 
+    # Otherwise the wavelengths of the data
     if master is None:
         if "wl" not in obs:
             raise KeyError("Could not determine master wavelength grid: cfg.opac.wl_master not set and obs['wl'] missing.")
         print("[master_wl] using obs['wl'] as master grid")
         master = np.asarray(obs["wl"], dtype=float)
 
+    # Check the grid
     if master.ndim != 1:
         raise ValueError(f"Master wavelength grid must be 1D, got shape {master.shape}.")
     if not np.all(np.isfinite(master)):
@@ -153,24 +156,28 @@ def read_master_wl(cfg, obs, exp_dir: Optional[Path] = None) -> np.ndarray:
 
 
 def init_cut_master_wl(obs, lam_master: Optional[np.ndarray] = None, full_grid=False) -> np.ndarray:
+    """Master wavelength grid [um] cut to the observed bins, or all of it with full_grid."""
     global _MASTER_WL_CUT
     if _MASTER_WL_CUT is not None:
         return _MASTER_WL_CUT
 
+    # Default is the master grid
     if lam_master is None:
         if _MASTER_WL is None:
             raise RuntimeError("Full master wavelength grid not initialised; call read_master_wl() first.")
         lam_master = _MASTER_WL
 
+    # Edges of each bin
     lam_array = np.asarray(lam_master, dtype=float)
     wl_obs = np.asarray(obs["wl"], dtype=float)
     dwl_obs = np.asarray(obs["dwl"], dtype=float)
-    # Response window of each bin: the bin itself, or wider for a Gaussian line-spread function
+    # Half width of the instrument response of each bin
     from .registry_bandpass import response_half_widths
     half = response_half_widths(wl_obs, dwl_obs, obs.get("response_mode"))
     left_edges = wl_obs - half
     right_edges = wl_obs + half
 
+    # Keep the full grid, or only the wavelengths of the bins
     if full_grid:
         mask = np.ones_like(lam_array, dtype=bool)
         print(f"[info] doing full master wavelength grid calculation")
@@ -193,21 +200,24 @@ def _set_master_wavelength_cut(lam: np.ndarray) -> np.ndarray:
 
 
 def master_wavelength() -> np.ndarray:
+    """Full master wavelength grid [um]."""
     if _MASTER_WL is None:
         raise RuntimeError("Master wavelength grid not initialised; call read_master_wl() first.")
     return _MASTER_WL
 
 
 def master_wavelength_cut() -> np.ndarray:
+    """Cut master wavelength grid [um], the model grid."""
     if _MASTER_WL_CUT is None:
         raise RuntimeError("Cut master wavelength grid not initialised; call build_opacities() or init_cut_master_wl().")
     return _MASTER_WL_CUT
 
 
 def build_opacities(cfg, obs, exp_dir: Optional[Path] = None):
+    """Load all opacity tables in the config, on the cut master wavelength grid."""
     global _MASTER_WL, _MASTER_WL_CUT
 
-    # Reset all the global registries (including cached wavelength grids)
+    # Reset the registries and wavelength grids
     _MASTER_WL = None
     _MASTER_WL_CUT = None
     reset_line_registry()
@@ -218,20 +228,17 @@ def build_opacities(cfg, obs, exp_dir: Optional[Path] = None):
     clear_cloud_nk_data()
     clear_cloud_optics_data()
 
-    # Read the master wavelength grid and calculate the observationally cut grid
+    # Wavelength grids
     lam_master_full = read_master_wl(cfg, obs, exp_dir=exp_dir)
     lam_master_cut = init_cut_master_wl(obs, lam_master_full, full_grid=cfg.opac.full_grid)
 
-    # Check if using correlated-k or line-by-line opacities
     opac_cfg = getattr(cfg, "opac", None)
 
     use_ck = cfg.opac.ck
 
-    # Read in or calculate the molecular opacity (either ck or line)
+    # Line opacity: correlated-k or opacity sampling
     if use_ck:
-        # Load correlated-k opacities
         print("[info] Using correlated-k (c-k) opacities")
-        # Check that ck species list exists
         ck_species = getattr(opac_cfg, "line", None) if opac_cfg is not None else None
         if ck_species is not None and ck_species not in (None, "None", "none", True, False):
             load_ck_registry(cfg, obs, lam_master=lam_master_cut, base_dir=exp_dir)
@@ -242,28 +249,22 @@ def build_opacities(cfg, obs, exp_dir: Optional[Path] = None):
                 "Check cfg.opac.line and ensure it lists at least one .h5/.hdf5/.npz k-table."
             )
 
-        # CRITICAL: correlated-k tables cannot be wavelength-interpolated. The model
-        # wavelength grid used downstream (RT + instrument convolution) must match the
-        # CK table wavelength grid exactly.
-        #
-        # After loading CK tables (possibly cut to obs bands), override the cut master
-        # wavelength grid to be the CK wavelength grid.
+        # k-tables cannot be interpolated in wavelength: the model grid is the k-table grid
         lam_master_cut = _set_master_wavelength_cut(np.asarray(ck_master_wavelength(), dtype=float))
     else:
-        # Load opacity sampling (OS) opacities
         print("[info] Using opacity sampling (os) opacities")
         if opac_cfg is not None and getattr(opac_cfg, "line", None) not in (None, "None", "none"):
             load_line_registry(cfg, obs, lam_master=lam_master_cut, base_dir=exp_dir)
 
-    # Load CIA and Rayleigh opacities (same for both ck and os)
+    # CIA and Rayleigh opacity
     if opac_cfg is not None and getattr(opac_cfg, "cia", None) not in (None, "None"):
         load_cia_registry(cfg, obs, lam_master=lam_master_cut, base_dir=exp_dir)
     if opac_cfg is not None and getattr(opac_cfg, "ray", None) not in (None, "None"):
         load_ray_registry(cfg, obs, lam_master=lam_master_cut)
-    # Load special opacity tables (e.g., H- bf/ff) on the master grid.
+    # H- opacity
     load_special_registry(cfg, obs, lam_master=lam_master_cut, base_dir=exp_dir)
 
-    # Optional cloud refractive indices for Mie cloud schemes (lxmie, madt-rayleigh).
+    # Refractive index or optics grid of the cloud
     cloud_cfg = getattr(opac_cfg, "cloud", None) if opac_cfg is not None else None
     if cloud_cfg not in (None, "None"):
         entry = cloud_cfg[0] if isinstance(cloud_cfg, list) else cloud_cfg
@@ -275,7 +276,7 @@ def build_opacities(cfg, obs, exp_dir: Optional[Path] = None):
                     raise ValueError("cfg.opac.cloud path is relative but exp_dir was not provided.")
                 path = (exp_dir / path).resolve()
             if path.suffix.lower() in (".h5", ".hdf5") or path.name.endswith(".zarr.zip"):
-                # Precomputed size-averaged optics grid (opac_cloud: optics_grid), HDF5 or .zarr.zip.
+                # Size-averaged optics grid (opac_cloud: optics_grid)
                 print(f"[cloud_optics] loading optics grid from file: {path}")
                 load_cloud_optics_grid(path, wl_master=lam_master_cut)
             else:
@@ -284,7 +285,7 @@ def build_opacities(cfg, obs, exp_dir: Optional[Path] = None):
 
 
 def runtime_opacity_cache() -> dict:
-    """Merged device-array cache from every loaded opacity registry."""
+    """Arrays of all loaded opacity tables, for the forward model."""
     from . import profile_io
 
     cache: dict = {}

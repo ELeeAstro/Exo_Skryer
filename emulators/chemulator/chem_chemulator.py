@@ -1,27 +1,10 @@
-"""
-chem_chemulator.py
-==================
+"""Equilibrium chemistry from Chemulator, a neural network emulator of FastChem 4 (doi:10.5281/zenodo.24343471).
 
-Equilibrium chemistry from Chemulator, a neural-network emulator of FastChem 4.0.4 with local
-equilibrium condensation (de Regt, Gibson, Kecskeméthy, Nasedkin, Różański, Welbanks & Zhao 2026,
-doi:10.5281/zenodo.24343471).
+Elements heavier than He are scaled by 10^[M/H]. C, N, O and S are then changed to the given C/O, S/O and N/O ratios,
+with their total number per H atom constant (Asplund et al. 2009 solar values).
 
-Composition convention (Chemulator's, not the FastChem grid's):
-  every element heavier than He is scaled by 10^[M/H]; C, N, O and S are then redistributed so that
-  their total number per H keeps its scaled solar (Asplund et al. 2009) value, while C/O, S/O and N/O
-  take the requested absolute ratios. Changing C/O therefore moves atoms between C and O at a fixed
-  C+N+O+S total.
-
-Parameters: only Chemulator's own inputs. ``M_to_H`` [dex] and ``C_to_O`` (absolute) are required;
-``S_to_O`` and ``N_to_O`` (absolute) are taken from the parameters if present, otherwise from the
-``chemulator`` config block (default: the Amarsi & Grevesse 2026 solar values 10^(7.06 - 8.70) and 10^(7.84 - 8.70)).
-
-The kernel is pure JAX: it can be jitted and differentiated (inputs outside the training domain are
-clamped to its edge when ``clamp`` is true, which zeroes the gradient there).
-
-The emulator is bundled in :mod:`emulators.chemulator` (with its trained weights and a
-layer-padding fix for AMD GPUs), so no separate install is needed. ``chemulator.source: installed``
-uses an installed upstream ``chemulator`` package instead.
+Parameters: ``M_to_H`` [dex] and ``C_to_O``, optional ``S_to_O`` and ``N_to_O`` (default from the ``chemulator`` config
+block, or solar, AG26).
 """
 
 from __future__ import annotations
@@ -41,8 +24,8 @@ __all__ = [
     "CE_chemulator",
 ]
 
-SOLAR_S_TO_O = solar_S / solar_O  # Amarsi & Grevesse 2026: 10^(7.06 - 8.70) = 0.02291
-SOLAR_N_TO_O = solar_N / solar_O  # Amarsi & Grevesse 2026: 10^(7.84 - 8.70) = 0.1380
+SOLAR_S_TO_O = solar_S / solar_O  # 10^(7.06 - 8.70)
+SOLAR_N_TO_O = solar_N / solar_O  # 10^(7.84 - 8.70)
 
 
 @dataclass(frozen=True)
@@ -56,7 +39,7 @@ class _ChemulatorCache:
     domain: dict
     model_path: str | None
     source: str
-    backend: object   # module providing calculate_equilibrium_abundances / get_model / training_domain
+    backend: object  # bundled or installed chemulator
 
 
 _CACHE: _ChemulatorCache | None = None
@@ -70,10 +53,9 @@ def load_chemulator_cache(
     clamp: bool = True,
     source: str = "bundled",
 ) -> None:
-    """Load a Chemulator model and fix the output species (those the opacities need).
+    """Load the model and set the output species.
 
-    ``source`` is ``"bundled"`` (default: :mod:`emulators.chemulator`) or
-    ``"installed"`` (an installed upstream ``chemulator`` package).
+    source is ``bundled`` (emulators.chemulator) or ``installed`` (chemulator package).
     """
     global _CACHE
     source = str(source).lower()
@@ -89,10 +71,12 @@ def load_chemulator_cache(
             ) from exc
     else:
         raise ValueError(f"chemulator.source must be 'bundled' or 'installed', not {source!r}")
+    # Load the network, and the species it has
     model = chemulator.get_model(model_path)
     available = set(model.info["species"])
     species = tuple(s for s in species_out if s in available)
     unmapped = tuple(s for s in species_out if s not in available)
+    # Keep for the forward model
     _CACHE = _ChemulatorCache(
         model=model,
         species_out=species,
@@ -112,6 +96,7 @@ def is_chemulator_cache_loaded() -> bool:
 
 
 def get_chemulator_cache_info() -> dict:
+    """Settings and species of the loaded network."""
     if _CACHE is None:
         return {}
     return {
@@ -134,21 +119,21 @@ def CE_chemulator(
     params: Dict[str, jnp.ndarray],
     nlay: int,
 ) -> Dict[str, jnp.ndarray]:
-    """Equilibrium VMR profiles (and ``__mu_lay__``) from Chemulator.
-
-    ``p_lay`` is in dyne cm^-2 (converted to bar here); ``T_lay`` in K.
-    """
+    """Equilibrium VMRs, p_lay [dyne cm-2], T_lay [K]. Also returns the mean molecular weight, ``__mu_lay__``."""
     del nlay
     if _CACHE is None:
         raise RuntimeError("Chemulator cache not loaded. Call load_chemulator_cache() first.")
+    # Element ratios, from the parameters or the config
     calculate_equilibrium_abundances = _CACHE.backend.calculate_equilibrium_abundances
 
     s_to_o = params["S_to_O"] if "S_to_O" in params else _CACHE.s_to_o
     n_to_o = params["N_to_O"] if "N_to_O" in params else _CACHE.n_to_o
+    # Run the network
     out = calculate_equilibrium_abundances(
         T_lay, p_lay / bar, params["M_to_H"], params["C_to_O"], s_to_o, n_to_o,
         model=_CACHE.model, clamp=_CACHE.clamp,
     )
+    # VMRs and mean molecular weight
     dtype = T_lay.dtype
     vmr = {sp: jnp.asarray(out[sp], dtype=dtype) for sp in _CACHE.species_out}
     vmr["__mu_lay__"] = jnp.asarray(out["MMW"], dtype=dtype)

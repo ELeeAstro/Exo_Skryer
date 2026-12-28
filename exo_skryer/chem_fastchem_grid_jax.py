@@ -1,7 +1,4 @@
-"""
-chem_fastchem_grid_jax.py
-=========================
-"""
+"""Interpolation of precomputed FastChem equilibrium grids."""
 
 from __future__ import annotations
 
@@ -52,7 +49,7 @@ _REQUIRED_KEYS_LOG10 = (
     "species_names",
 )
 
-# 5D grid: (T, p, [M/H], [C/H], [O/H]); metals other than C and O scale with [M/H] (all axes in dex).
+# Grid in (T, p, [M/H], [C/H], [O/H]), all composition axes in dex
 _REQUIRED_KEYS_LOG10_CH_OH = (
     "log10_temperature",
     "log10_pressure",
@@ -64,13 +61,13 @@ _REQUIRED_KEYS_LOG10_CH_OH = (
     "species_names",
 )
 
-# Retrieval parameter feeding each composition axis, in grid-axis order.
+# Parameter of each composition axis, in grid order
 COMP_PARAMS_MH_CO = ("M_to_H", "C_to_O")
 COMP_PARAMS_MH_CH_OH = ("M_to_H", "C_to_H", "O_to_H")
 
 
 def _safe_log10_axis(name: str, arr: np.ndarray) -> np.ndarray:
-    """Return log10(arr) for a strictly positive 1D axis."""
+    """log10 of a positive axis."""
     if np.any(arr <= 0.0):
         raise ValueError(
             f"FastChem grid axis '{name}' must be strictly positive for log10 interpolation."
@@ -96,17 +93,19 @@ def _assert_strictly_increasing(name: str, arr: np.ndarray) -> None:
 
 
 def _canonical_formula(name: str) -> str:
-    """Convert FastChem-like symbol to compact formula (e.g., C1O1 -> CO)."""
+    """FastChem symbol to formula, e.g. C1O1 to CO."""
     text = str(name).strip()
     if not text:
         return text
+    # Electrons and positrons
     if text in ("e-", "e+"):
         return text
-    # Preserve charged-species symbols exactly (e.g., H1-, V1+, Cr+).
+    # Keep ions as they are
     if "+" in text or "-" in text:
         return text
 
-    text = re.sub(r"_[0-9]+$", "", text)  # Drop isotopologue suffixes like _1.
+    text = re.sub(r"_[0-9]+$", "", text)  # drop suffixes such as _1
+    # Elements and counts, without a count of 1
     tokens = re.findall(r"([A-Z][a-z]?)([0-9]*)", text)
     if not tokens:
         return text
@@ -134,12 +133,10 @@ def _build_symbol_maps() -> tuple[dict[str, str], dict[str, str]]:
 
 @dataclass(frozen=True)
 class FastChemGridModel:
-    """A FastChem grid over (T, p, composition axes...).
+    """FastChem grid in (T, p, composition).
 
-    ``comp_params`` names the retrieval parameter feeding each composition axis, in axis order:
-    ("M_to_H", "C_to_O") for the 4D grid, ("M_to_H", "C_to_H", "O_to_H") for the 5D [C/H], [O/H]
-    grid. ``interp_comp`` holds the matching interpolation axes (C/O in log10; [X/H] already dex).
-    ``C_O`` / ``interp_C_O`` are None for the 5D grid.
+    comp_params are the parameters of the composition axes: M_to_H, C_to_O or M_to_H, C_to_H, O_to_H.
+    The interpolation axes are log10 T, log10 p, log10 C/O and [X/H] in dex. C_O is None for the [C/H], [O/H] grid.
     """
     temperature: jnp.ndarray
     pressure: jnp.ndarray
@@ -170,14 +167,14 @@ INTERP_METHODS = ("linear", "pchip")
 
 
 def _pchip_edge_slope(h0, h1, m0, m1):
-    """One-sided three-point end slope, limited as in scipy.interpolate.PchipInterpolator."""
+    """Slope at the end nodes, as scipy PchipInterpolator."""
     d = ((2.0 * h0 + h1) * m0 - h0 * m1) / (h0 + h1)
     d = jnp.where(jnp.sign(d) != jnp.sign(m0), 0.0, d)
     return jnp.where((jnp.sign(m0) != jnp.sign(m1)) & (jnp.abs(d) > 3.0 * jnp.abs(m0)), 3.0 * m0, d)
 
 
 def _pchip_interior_slope(h0, h1, m0, m1):
-    """Fritsch-Carlson weighted harmonic mean; zero at a local extremum (keeps it monotone)."""
+    """Slope at the inner nodes (Fritsch-Carlson), zero at an extremum."""
     w1, w2 = 2.0 * h1 + h0, h1 + 2.0 * h0
     ok = m0 * m1 > 0.0
     den = jnp.where(ok, w1 * m1 + w2 * m0, 1.0)
@@ -185,16 +182,19 @@ def _pchip_interior_slope(h0, h1, m0, m1):
 
 
 def _pchip_window(xw, yw, k, x):
-    """Cubic Hermite in cell k (0..2) of a 4-node window; xw (4,), yw (4, ...) -> (...)."""
+    """Cubic Hermite in cell k of a 4 node window, xw (4,), yw (4, ...)."""
+    # Slopes between the four nodes
     h = jnp.diff(xw)
     hb = h.reshape((3,) + (1,) * (yw.ndim - 1))
     m = jnp.diff(yw, axis=0) / hb
+    # Node slopes
     d = jnp.stack([
         _pchip_edge_slope(hb[0], hb[1], m[0], m[1]),
         _pchip_interior_slope(hb[0], hb[1], m[0], m[1]),
         _pchip_interior_slope(hb[1], hb[2], m[1], m[2]),
         _pchip_edge_slope(hb[2], hb[1], m[2], m[1]),
     ])
+    # Cubic Hermite polynomial in interval k
     hk = h[k]
     t = (x - xw[k]) / hk
     t2, t3 = t * t, t * t * t
@@ -203,18 +203,13 @@ def _pchip_window(xw, yw, k, x):
 
 
 class PchipGridInterpolator:
-    """Tensor-product PCHIP on a rectilinear grid (JAX, differentiable); a drop-in for the linear
-    RegularGridInterpolator used here, called as ``f(points)`` with points (npts, ndim).
+    """Monotone cubic (PCHIP) interpolation on a rectilinear grid, one axis after the other.
 
-    Each axis needs at least 4 nodes. Per axis the query cell is interpolated from a 4-node window
-    starting at clip(i - 1, 0, n - 4); the PCHIP slopes on that window equal the global ones at the
-    two nodes bounding the cell, so the result matches scipy's
-    ``RegularGridInterpolator(method="pchip")`` to rounding when axes are reduced in the same order.
-    Here the first axis is reduced first (scipy starts from the last); the difference is a fraction of
-    the interpolation error. Points outside the grid are clipped to it.
+    Called as f(points) with points (npts, ndim). Needs 4 nodes on every axis, points are limited to the grid.
     """
 
     def __init__(self, axes, values):
+        # Axes and their limits
         self.axes = tuple(axes)
         self.values = values
         for ax in self.axes:
@@ -224,6 +219,7 @@ class PchipGridInterpolator:
         self._hi = jnp.stack([ax[-1] for ax in self.axes])
 
     def _point(self, p):
+        # First node of the four around the point, on every axis
         starts, ks = [], []
         for ax, x in zip(self.axes, p):
             n = ax.shape[0]
@@ -231,10 +227,12 @@ class PchipGridInterpolator:
             s = jnp.clip(i - 1, 0, n - 4)
             starts.append(s.astype(jnp.int32))
             ks.append((i - s).astype(jnp.int32))
+        # Read the block around the point
         nd = len(self.axes)
         trail = self.values.shape[nd:]
         block = jax.lax.dynamic_slice(self.values, tuple(starts) + (jnp.int32(0),) * len(trail),
                                       (4,) * nd + trail)
+        # Interpolate one axis at a time
         for d in range(nd):
             xw = jax.lax.dynamic_slice(self.axes[d], (starts[d],), (4,))
             block = _pchip_window(xw, block, ks[d], p[d])
@@ -254,11 +252,7 @@ def _make_interpolator(axes, values, interp: str):
 
 
 def resolve_grid_path(grid_path: str | Path) -> Path:
-    """Path of a FastChem grid, preferring a .zarr.zip next to a requested .npz.
-
-    The .zarr.zip version (opac_data/DACE_tools/convert_aux_to_zarr.py) holds the same values with one chunk
-    per species, so a run reads only its species (~ms instead of ~2 s for the full 5D grid).
-    """
+    """Path of a FastChem grid. The .zarr.zip version next to a .npz is used if it exists."""
     path = Path(grid_path).expanduser().resolve()
     if path.suffix == ".npz":
         zpath = path.with_name(path.name[:-4] + ".zarr.zip")
@@ -271,7 +265,8 @@ def resolve_grid_path(grid_path: str | Path) -> Path:
 
 
 def _open_grid(path: Path):
-    """(array keys, get(key) -> array, get_vmr(key, indices | None) -> array) for .npz or .zarr(.zip)."""
+    """Array keys, and functions to read an array and the mixing ratios, for .npz or .zarr(.zip)."""
+    # zarr
     if path.name.endswith(".zarr.zip") or path.suffix == ".zarr":
         import zarr
         from zarr.storage import ZipStore
@@ -288,6 +283,7 @@ def _open_grid(path: Path):
             return arr.get_orthogonal_selection((slice(None),) * (arr.ndim - 1) + (list(indices),))
         return keys, get, get_vmr
 
+    # npz
     data = np.load(path, allow_pickle=False)
 
     def get_vmr(key, indices):
@@ -297,7 +293,7 @@ def _open_grid(path: Path):
 
 
 def grid_co_convention(npz_path: "str | Path") -> "str | None":
-    """C/O convention of a grid: 'co_total' (kind MH_COtot), 'o_fixed' (MH_CO or no kind), None for [C/H], [O/H]."""
+    """C/O convention of a grid, co_total (kind MH_COtot) or o_fixed, None for [C/H], [O/H] grids."""
     path = resolve_grid_path(npz_path)
     keys, _, _ = _open_grid(path)
     if all(k in keys for k in _REQUIRED_KEYS_LOG10_CH_OH):
@@ -325,12 +321,11 @@ def load_fastchem_grid_species(
     species_map_override: dict[str, str] | None = None,
     interp: str = "pchip",
 ) -> tuple[FastChemGridModel, dict[str, int], list[str]]:
-    """Load only the grid species needed for ``species_out``.
+    """Load the grid for the needed species only.
 
-    Species are resolved from the names alone, then only their mixing ratios are read (from a
-    .zarr.zip; a .npz is read whole and sliced). Returns (model holding the resolved species in the
-    order of ``species_out``, {species: index in that model}, unmapped species).
+    Returns the model, the index of each species in it, and the species not in the grid.
     """
+    # Indices of the species in the grid
     path = resolve_grid_path(grid_path)
     _, get, _ = _open_grid(path)
     raw, canonical = _species_index(_decode_species_names(np.asarray(get("species_names"))))
@@ -344,23 +339,21 @@ def load_fastchem_grid_species(
             "No requested opacity species could be mapped to FastChem grid species. "
             f"Requested={list(species_out)}"
         )
+    # Read only these species
     model = load_fastchem_grid(path, indices=[resolved[s] for s in names], interp=interp)
     return model, {s: i for i, s in enumerate(names)}, missing
 
 
 def _fill_failed_points(log10_vmr: np.ndarray, log10_mmw: np.ndarray, name: str) -> None:
-    """In place: replace NaN grid points (failed FastChem solves) by their nearest valid point.
-
-    Nearest is measured in grid-index space over all axes, so a failed point on an axis edge takes
-    the value of its neighbour one step in. Without this, linear interpolation returns NaN anywhere
-    in a cell touching a failed point.
-    """
+    """Replace failed (NaN) grid points by the nearest valid point, in place."""
+    # Points where FastChem failed
     bad = np.isnan(log10_mmw) | np.isnan(log10_vmr).any(axis=-1)
     n_bad = int(bad.sum())
     if n_bad == 0:
         return
     if n_bad == bad.size:
         raise ValueError(f"FastChem grid {name}: every grid point is NaN.")
+    # Copy the nearest good point
     from scipy.ndimage import distance_transform_edt
     nearest = distance_transform_edt(bad, return_distances=False, return_indices=True)
     src = tuple(ix[bad] for ix in nearest)
@@ -372,19 +365,23 @@ def _fill_failed_points(log10_vmr: np.ndarray, log10_mmw: np.ndarray, name: str)
 
 def load_fastchem_grid(npz_path: str | Path, indices: list[int] | None = None,
                        interp: str = "pchip") -> FastChemGridModel:
-    """Load and validate a FastChem grid (.npz or .zarr.zip).
+    """Load a FastChem grid (.npz or .zarr.zip).
 
-    Supported layouts (detected from the keys):
-      - (T, p, [M/H], C/O), log10 or linear keys  -> parameters M_to_H, C_to_O
-      - (T, p, [M/H], [C/H], [O/H]), log10 keys   -> parameters M_to_H, C_to_H, O_to_H
+    Layouts: (T, p, [M/H], C/O) or (T, p, [M/H], [C/H], [O/H]).
 
-    With ``indices`` only those species are loaded (in that order); a .zarr.zip then reads only
-    their chunks. ``interp`` is "pchip" (default; monotone cubic) or "linear"; see
-    `PchipGridInterpolator`. Both work on log10 values over the log10 / dex axes.
+    Parameters
+    ----------
+    npz_path : path
+        Grid file.
+    indices : list of int, optional
+        Species to load, all if None.
+    interp : str
+        "pchip" or "linear", in log10 of the mixing ratios.
     """
     interp = str(interp).lower()
     if interp not in INTERP_METHODS:
         raise ValueError(f"FastChem grid interpolation must be one of {INTERP_METHODS}, got {interp!r}.")
+    # Which kind of grid it is
     path = resolve_grid_path(npz_path)
     keys, get, get_vmr = _open_grid(path)
 
@@ -403,10 +400,12 @@ def load_fastchem_grid(npz_path: str | Path, indices: list[int] | None = None,
         return np.asarray(get(key), dtype=np.float64)
 
     CO_np = None
+    # log10 grids
     if has_ch_oh or has_log10:
         interp_T_np = f64("log10_temperature")
         interp_P_np = f64("log10_pressure")
-        MH_np = f64("log10_M_H")                       # [M/H] is already dex.
+        MH_np = f64("log10_M_H")  # [M/H] in dex
+        # Axes of the composition
         if has_ch_oh:
             comp_params = COMP_PARAMS_MH_CH_OH
             comp_np = [MH_np, f64("log10_C_H"), f64("log10_O_H")]
@@ -419,12 +418,14 @@ def load_fastchem_grid(npz_path: str | Path, indices: list[int] | None = None,
             comp_names = ["M_H", "C_O"]
         T_np = np.power(10.0, interp_T_np)
         P_np = np.power(10.0, interp_P_np)
+        # VMRs and mean molecular weight
         vmr_np = np.asarray(get_vmr("log10_mixing_ratios", indices), dtype=np.float64)
         mmw_np = f64("log10_mean_molecular_weight")
         _fill_failed_points(vmr_np, mmw_np, path.name)
         log10_vmr = jnp.asarray(vmr_np)
         log10_mmw = jnp.asarray(mmw_np)
     else:
+        # Linear grids, convert to log10
         T_np = f64("temperature")
         P_np = f64("pressure")
         MH_np = f64("M_H")
@@ -433,17 +434,19 @@ def load_fastchem_grid(npz_path: str | Path, indices: list[int] | None = None,
         mmw_np = np.maximum(f64("mean_molecular_weight"), 1e-300)
         log10_vmr = jnp.log10(jnp.asarray(vmr_np))
         log10_mmw = jnp.log10(jnp.asarray(mmw_np))
-        # Always interpolate in log-space: T, P, C/O as log10 axes; M/H is already dex.
+        # log10 axes for T, p and C/O, [M/H] is in dex
         interp_T_np = _safe_log10_axis("temperature", T_np)
         interp_P_np = _safe_log10_axis("pressure", P_np)
         comp_params = COMP_PARAMS_MH_CO
         comp_np = [MH_np, _safe_log10_axis("C_O", CO_np)]
         comp_names = ["M_H", "C_O"]
 
+    # Species names
     species_names = _decode_species_names(np.asarray(get("species_names")))
     if indices is not None:
         species_names = tuple(species_names[i] for i in indices)
 
+    # Check the axes and shapes
     _assert_strictly_increasing("temperature", T_np)
     _assert_strictly_increasing("pressure", P_np)
     for name, ax in zip(comp_names, comp_np):
@@ -460,11 +463,13 @@ def load_fastchem_grid(npz_path: str | Path, indices: list[int] | None = None,
             f"FastChem mean_molecular_weight shape mismatch: expected {grid_shape}, got {log10_mmw.shape}"
         )
 
+    # Axes for the interpolation
     interp_T = jnp.asarray(interp_T_np, dtype=jnp.float64)
     interp_P = jnp.asarray(interp_P_np, dtype=jnp.float64)
     interp_comp = tuple(jnp.asarray(ax, dtype=jnp.float64) for ax in comp_np)
     species_index_raw, species_index_canonical = _species_index(species_names)
 
+    # Interpolators of the VMRs and mean molecular weight
     axes = (interp_T, interp_P) + interp_comp
     vmr_interp = _make_interpolator(axes, log10_vmr, interp)
     mmw_interp = _make_interpolator(axes, log10_mmw, interp)
@@ -497,7 +502,8 @@ def resolve_species_indices(
     species_out: list[str] | tuple[str, ...],
     species_map_override: dict[str, str] | None = None,
 ) -> tuple[dict[str, int], list[str]]:
-    """Resolve output species names to indices in the FastChem grid."""
+    """Index of each species in the grid, and the species not found."""
+    # Other names of the species
     overrides = species_map_override or {}
     sym_to_fc, fc_to_sym = _build_symbol_maps()
 
@@ -508,6 +514,7 @@ def resolve_species_indices(
         if not sp_name:
             continue
 
+        # Names to try: from the YAML, as given, FastChem symbol
         candidates: list[str] = []
         ov = overrides.get(sp_name)
         if ov:
@@ -516,6 +523,7 @@ def resolve_species_indices(
         if sp_name in sym_to_fc:
             candidates.append(sym_to_fc[sp_name])
 
+        # First name that is in the grid
         found_idx = None
         for cand in candidates:
             idx = model.species_index_raw.get(cand)
@@ -536,12 +544,8 @@ def resolve_species_indices(
 
 
 def select_species(model: FastChemGridModel, indices: list[int]) -> FastChemGridModel:
-    """Return a model holding only the species at ``indices``, in that order.
-
-    The grid is embedded as a constant in every jitted likelihood, so keeping only
-    the species in use cuts memory and compile time. Interpolation is per species,
-    so results are unchanged.
-    """
+    """Grid with only the species at the given indices."""
+    # Tables of these species only
     log10_vmr = model.mixing_ratios[..., jnp.asarray(indices, dtype=jnp.int32)]
     axes = model.interp_axes
     species_names = tuple(model.species_names[i] for i in indices)
@@ -559,7 +563,7 @@ def select_species(model: FastChemGridModel, indices: list[int]) -> FastChemGrid
 
 
 def comp_values_from_params(model: FastChemGridModel, params) -> tuple[jnp.ndarray, ...]:
-    """Composition-axis query values for ``model`` from the parameter dict (in axis order)."""
+    """Composition parameters of the grid, in axis order."""
     missing = [n for n in model.comp_params if n not in params]
     if missing:
         raise KeyError(f"FastChem grid needs parameters {list(model.comp_params)}; missing {missing}.")
@@ -572,19 +576,17 @@ def _build_points(
     p_lay_bar: jnp.ndarray,
     comp: tuple[jnp.ndarray, ...],
 ) -> jnp.ndarray:
-    """Query points (nlay, 2 + ncomp) in interpolation space, clipped to the grid ("clip" bounds).
-
-    ``comp`` holds the composition values in ``model.comp_params`` order: [M/H], [C/H], [O/H] in dex,
-    C/O linear (converted to log10 here).
-    """
+    """Interpolation points (nlay, 2 + n_comp), limited to the grid. C/O is linear in comp."""
     if len(comp) != len(model.comp_params):
         raise ValueError(f"Expected {len(model.comp_params)} composition values {model.comp_params}, got {len(comp)}.")
+    # Interpolation is in log10 T and p
     T_work = jnp.log10(jnp.maximum(T_lay, 1e-300))
     P_work = jnp.log10(jnp.maximum(p_lay_bar, 1e-300))
     cols = [
         jnp.clip(T_work, model.interp_temperature[0], model.interp_temperature[-1]),
         jnp.clip(P_work, model.interp_pressure[0], model.interp_pressure[-1]),
     ]
+    # Composition, the same for all layers
     for name, value, ax in zip(model.comp_params, comp, model.interp_comp):
         work = jnp.log10(jnp.maximum(value, 1e-300)) if name == "C_to_O" else value
         cols.append(jnp.full_like(cols[0], jnp.clip(work, ax[0], ax[-1])))
@@ -598,13 +600,10 @@ def interpolate_profile_vmap(
     comp: tuple[jnp.ndarray, ...],
     species_idx: jnp.ndarray,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
-    """Interpolate a profile using one batched interpolator call.
-
-    ``comp``: composition values in ``model.comp_params`` order (see `comp_values_from_params`).
-    """
+    """VMR (nlay, n_species) and mean molecular weight (nlay,) of a profile, all layers at once."""
     points = _build_points(model, T_lay, p_lay_bar, comp)
-    log10_vmr_all = model.vmr_interpolator(points)  # (nlay, nspecies)
-    log10_mmw = model.mmw_interpolator(points)      # (nlay,)
+    log10_vmr_all = model.vmr_interpolator(points)
+    log10_mmw = model.mmw_interpolator(points)
     log10_vmr = jnp.take(log10_vmr_all, species_idx, axis=-1)
     return jnp.power(10.0, log10_vmr), jnp.power(10.0, log10_mmw)
 
@@ -616,7 +615,8 @@ def interpolate_profile_scan(
     comp: tuple[jnp.ndarray, ...],
     species_idx: jnp.ndarray,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
-    """Interpolate a profile layer-by-layer with `lax.scan`."""
+    """As interpolate_profile_vmap, one layer at a time."""
+    # One layer at a time, to save memory
     points = _build_points(model, T_lay, p_lay_bar, comp)
 
     def _step(_, point):

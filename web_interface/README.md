@@ -1,29 +1,26 @@
-# Exo_Skryer Web Interface
+# Web app
 
-A Streamlit-based web interface for generating retrieval configuration YAML files.
+A Streamlit app that makes the YAML file of a retrieval. It is also [online](https://exoskryer.streamlit.app/).
 
-## Installation
-
-```bash
+```
 cd web_interface
 pip install -r requirements.txt
-```
-
-## Running the Interface
-
-```bash
 streamlit run app.py
 ```
 
-This will open a browser window at `http://localhost:8501`.
+It opens at `http://localhost:8501`.
 
-## Features
+| Section | Content |
+|---|---|
+| Data | observed spectra, stellar spectrum, NASA-9 folder |
+| Physics | geometry, T-p profile, chemistry, clouds, opacity sources |
+| Chemistry Backend | options of the chemistry scheme |
+| Opacity | line, Rayleigh, CIA and H- tables |
+| Parameters | fixed and sampled parameters, offsets and error inflation |
+| Sampling | sampler and its options |
+| Runtime | CPU or GPU |
+| Preview & Export | shows and downloads the YAML file |
 
-- **Data Configuration**: Set paths to observation files (whole terminator or east/west limbs, with an optional limb covariance `obs_cov`), stellar spectra, and thermodynamic databases
-- **Physics Configuration**: Configure radiative transfer scheme (emission: eaa, toon89, dda, sh4, adding-doubling), T-P profiles (with the parameters each needs), opacity sources, and cloud models
-- **Chemistry Backend**: Settings for FastChem grids, Chemulator (bundled emulator), easyCHEM, quench chemistry and atmodeller
-- **Opacity Configuration**: Add line species, Rayleigh scatterers, CIA pairs with custom paths
-- **Parameters**: Add retrieval parameters with priors (uniform/delta), transforms, and bounds; helpers for chemistry, cloud schemes, and the jitter `c` and instrument offsets, either sampled or integrated out (`marginalise`)
-- **Sampling**: Configure sampling engines (JAXNS, Dynesty, BlackJAX NS, BlackJAX SMC, NUTS, UltraNest, Nautilus, PyMultiNest, nessai, pocoMC)
-- **Runtime**: Set compute platform (`cpu` default, `cuda`, `rocm`), threads and GPU memory (`preallocate`, `mem_fraction`)
-- **Export**: Preview and download the generated YAML configuration file
+Not available in the app: `transit_1_5d_map`, `transit_2d`, `transit_3d` and `emission_1_5d`, the `file` and `optics_grid` schemes, and the precision of the emission. Add these to the YAML file by hand, see the [documentation](../docs/exo_skryer/yaml_configuration.rst).
+
+Run the forward model once before a retrieval, the app does not check the paths.

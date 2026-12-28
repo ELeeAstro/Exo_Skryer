@@ -1,17 +1,9 @@
-"""
-RT_trans_core_ck.py
-===================
+"""Transmission with correlated-k opacities.
 
-Correlated-k transmission entry points, for every geometry:
-
-- ``ck``: species already mixed into one k-table (ck_mix RORR / PRAS / LSE / DEEPSET).
-  The slant optical depth is summed along each ray at fixed g, and the transit depth
-  is the g-weighted mean.
-- ``ck_trans``: per-species tables mixed by random overlap in transmission space
-  (ck_mix: TRANS), T = exp(-tau_cont) * prod_s sum_g w_g exp(-tau_s,g).
-
-The shared radiative transfer is in ``RT_trans_core_os`` and the geometry in
-``RT_trans_geometry``. Geometry is chosen in the YAML with ``physics.rt_scheme``.
+- ``ck``: species mixed into one k-table (ck_mix: RORR or PRAS). The slant optical depth is summed along each ray at
+  fixed g, and the transit depth is the g-weighted mean.
+- ``ck_trans``: per-species tables mixed by random overlap in transmission (ck_mix: TRANS),
+  T = exp(-tau_cont) * prod_s sum_g w_g exp(-tau_s,g).
 """
 
 from __future__ import annotations
@@ -53,13 +45,10 @@ def _nwl(state):
     return state["wl"].shape[0] if "wl" in state else int(state["nwl"])
 
 
-# ---------------------------------------------------------------------------
 # Mixed k-tables (ck)
-# ---------------------------------------------------------------------------
 
 def _sum_opacity_components_ck(state, opacity_components, opac, continuum=_CONTINUUM) -> jnp.ndarray:
-    """Total opacity (nlay, nwl, ng): line (nlay, nwl, ng) plus the (nlay, nwl) ``continuum``
-    components broadcast over g."""
+    """Total opacity (nlay, nwl, ng): line opacity plus the ``continuum`` components, constant in g."""
     line_opacity = opacity_components.get("line")
     if line_opacity is None:
         ng = _get_ck_weights(opac).shape[-1]
@@ -77,6 +66,7 @@ def compute_transit_depth_1d_ck(
     opac: Dict[str, jnp.ndarray],
 ) -> Tuple[jnp.ndarray, jnp.ndarray]:
     """1D transit depth (nwl,) and normalised contribution function (nlay, nwl)."""
+    # Total opacity at every g-point
     contri_func = state.get("contri_func", False)
     nlay = state["dz"].shape[0]
     k_tot = _sum_opacity_components_ck(state, opacity_components, opac)
@@ -85,6 +75,7 @@ def compute_transit_depth_1d_ck(
     def run(k):
         return transit_depth_1d_from_opacity(state, k, contri_func, g_weights)
 
+    # Partial cloud cover, average of the cloudy and clear depth
     if "f_cloud" in params and "cloud" in opacity_components:
         cloud = opacity_components["cloud"]
         k_clear = k_tot - (cloud[:, :, None] if cloud.ndim == 2 else cloud)
@@ -93,9 +84,7 @@ def compute_transit_depth_1d_ck(
     return normalised_output(*run(k_tot), contri_func, nlay)
 
 
-# ---------------------------------------------------------------------------
 # Per-species random overlap in transmission (ck_trans)
-# ---------------------------------------------------------------------------
 
 def transit_depth_ro_product(
     P: jnp.ndarray,
@@ -109,19 +98,20 @@ def transit_depth_ro_product(
     g_weights: jnp.ndarray,         # (ng,)
 ) -> Tuple[jnp.ndarray, jnp.ndarray]:
     """T = exp(-tau_cont) * prod_s sum_g w_g exp(-tau_s,g). Returns D, dR2."""
+    # Continuum optical depth, the same for all species
     nray, nwl = P.shape[0], dtau_v_cont.shape[1]
     nspec, ng = sigma_perspecies.shape[0], sigma_perspecies.shape[-1]
     w = g_weights[:ng].astype(sigma_perspecies.dtype)
     tau_cont = slant_tau(P, dtau_v_cont)
 
     def _species(spec_idx: int, T_prod: jnp.ndarray) -> jnp.ndarray:
+        # Transmission of the species, averaged over g
         dtau_s = sigma_perspecies[spec_idx] * vmr_perspecies[spec_idx][:, None, None] * scale[:, None, None]
         tau_s = jnp.clip(slant_tau(P, dtau_s), 0.0, 300.0)
         T_s = jnp.sum(jnp.exp(-tau_s) * w[None, None, :], axis=-1)
         return T_prod * jnp.clip(T_s, 1e-99, 1.0)
 
-    # Unrolled over species (static count); the barrier keeps species sequential so only
-    # one (nray, nwl, ng) tau array is live at a time. A fori_loop would fail for nspec == 0.
+    # The barrier runs the species one after the other, so only one (nray, nwl, ng) array is in memory
     T_prod = jnp.ones((nray, nwl), dtype=sigma_perspecies.dtype)
     for spec_idx in range(nspec):
         T_prod = lax.optimization_barrier(_species(spec_idx, T_prod))
@@ -143,6 +133,7 @@ def compute_transit_depth_1d_ck_trans(
             "Contribution functions are not implemented for ck_mix=TRANS "
             "(RO transmission-product approximation)."
         )
+    # Cross sections and VMRs of each species
     sigma = opacity_components.get("line_perspecies")
     vmr = opacity_components.get("vmr_perspecies")
     if sigma is None or vmr is None:
@@ -151,9 +142,11 @@ def compute_transit_depth_1d_ck_trans(
             "'vmr_perspecies' in opacity_components. Use ck_mix: trans in config."
         )
 
+    # Ray geometry
     b, area, R_base = impact_parameters_1d(state)
     P = path_matrix_1d(state, b)
     scale = state["rho_lay"] * state["dz"]
+    # Continuum opacity
     g_weights = _get_ck_weights(opac)
     nlay = state["dz"].shape[0]
     cont = sum_present(opacity_components, _CONTINUUM)
@@ -164,6 +157,7 @@ def compute_transit_depth_1d_ck_trans(
         dtau_cont = jnp.maximum(k_cont, 0.0) * scale[:, None]
         return transit_depth_ro_product(P, area, R_base, state["R_s"], dtau_cont, sigma, vmr, scale, g_weights)
 
+    # Partial cloud cover, average of the cloudy and clear depth
     if "f_cloud" in params and "cloud" in opacity_components:
         cont_clear = jnp.maximum(cont - opacity_components["cloud"], 0.0)
         return mix_partial_cloud(params["f_cloud"], lambda cloudy: (*run(cont if cloudy else cont_clear), None),
@@ -186,23 +180,23 @@ def sector_dR2_ro(
 ):
     """ck_trans version of ``sector_dR2``: per-sector absorbing area (nsector, nwl) and R_base.
 
-    With ``cloud_fn(j)`` (cloud dtau (nslice, nlay[, nwl]), added to the continuum) the area
-    is (nsector, 2, nwl): clear and cloudy, sharing the per-species transmission product.
-    ``zone`` / ``cloudy``: zone edges folded onto the columns, as in ``sector_dR2``.
+    With ``cloud_fn(j)`` the area is (nsector, 2, nwl) for clear and cloudy. ``zone`` and ``cloudy`` as in
+    ``sector_dR2``.
     """
+    # Rays shared by all sectors
     b, area, R_base = shared_ray_grid(r_low, r_up)
 
     def sector(j):
+        # Ray paths and optical depths of the sector
         P, P_cld, opaque = zoned_paths(b, r_low[j], r_up[j], theta_edges, zone, cloudy)
         dtau_cont, dtau_spec = dtau_fn(j)
         ng = dtau_spec.shape[-1]
-        w = g_weights[:ng].astype(P.dtype)                    # float64 even when dtau is float32
+        w = g_weights[:ng].astype(P.dtype)  # float64 also for a float32 dtau
         T_prod = jnp.ones((b.shape[0], dtau_cont.shape[-1]), dtype=P.dtype)
         for s_idx in range(dtau_spec.shape[0]):
             if precision == "float32":
-                # tau, exp and the g-average in float32 (absolute error ~1e-7 in T_s); the g-average
-                # as a contraction with the weight vector, since a broadcast multiply + sum makes XLA
-                # materialise the weights at the full (nray, nwl, ng) shape. Product over species float64.
+                # tau, exp and the g-mean in float32, the product over species in float64.
+                # A contraction, as XLA would expand the weights to (nray, nwl, ng) in a multiply and sum
                 tau_s = jnp.clip(sector_slant_tau(P, dtau_spec[s_idx], precision, cast_back=False), 0.0, 300.0)
                 T_s = jnp.einsum("rwg,g->rw", jnp.exp(-tau_s), w.astype(jnp.float32),
                                  precision=lax.Precision.HIGHEST).astype(P.dtype)
@@ -210,12 +204,14 @@ def sector_dR2_ro(
                 tau_s = jnp.clip(sector_slant_tau(P, dtau_spec[s_idx], precision), 0.0, 300.0)
                 T_s = jnp.sum(jnp.exp(-tau_s) * w, axis=-1)
             T_prod = lax.optimization_barrier(T_prod * jnp.clip(T_s, 1e-99, 1.0))
+        # Slant optical depth of the continuum
         tau_cont = sector_slant_tau(P, dtau_cont, precision)
 
         def absorbing_area(t):
             T = jnp.exp(-jnp.clip(t, 0.0, 300.0)) * T_prod
             return jnp.sum(area[:, None] * jnp.where(opaque[:, None], 1.0, 1.0 - jnp.clip(T, 0.0, 1.0)), axis=0)
 
+        # Clear sector, or clear and cloudy together
         if cloud_fn is None:
             return absorbing_area(tau_cont)
         tau_c = sector_slant_tau(P_cld, cloud_fn(j), precision)
@@ -242,7 +238,7 @@ def transit_depth_columns_ro(
 
 def column_dtau_ck(state, comps, opac, clear: bool = False):
     """Vertical optical depth (nlay, nwl, ng) of one column; ``clear`` drops the cloud opacity."""
-    # Clear: the cloud is left out of the sum, not subtracted (see column_dtau_os).
+    # Leave the cloud out of the sum, see column_dtau_os
     k = _sum_opacity_components_ck(state, comps, opac, _CLEAR_CONTINUUM if clear else _CONTINUUM)
     return vertical_tau(k, state["rho_lay"], state["dz"])
 
@@ -250,14 +246,15 @@ def column_dtau_ck(state, comps, opac, clear: bool = False):
 def column_dtau_ck_trans(state, comps, clear: bool = False, dtype=None):
     """(continuum dtau (nlay, nwl), per-species dtau (nspec, nlay, nwl, ng)) of one column.
 
-    With ``dtype`` (e.g. float32) both are built in it: the per-species dtau, the largest
-    tensor of the model, is then never formed in float64.
+    ``dtype`` (e.g. float32) is the precision of both, so the large per-species array is never made in float64.
     """
+    # Continuum optical depth
     scale = state["rho_lay"] * state["dz"]
-    cont = sum_present(comps, _CLEAR_CONTINUUM if clear else _CONTINUUM)   # clear: cloud left out
+    cont = sum_present(comps, _CLEAR_CONTINUUM if clear else _CONTINUUM)
     if cont is None:
         cont = jnp.zeros((state["rho_lay"].shape[0], _nwl(state)), dtype=state["rho_lay"].dtype)
     dcont = jnp.maximum(cont, 0.0) * scale[:, None]
+    # Column density of each species
     coef = comps["vmr_perspecies"] * scale[None, :]                       # (nspec, nlay)
     line = comps["line_perspecies"]
     if dtype is not None:

@@ -1,27 +1,5 @@
 #!/usr/bin/env python3
-"""
-posterior_nautilus.py
-=====================
-
-Overview:
-    Generate a corner-style plot (pairwise marginalized posterior) from a
-    Nautilus nested sampling HDF5 checkpoint file produced by the retrieval
-    pipeline.
-
-    Mirrors posterior_corner.py in style and options, but reads from
-    nautilus_checkpoint.hdf5 instead of posterior.nc.  The prior is
-    reconstructed from the retrieval YAML config so the Nautilus Sampler
-    can be re-hydrated from the checkpoint without re-running.
-
-    By default importance weights are passed directly to corner (the native
-    Nautilus approach, more accurate than equal-weight resampling).  Use
-    --equal-weight to request the resampled posterior instead.
-
-Sections to complete:
-    - Usage
-    - Key Functions
-    - Notes
-"""
+"""Corner plot from the nautilus checkpoint (nautilus_checkpoint.hdf5), with importance weights or --equal-weight."""
 
 from __future__ import annotations
 
@@ -37,16 +15,8 @@ import yaml
 from scipy import stats as sps
 
 
-# ---------------------------------------------------------------------------
-# Prior / checkpoint helpers
-# ---------------------------------------------------------------------------
-
 def _build_prior_from_config(cfg: Dict[str, Any]):
-    """
-    Reconstruct a Nautilus Prior from the retrieval YAML config dict.
-    Returns (prior, param_names) where param_names lists every free parameter
-    (delta parameters are skipped, matching build_prior_nautilus in the sampler).
-    """
+    """Nautilus prior from the config, and the sampled parameter names."""
     try:
         from nautilus import Prior
     except ImportError:
@@ -57,6 +27,7 @@ def _build_prior_from_config(cfg: Dict[str, Any]):
     prior = Prior()
     param_names: List[str] = []
 
+    # Prior of each sampled parameter
     for p in cfg.get("params", []):
         name = p.get("name")
         dist = str(p.get("dist", "")).lower()
@@ -95,19 +66,18 @@ def _load_nautilus_checkpoint(
     config_path: Path,
     equal_weight: bool = False,
 ) -> Tuple[Dict[str, np.ndarray], np.ndarray, np.ndarray, List[str]]:
-    """
-    Re-hydrate a Nautilus Sampler from an HDF5 checkpoint file and extract
-    the posterior.
-
-    A dummy likelihood is passed to the Sampler constructor; posterior()
-    does not call the likelihood so the checkpoint data is returned as-is.
+    """Read the posterior from the nautilus checkpoint.
 
     Returns
     -------
-    points     : dict of {param_name: 1D array}
-    log_w      : 1D array of log importance weights (uniform if equal_weight)
-    log_l      : 1D array of log-likelihood values
-    param_names: ordered list of free parameter names
+    points : dict
+        Samples (N,) of each parameter.
+    log_w : array
+        Log weights.
+    log_l : array
+        Log likelihood.
+    param_names : list
+        Sampled parameters.
     """
     try:
         from nautilus import Sampler
@@ -119,12 +89,14 @@ def _load_nautilus_checkpoint(
     with config_path.open("r", encoding="utf-8") as fh:
         cfg = yaml.safe_load(fh) or {}
 
+    # Same prior as in the retrieval
     prior, param_names = _build_prior_from_config(cfg)
 
-    # Dummy likelihood — only needed for the Sampler constructor; never called here.
+    # The sampler needs a likelihood, it is not called
     def _dummy_likelihood(_theta):
         return 0.0
 
+    # Read the checkpoint
     sampler = Sampler(
         prior=prior,
         likelihood=_dummy_likelihood,
@@ -137,22 +109,19 @@ def _load_nautilus_checkpoint(
             return_as_dict=True, equal_weight=equal_weight
         )
     except TypeError:
-        # Older Nautilus versions without return_as_dict
+        # Older versions of nautilus
         points, log_w, log_l = sampler.posterior(equal_weight=equal_weight)
         if not isinstance(points, dict):
             arr = np.asarray(points, dtype=np.float64)
             points = {name: arr[:, i] for i, name in enumerate(param_names)}
 
+    # Arrays
     points = {k: np.asarray(v, dtype=np.float64) for k, v in points.items()}
     log_w = np.asarray(log_w, dtype=np.float64)
     log_l = np.asarray(log_l, dtype=np.float64)
 
     return points, log_w, log_l, param_names
 
-
-# ---------------------------------------------------------------------------
-# Variable / label helpers  (mirrors posterior_corner.py)
-# ---------------------------------------------------------------------------
 
 def _resolve_var_names(
     param_names: List[str], requested: Sequence[str] | None
@@ -174,25 +143,25 @@ def _convert_clr_to_vmr(
     points: Dict[str, np.ndarray],
     var_names: List[str],
 ) -> Tuple[Dict[str, np.ndarray], List[str]]:
-    """
-    Detect CLR parameters, convert to log10(VMR), and update the points dict.
-    Mirrors the xarray version in posterior_corner.py but works on plain dicts.
-    """
+    """Convert clr_<species> samples to log_10_f_<species>."""
     clr_names = [v for v in var_names if v.startswith("clr_")]
     if not clr_names:
         return points, var_names
 
     from exo_skryer.build_chem import clr_samples_to_vmr
 
-    species = [name[4:] for name in clr_names]  # strip "clr_" prefix
+    # Convert the samples to VMRs
+    species = [name[4:] for name in clr_names]  # remove clr_
     samples_dict = {name: points[name] for name in clr_names}
     derived = clr_samples_to_vmr(samples_dict, species)
 
+    # Add them to the samples
     pts = dict(points)
     for clr_name in clr_names:
         log_key = f"log_10_f_{clr_name[4:]}"
         pts[log_key] = derived[log_key]
 
+    # New names for the plot
     new_var_names = []
     for v in var_names:
         if v.startswith("clr_"):
@@ -209,7 +178,9 @@ def _build_sample_matrix(
     var_names: List[str],
     log_params: Set[str],
 ) -> np.ndarray:
+    """Samples of the plotted parameters, (n_samples, n_params)."""
     samples = []
+    # One column for each parameter
     for name in var_names:
         vec = np.asarray(points[name], dtype=float).ravel()
         if name in log_params:
@@ -306,14 +277,10 @@ def _load_corner_config(path: Path | None) -> Dict[str, Dict[str, Any]]:
     return out
 
 
-# ---------------------------------------------------------------------------
-# Axis / style helpers  (mirrors posterior_corner.py)
-# ---------------------------------------------------------------------------
-
 def _weighted_quantile(
     values: np.ndarray, quantile: float, weights: np.ndarray
 ) -> float:
-    """Compute a weighted quantile via sorted cumulative weights."""
+    """Weighted quantile."""
     sorter = np.argsort(values)
     sorted_values = values[sorter]
     cumulative = np.cumsum(weights[sorter])
@@ -325,15 +292,13 @@ def _update_histogram_quantile_styles(
     fig: plt.Figure,
     quantiles: Sequence[float],
 ) -> None:
-    """
-    Update the linestyles of quantile markers in diagonal histograms.
-    Dashed for median, dotted for credible intervals.
-    """
+    """Line styles of the quantiles: dashed for the median, dotted for the credible interval."""
     n_params = int(np.sqrt(len(fig.axes)))
     try:
         axes = np.array(fig.axes).reshape(n_params, n_params)
     except ValueError:
         return
+    # Panels on the diagonal
     for idx in range(n_params):
         ax = axes[idx, idx]
         for line in ax.get_lines():
@@ -353,10 +318,7 @@ def _replace_diag_with_kde(
     color: str,
     weights: np.ndarray | None = None,
 ) -> None:
-    """
-    Swap the diagonal histograms for KDE curves while retaining quantile markers.
-    Supports importance weights via seaborn's weights parameter.
-    """
+    """Replace the histograms by KDE curves, with weights."""
     n_params = samples.shape[1]
     try:
         axes = np.array(fig.axes).reshape(n_params, n_params)
@@ -364,6 +326,7 @@ def _replace_diag_with_kde(
         print("[posterior_nautilus] Could not reshape axes grid for KDE replacement.")
         return
 
+    # Panels on the diagonal
     for idx in range(n_params):
         ax = axes[idx, idx]
         xlabel = ax.get_xlabel()
@@ -378,6 +341,7 @@ def _replace_diag_with_kde(
             bw_adjust=1.0,
             weights=weights,
         )
+        # Lines at the quantiles
         for q in quantiles:
             if weights is not None:
                 val = _weighted_quantile(samples[:, idx], q, weights)
@@ -386,6 +350,7 @@ def _replace_diag_with_kde(
             linestyle = "--" if np.isclose(q, 0.5) else ":"
             ax.axvline(val, color=color, linestyle=linestyle, linewidth=1.0, alpha=0.9)
 
+        # Median and range as title
         if len(quantiles) >= 3:
             def _q(frac):
                 return (
@@ -404,34 +369,23 @@ def _replace_diag_with_kde(
             ax.set_xticklabels([])
 
 
-# ---------------------------------------------------------------------------
-# Main plotting function
-# ---------------------------------------------------------------------------
-
 def plot_corner_nautilus(
     checkpoint_path: Path,
     config_path: Path | None = None,
     params: Sequence[str] | None = None,
     outname: str = "posterior_corner_nautilus",
-    quantiles: Sequence[float] = (0.1585, 0.5, 0.8415),  # 1σ for 1D Gaussian
+    quantiles: Sequence[float] = (0.1585, 0.5, 0.8415),  # 1 sigma
     extra_log_params: Sequence[str] | None = None,
     label_map_path: Path | None = None,
     kde_diag: bool = False,
     enforce_label_map: bool = False,
     equal_weight: bool = False,
 ) -> Path:
-    """
-    Load nautilus_checkpoint.hdf5, select variables, and save a classic corner
-    plot with histograms, scatter points, and density contours.
-
-    When equal_weight=False (default) importance weights are forwarded to
-    corner.corner() directly — the recommended Nautilus approach.
-    When equal_weight=True the sampler performs weighted resampling before
-    returning, and corner receives unweighted samples.
-    """
+    """Make the corner plot, with importance weights unless equal_weight is set."""
     if not checkpoint_path.exists():
         raise FileNotFoundError(f"Could not find checkpoint file: {checkpoint_path}")
 
+    # Config
     if config_path is None:
         default_cfg = checkpoint_path.parent / "retrieval_config.yaml"
         config_path = default_cfg if default_cfg.exists() else None
@@ -441,6 +395,7 @@ def plot_corner_nautilus(
         )
 
     print(f"[posterior_nautilus] Loading checkpoint: {checkpoint_path}")
+    # Posterior samples
     points, log_w, log_l, param_names = _load_nautilus_checkpoint(
         checkpoint_path, config_path, equal_weight=equal_weight
     )
@@ -448,7 +403,7 @@ def plot_corner_nautilus(
     n_total = len(next(iter(points.values()))) if points else 0
     print(f"[posterior_nautilus] Posterior samples: {n_total}")
 
-    # Normalised linear weights for corner (None when equal-weighted)
+    # Weights, None for equal weights
     if equal_weight:
         weights_plot = None
     else:
@@ -456,12 +411,13 @@ def plot_corner_nautilus(
         weights_plot = np.exp(lw)
         weights_plot /= weights_plot.sum()
 
-    # --- choose variables ---
+    # Parameters to plot
     var_names = _resolve_var_names(param_names, params)
 
-    # --- CLR → log10(VMR) conversion (if CLR parameters are present) ---
+    # CLR to log10 VMR
     points, var_names = _convert_clr_to_vmr(points, var_names)
 
+    # Labels
     config_data = _load_config_data(config_path)
 
     if label_map_path is None:
@@ -469,6 +425,7 @@ def plot_corner_nautilus(
         label_map_path = default_label_yaml if default_label_yaml.exists() else None
     corner_cfg = _load_corner_config(label_map_path)
 
+    # Keep only the parameters with a label
     if enforce_label_map and corner_cfg:
         filtered = [name for name in var_names if name in corner_cfg]
         skipped = [name for name in var_names if name not in corner_cfg]
@@ -481,7 +438,7 @@ def plot_corner_nautilus(
             raise ValueError("No variables remain after applying label-map filtering.")
         var_names = filtered
 
-    # plot_order from retrieval config + corner_config.yaml
+    # Order from the config or corner_config.yaml
     order_map = _extract_plot_order(config_data, var_names)
     label_order_overrides = {
         name: cfg.get("order")
@@ -493,7 +450,7 @@ def plot_corner_nautilus(
     if not var_names:
         raise ValueError("No parameters remain after applying plot_order filtering.")
 
-    # --- log10 handling ---
+    # log10
     log_params = _infer_log_params_from_config(config_data, var_names)
     if extra_log_params:
         log_params.update(extra_log_params)
@@ -503,7 +460,7 @@ def plot_corner_nautilus(
             f"{', '.join(sorted(log_params))}"
         )
 
-    # --- sample matrix & labels ---
+    # Samples and labels
     samples = _build_sample_matrix(points, var_names, log_params)
 
     labels = []
@@ -512,7 +469,7 @@ def plot_corner_nautilus(
         labels.append(corner_cfg.get(name, {}).get("label", default_label))
     print(f"[posterior_nautilus] Plotting variables: {', '.join(labels)}")
 
-    # --- style & corner call ---
+    # Corner plot
     sns.set_theme(style="ticks", palette="colorblind")
     contour_color = sns.color_palette("colorblind", 1)[0]
     scatter_color = "#808080"
@@ -529,6 +486,7 @@ def plot_corner_nautilus(
         "color": scatter_color,
     }
 
+    # Corner plot
     fig = corner.corner(
         samples,
         weights=weights_plot,
@@ -542,7 +500,7 @@ def plot_corner_nautilus(
         plot_density=True,
         fill_contours=False,
         contour_kwargs=contour_kwargs,
-        levels=[0.393, 0.864],  # 1-sigma and 2-sigma for 2D Gaussian
+        levels=[0.393, 0.864],  # 1 and 2 sigma
         plot_datapoints=True,
         data_kwargs=data_kwargs,
         max_n_ticks=4,
@@ -554,7 +512,7 @@ def plot_corner_nautilus(
     if fig is None:
         raise RuntimeError("corner.corner returned None; no plot generated.")
 
-    # Ensure bottom-row x-labels are set (sometimes corner hides one)
+    # x labels of the bottom row
     try:
         axes_grid = np.array(fig.axes).reshape(len(var_names), len(var_names))
         for ax in axes_grid.flat:
@@ -580,7 +538,7 @@ def plot_corner_nautilus(
     except ValueError:
         pass
 
-    # Update quantile line styles / replace with KDE
+    # Smooth curves on the diagonal
     if kde_diag:
         _replace_diag_with_kde(fig, samples, quantiles, contour_color, weights=weights_plot)
     else:
@@ -590,7 +548,7 @@ def plot_corner_nautilus(
         left=0.06, right=0.995, bottom=0.085, top=0.97, wspace=0.04, hspace=0.04
     )
 
-    # Per-parameter axis tweaks (optional, mirrors posterior_corner.py)
+    # Axis limits
     try:
         axes = np.array(fig.axes).reshape(len(var_names), len(var_names))
         if "R_p" in var_names:
@@ -605,6 +563,7 @@ def plot_corner_nautilus(
     except ValueError:
         pass
 
+    # Save the figure
     out_png = checkpoint_path.parent / f"{outname}.png"
     out_pdf = checkpoint_path.parent / f"{outname}.pdf"
     fig.savefig(out_png, dpi=200)
@@ -613,10 +572,6 @@ def plot_corner_nautilus(
     plt.show()
     return out_png
 
-
-# ---------------------------------------------------------------------------
-# CLI entry point
-# ---------------------------------------------------------------------------
 
 def main():
     ap = argparse.ArgumentParser(
@@ -681,9 +636,11 @@ def main():
     )
     args = ap.parse_args()
 
+    # Paths
     checkpoint_path = Path(args.checkpoint).resolve()
     config_path = Path(args.config).resolve() if args.config else None
     label_map_path = Path(args.label_map).resolve() if args.label_map else None
+    # Plot
     plot_corner_nautilus(
         checkpoint_path,
         config_path=config_path,

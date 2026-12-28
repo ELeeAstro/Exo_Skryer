@@ -1,91 +1,71 @@
-******************************
-Preparing Observational Data
-******************************
+**************************
+Preparing observed spectra
+**************************
 
-.. note::
-   This page is a placeholder and will be expanded in a future update.
-
-Exo_Skryer reads observational data via :py:func:`exo_skryer.read_obs.read_obs_data`.
-The data file is a whitespace-delimited text file whose path is set in the YAML
-configuration under ``data.obs``.
-
-File Format
------------
-
-Each row represents one spectral bin. Columns are:
+The data file is a text file with one row per spectral bin. Lines that start with ``#`` are comments.
 
 .. list-table::
    :header-rows: 1
-   :widths: 10 20 50
+   :widths: 18 82
 
    * - Column
-     - Name
-     - Description
-   * - 1
-     - ``wavelength``
-     - Central wavelength of the bin [micron]
-   * - 2
-     - ``delta_wavelength``
-     - Half-width of the wavelength bin [micron]
-   * - 3
-     - ``y``
-     - Observed quantity (e.g. :math:`(R_p/R_s)^2` for transmission, :math:`F_p/F_s` for emission)
-   * - 4
-     - ``dy``
-     - Symmetric uncertainty on ``y`` (1-sigma). If a 5th numeric column is present it is treated as the negative error bar, and the larger of the two is used.
-   * - 5 (optional)
-     - ``response_mode``
-     - Instrument response function for the bin (default: ``boxcar``); see `Response modes`_ below
-   * - 6 (optional)
-     - ``offset_group``
-     - Label grouping bins that share an instrument-offset parameter ``offset_<group>`` (e.g. ``MIRI``),
-       usually integrated out with ``marginalise: true`` (see :doc:`yaml_configuration`)
-
-Lines beginning with ``#`` are treated as comments.
-
-Response modes
---------------
-
-Each bin's model value is the high-resolution model spectrum averaged with a response function:
-
-* ``boxcar``: uniform average over the bin, :math:`\lambda \pm` ``dwl``.
-* ``gauss:<f>`` (alias ``gaussian:<f>``): Gaussian line-spread function centred on the bin, with
-  FWHM = ``f`` pixels, one pixel being the bin width ``2 dwl``. Use it when the observed (or
-  simulated) spectrum is sampled more finely than its resolution, e.g. ``gauss:2.2`` for JWST
-  NIRSpec PRISM, whose resolution element spans about 2.2 pixels. A ``boxcar`` there gives the
-  model sharper features than the data.
-* ``gauss_R:<R>`` (alias ``gaussian_R:<R>``): the same with FWHM = :math:`\lambda / R`.
-* ``S36``, ``S45``, ``MIRI_4A``: photon-weighted filter throughput curves from ``telescope_data/``.
-
-Gaussian windows reach 4 sigma either side of the bin centre, beyond the bin edges; the model
-wavelength grid is cut to cover them. Its resolution should be well above the data's (at least a
-few model points per sigma; a warning is printed otherwise).
-
-Example
--------
-
-A minimal four-column file:
+     - Content
+   * - ``wl``
+     - centre of the bin [um]
+   * - ``dwl``
+     - **half** width of the bin [um]
+   * - ``y``
+     - :math:`(R_{\rm p}/R_{\rm s})^{2}` for transmission, flux ratio or flux
+       [erg s\ :sup:`-1` cm\ :sup:`-2` cm\ :sup:`-1`] for emission
+   * - ``dy``
+     - 1 sigma error of ``y``
+   * - ``dy_lower``
+     - optional, lower error. The larger of the two is used
+   * - response
+     - optional, see below. ``boxcar`` if not given
+   * - offset group
+     - optional, name of the instrument. Bins with the same name share the parameter ``offset_<group>`` [ppm]
 
 .. code-block:: text
 
-   # wavelength  dwl       depth      uncertainty
-   1.0           0.01      0.0207     0.00008
-   1.1           0.01      0.0205     0.00007
-
-A six-column file with response mode and offset groups:
-
-.. code-block:: text
-
-   # wl    dwl     depth     dy       response  offset_group
+   # wl    dwl     depth     dy       response  group
    5.064   0.075   0.020065  0.000084 boxcar    MIRI
    5.214   0.075   0.020083  0.000091 boxcar    MIRI
 
-YAML Configuration
-------------------
-
-Point to the data file with:
+The path is relative to the YAML file:
 
 .. code-block:: yaml
 
    data:
-     obs: obs_data/my_planet.txt
+     obs: ../../obs_data/my_planet.txt
+
+Response functions
+------------------
+
+The model spectrum is averaged over each bin with a response function:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 75
+
+   * - Name
+     - Response
+   * - ``boxcar``
+     - uniform between ``wl - dwl`` and ``wl + dwl``
+   * - ``gauss:<f>``
+     - Gaussian with a FWHM of ``f`` pixels, one pixel is ``2 dwl``. E.g. ``gauss:2.2`` for JWST NIRSpec PRISM
+   * - ``gauss_R:<R>``
+     - Gaussian with a FWHM of :math:`\lambda / R`
+   * - ``S36``, ``S45``, ``MIRI_4A``
+     - photon weighted filter curve from ``telescope_data/``
+
+- Use a Gaussian when the spectrum is sampled more finely than its resolution.
+- Gaussians extend to 4 sigma on both sides of the centre. The model needs several wavelengths per sigma, there is a
+  warning if it has fewer than 3.
+- With correlated-k tables the model only covers the bins, so the wings are cut at the ends of the data and at gaps.
+
+Limb spectra
+------------
+
+``transit_1_5d`` uses two files, ``data.obs_east`` (evening) and ``data.obs_west`` (morning), as half-annulus depths
+:math:`0.5 (R_{\rm limb}/R_{\rm s})^{2}`. A measured covariance of the two can be given with ``data.obs_cov``.

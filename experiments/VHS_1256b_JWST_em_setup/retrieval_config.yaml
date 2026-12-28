@@ -1,31 +1,25 @@
-# ==================================================================================
-# VHS 1256b Emission Spectrum - JWST Setup
-# ==================================================================================
+# VHS 1256b emission spectrum, JWST
 
-# ----------------------------------------------------------------------------------
-# Data Section
-# ----------------------------------------------------------------------------------
+# Data
 data:
-  obs: ../../obs_data/VHS1256b_observed_data.txt   # retrieval format, from VHS1256b_V2.txt via convert_vhs1256b.py
+  obs: ../../obs_data/VHS1256b_observed_data.txt  # made with convert_vhs1256b.py
   obs_east: None
   obs_west: None
   stellar: None
   nasa9: ../../NASA9/
 
-# ----------------------------------------------------------------------------------
-# Physics Section
-# ----------------------------------------------------------------------------------
+# Physics
 physics:
   nlay: 99
 
-  # Vertical structure schemes
+  # Vertical structure
   vert_Tp: Modified_Milne
   vert_alt: hypsometric_variable_g_pref
   vert_chem: quench_approx
   vert_mu: dynamic
   vert_cloud: None
 
-  # Opacity sources
+  # Opacity schemes
   opac_line: os
   opac_ray: os
   opac_cia: os
@@ -40,16 +34,14 @@ physics:
   contri_func: false
   refraction: None
 
-# ----------------------------------------------------------------------------------
-# Opacity Section
-# ----------------------------------------------------------------------------------
+# Opacities
 opac:
   wl_master: ../../opac_data/os/wl_R30000.txt
   full_grid: false
   ck: false
   ck_mix: RORR
 
-  # Line opacity files
+  # Line opacity tables
   line:
     - {species: H2O, path: ../../opac_data/os/H2O_R30000.zarr.zip}
     - {species: CO, path: ../../opac_data/os/CO_R30000.zarr.zip}
@@ -64,54 +56,50 @@ opac:
     - {species: H2}
     - {species: He}
 
-  # CIA opacity files
+  # CIA tables
   cia:
     - {species: H2-H2, path: ../../opac_data/cia/H2-H2_2011.zarr.zip}
     - {species: H2-He, path: ../../opac_data/cia/H2-He_2011.zarr.zip}
 
-  # Special opacity (e.g. H- bound-free/free-free)
+  # Special opacity (H-)
   special: None
 
   # Cloud opacity
   cloud: None
 
-# ----------------------------------------------------------------------------------
-# Parameters Section
-# ----------------------------------------------------------------------------------
+# Parameters
 params:
-  # Brown dwarf scaling
+  # Brown dwarf
   - {name: R_s,        dist: delta,   value: 0.0,    transform: identity, init: 0.0}
   - {name: D,          dist: delta,   value: 22.16,  transform: identity, init: 22.16}
   - {name: R_p,        dist: delta,   value: 1.35,   transform: identity, init: 1.35}
   - {name: s_dilute,   dist: delta,   value: 1.0,    transform: identity, init: 1.0}
 
-  # Atmospheric boundaries
+  # Pressure grid
   - {name: p_bot,          dist: delta,   value: 1000.0, transform: identity, init: 1000.0}
   - {name: p_top,          dist: delta,   value: 1e-6,   transform: identity, init: 1e-6}
   - {name: log_10_p_ref,   dist: delta,   value: 1.0,    transform: identity, init: 1.0}
 
-  # Flux scaling and calibration
+  # Flux calibration
   - {name: log_10_f_p, dist: uniform, low: -1.0,   high: 0.7,   transform: logit, init: 0.0}
   - {name: c,   dist: uniform, low: -15.63, high: -6.66, transform: logit, init: -10.0, marginalise: true}
 
-  # Planetary parameters
+  # Planet
   - {name: log_10_g, dist: uniform, low: 4.0, high: 5.5, transform: logit, init: 4.7}
 
-  # T-p profile parameters (Modified_Milne)
+  # T-p profile (modified_milne)
   - {name: T_ratio,      dist: uniform, low: 0.1,  high: 0.9,    transform: logit, init: 0.5}
   - {name: T_int,        dist: uniform, low: 500.0, high: 1500.0, transform: logit, init: 1000.0}
   - {name: log_10_k_ir,  dist: uniform, low: -4,   high: 0,      transform: logit, init: -1}
   - {name: log_10_p_t,   dist: uniform, low: -2,   high: 3,      transform: logit, init: 0}
   - {name: beta,         dist: uniform, low: 0.01, high: 1.0,    transform: logit, init: 0.5}
 
-  # Chemistry parameters (quench_approx: CE from FastChem grid + quenching)
+  # Chemistry
   - {name: M_to_H,      dist: uniform, low: -1.0,  high: 3.0,  transform: logit, init: 0.0}
   - {name: C_to_O,      dist: uniform, low: 0.1,   high: 2.0,  transform: logit, init: 0.55}
   - {name: log_10_Kzz,  dist: uniform, low: 4.0,   high: 12.0, transform: logit, init: 8.0}
 
-# ----------------------------------------------------------------------------------
-# Sampling Section
-# ----------------------------------------------------------------------------------
+# Sampler
 sampling:
   engine: dynesty
 
@@ -128,10 +116,10 @@ sampling:
     s: 4
     k: 0
     c: null
-    allocation_target: uniform   # uniform, evidence_improving, posterior_improving
-    replacement_width: null      # parallel chains; null = 10 * free parameters
-    checkpoint_dir: null         # e.g. jaxns_checkpoint; resumes automatically if a checkpoint exists
-    checkpoint_cadence: 3600     # minimum seconds between saves, made at the end of a pass
+    allocation_target: uniform  # uniform | evidence_improving | posterior_improving
+    replacement_width: null  # parallel chains, null is 10 per parameter
+    checkpoint_dir: null  # e.g. jaxns_checkpoint, resumes from a checkpoint in this folder
+    checkpoint_cadence: 3600  # minimum time between checkpoints [s]
     verbose: true
 
     termination:
@@ -150,7 +138,7 @@ sampling:
     num_live_points: 150
     num_inner_steps: 50
     num_delete: 75
-    batch_size: 32                   # Particles evaluated together; sets peak memory, not the result. 0 = all at once
+    batch_size: 32  # particles evaluated together, 0 is all of them
     dlogz_stop: 0
     seed: 42
 
@@ -168,7 +156,7 @@ sampling:
     print_progress: true
     seed: 42
 
-  # UltraNest settings
+  # UltraNest
   ultranest:
     num_live_points: 1000
     min_num_live_points: 100
@@ -179,7 +167,7 @@ sampling:
     log_dir: ultranest_run
     resume: false
 
-  # Nautilus settings
+  # Nautilus
   nautilus:
     n_live: 1000
     n_update: null
@@ -200,7 +188,7 @@ sampling:
     equal_weight: true
     verbose: true
 
-  # PyMultiNest settings
+  # PyMultiNest
   pymultinest:
     n_live_points: 1000
     evidence_tolerance: 0.1
@@ -217,56 +205,52 @@ sampling:
     multimodal: true
     const_efficiency_mode: false
 
-  # nessai settings (normalising-flow proposals; needs the nessai extra)
+  # nessai
   nessai:
-    nlive: 2000                      # Number of live points
-    stopping: 0.1                    # dlogZ stopping criterion
+    nlive: 2000  # live points
+    stopping: 0.1  # remaining evidence
     seed: 42
-    output: nessai_run               # Output/checkpoint directory, relative to the output folder
-    resume: false                    # Continue from the checkpoint in output
-    checkpoint_interval: 600         # Seconds between checkpoints
-    pytorch_threads: 1               # CPU threads for flow training
-    plot: false                      # Write nessai's diagnostic plots to output
+    output: nessai_run  # output folder, relative to the output folder of the run
+    resume: false  # continue from the checkpoint
+    checkpoint_interval: 600  # time between checkpoints [s]
+    pytorch_threads: 1  # CPU threads of PyTorch
+    plot: false  # write the nessai plots
 
-  # BlackJAX persistent-sampling SMC settings
+  # BlackJAX persistent sampling (SMC)
   blackjax_smc:
-    num_particles: 1000              # Particles per temperature
-    num_mcmc_steps: 25               # Random-walk steps per particle per temperature
-    target_ess: 3.0                  # ESS target over all kept particles, as a multiple of num_particles
-    max_iterations: 200              # Upper limit on temperature steps; sets the stored array size
-    batch_size: 32                   # Particles per batch; lower it if memory runs out, 0 = all at once
+    num_particles: 1000  # particles per temperature
+    num_mcmc_steps: 25  # random walk steps per temperature
+    target_ess: 3.0  # effective sample size, as a multiple of num_particles
+    max_iterations: 200  # maximum number of temperatures
+    batch_size: 32  # particles evaluated together, 0 is all of them
     posterior_samples: 5000
     seed: 42
-    resume: false                    # Continue from checkpoint
+    resume: false  # continue from the checkpoint
     checkpoint: blackjax_smc_checkpoint.npz
-    checkpoint_interval: 600         # Seconds between checkpoints
+    checkpoint_interval: 600  # time between checkpoints [s]
 
-  # pocoMC settings (normalising-flow preconditioning; needs the pixi pocomc environment)
+  # pocoMC
   pocomc:
-    n_effective: 512                 # Effective sample size per temperature
-    n_active: 256                    # Particles moved per iteration
-    n_total: 4096                    # Effective samples to collect at the end
-    n_evidence: 4096                 # Importance samples for logZ
-    batch_size: 32                   # Likelihood batch; lower it if memory runs out, null = n_active
+    n_effective: 512  # effective sample size per temperature
+    n_active: 256  # particles moved per iteration
+    n_total: 4096  # effective samples at the end
+    n_evidence: 4096  # samples for ln Z
+    batch_size: 32  # particles evaluated together, null is n_active
     posterior_samples: 5000
     seed: 42
-    output: pocomc_run               # State directory, relative to the output folder
-    resume: false                    # Continue from the newest state in output
-    save_every: 5                    # Iterations between state files
-    pytorch_threads: 1               # CPU threads for flow training
-    progress: false                  # tqdm bar; keep false for batch jobs
+    output: pocomc_run  # output folder, relative to the output folder of the run
+    resume: false  # continue from the last state
+    save_every: 5  # iterations between state files
+    pytorch_threads: 1  # CPU threads of PyTorch
+    progress: false  # progress bar
 
-# ----------------------------------------------------------------------------------
-# Runtime Section
-# ----------------------------------------------------------------------------------
+# Runtime
 runtime:
-  platform: cpu                 # cpu | cuda | rocm (GPU: pixi run -e cuda / -e rocm)
+  platform: cpu  # cpu | cuda | rocm
   cuda_visible_devices: 0
   threads: 1
 
-# ----------------------------------------------------------------------------------
-# FastChem 5D Grid (CE backend for quench_approx)
-# ----------------------------------------------------------------------------------
+# FastChem grid
 fastchem_grid_jax:
   grid_path: ../../FastChem/fastchem_grid_MH_CO_gas_AG26_log10.zarr.zip
   solver:
@@ -275,9 +259,7 @@ fastchem_grid_jax:
     mode: clip
   species_map:
 
-# ----------------------------------------------------------------------------------
-# Quench Approximation
-# ----------------------------------------------------------------------------------
+# Quenched species
 quench_approx:
   quench_species:
     - CO

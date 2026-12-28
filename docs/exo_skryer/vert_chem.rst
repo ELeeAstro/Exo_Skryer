@@ -1,103 +1,96 @@
-***********************
-Chemistry Schemes
-***********************
+*********
+Chemistry
+*********
 
-The vertical chemistry routines calculate the volume mixing ratio (VMR) of each species, as defined as the fraction of the local total number density of the atmosphere.
-
-Exo Skryer provides several vertical chemistry calculation functions in the `~exo_skryer.vert_chem` module.
-
+The chemistry gives the volume mixing ratio (VMR) of each species in each layer, see `~exo_skryer.vert_chem`:
 
 .. math::
 
   X_{i} = \frac{n_{i}}{n_{\rm tot}}
 
-Several schemes are included in Exo Skryer, from simple constant profiles to chemical equilibrium to quenching timescale approximation.
-In many schemes we assume an H\ :sub:`2`-He dominated atmosphere, forcing the total VMR to satisfy
+.. list-table::
+   :header-rows: 1
+   :widths: 22 44 34
+
+   * - ``vert_chem``
+     - Method
+     - Needs
+   * - ``constant_vmr``
+     - constant VMRs
+     - ``log_10_f_<species>``
+   * - ``constant_vmr_clr``
+     - constant VMRs, as centred log-ratios
+     - ``clr_<species>`` or ``log_10_f_<species>``
+   * - ``fastchem_grid_jax``, ``ce``
+     - equilibrium, interpolated in a FastChem grid
+     - grid file, ``M_to_H``, ``C_to_O``
+   * - ``chemulator``
+     - equilibrium, neural network emulator of FastChem
+     - ``M_to_H``, ``C_to_O``
+   * - ``rate_ce``
+     - equilibrium, semi-analytic
+     - ``data.nasa9``, ``M_to_H``, ``C_to_O``
+   * - ``easychem_jax``
+     - equilibrium, Gibbs free energies
+     - ``data.nasa9``, species list, ``M_to_H``, ``C_to_O``
+   * - ``atmodeller``
+     - equilibrium with atmodeller
+     - species list, ``M_to_H``, ``C_to_O``
+   * - ``quench_approx``
+     - FastChem grid with quenching
+     - as ``fastchem_grid_jax``, ``log_10_Kzz``, ``log_10_g``
+   * - ``file``
+     - from a file
+     - see ``profile`` in :doc:`yaml_configuration`
+
+Metallicity and C/O
+-------------------
+
+``M_to_H`` is [M/H] in dex and ``C_to_O`` the number ratio. Solar abundances are from `Amarsi & Grevesse (2026)
+<https://arxiv.org/abs/2608.23155>`_. ``physics.co_convention`` sets how carbon and oxygen follow from them:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 40 40
+
+   * - ``co_convention``
+     - Oxygen
+     - Carbon
+   * - ``o_fixed`` (default)
+     - solar times 10\ :sup:`[M/H]`
+     - C/O times oxygen
+   * - ``co_total``
+     - (C + O) / (1 + C/O)
+     - the rest of C + O
+
+In ``co_total`` the sum C + O is solar times 10\ :sup:`[M/H]`. In ``o_fixed`` it grows with C/O. Compare with other
+codes only in the same convention. FastChem grids are made for one of the two, and Chemulator always uses
+``co_total``, with N and S included in the total.
+
+Hydrogen and helium
+-------------------
+
+With the constant VMR schemes the rest of the atmosphere is H\ :sub:`2` and He, with the solar ratio of `Amarsi &
+Grevesse (2026) <https://arxiv.org/abs/2608.23155>`_ (`Welbanks et al. 2021
+<https://ui.adsabs.harvard.edu/abs/2021ApJ...913L..20W>`_):
 
 .. math::
 
-  \sum_{i}X_{i} = 1
+   X_{\rm H_2} = \frac{1 - \sum_{i} X_i}{1 + X_{\rm He}/X_{\rm H_2}},
+   \quad \frac{X_{\rm He}}{X_{\rm H_2}} = 0.172
 
-For table-interpolated chemistry (``fastchem_grid_jax``), returned species are
-the mapped active-opacity set, and VMRs are used directly from the CE table
-without additional renormalization in ``vert_chem``.
-
-Background Gas: H\ :sub:`2` and He Filling
--------------------------------------------
-
-After all trace-species VMRs :math:`X_i` are determined, the remaining fraction of the atmosphere
-is filled with H\ :sub:`2` and He following the scheme of `Welbanks et al. (2021) <https://ui.adsabs.harvard.edu/abs/2021ApJ...913L..20W>`_,
-ensuring :math:`\sum_i X_i = 1`:
+For ultra-hot planets atomic hydrogen can be added with the ratio :math:`f = X_{\rm H}/X_{\rm H_2}`. With
+:math:`\epsilon_{\rm He}` = He/H = 0.086 and the rest of the atmosphere :math:`X_{\rm bg}`:
 
 .. math::
 
-   X_{\rm H_2}
-   = \frac{1 - \displaystyle\sum_{i,\,i \neq {\rm He,\,H_2}}^{n} X_i}
-          {1 + \dfrac{X_{\rm He}}{X_{\rm H_2}}},
-   \qquad
-   X_{\rm He} = X_{\rm H_2}\,\frac{X_{\rm He}}{X_{\rm H_2}},
+   N_{\rm H} = \frac{X_{\rm bg}}{\frac{1+f}{2+f} + \epsilon_{\rm He}}, \quad
+   X_{\rm H_2} = \frac{N_{\rm H}}{2 + f}, \quad
+   X_{\rm H} = f X_{\rm H_2}, \quad
+   X_{\rm He} = \epsilon_{\rm He} N_{\rm H}
 
-where the He to H\ :sub:`2` ratio is fixed at the solar value from
-`Amarsi & Grevesse (2026) <https://arxiv.org/abs/2608.23155>`_:
-
-.. math::
-
-   \frac{X_{\rm He}}{X_{\rm H_2}} = 0.172.
-
-Atomic H and Free-Electron Fraction
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-For ultra-hot Jupiter atmospheres where H\ :sub:`2` dissociation is significant, the filling
-scheme can be extended to include atomic H. A H/H\ :sub:`2` VMR ratio is defined as a
-retrievable quantity
-
-.. math::
-
-   f = \frac{X_{\rm H}}{X_{\rm H_2}},
-
-with the background filler fraction
-
-.. math::
-
-   X_{\rm bg} = 1 - \sum_{i,\,i \neq {\rm He,\,H_2,\,H}}^{n} X_i,
-
-and the solar He/H ratio from `Amarsi & Grevesse (2026) <https://arxiv.org/abs/2608.23155>`_:
-
-.. math::
-
-   \epsilon_{\rm He} = \frac{{\rm He}}{{\rm H}} = 0.086.
-
-Defining :math:`N_{\rm H}` as the dimensionless abundance of hydrogen nuclei in the filler,
-
-.. math::
-
-   N_{\rm H} = \frac{X_{\rm bg}}{\dfrac{1+f}{2+f} + \epsilon_{\rm He}},
-
-the H\ :sub:`2`, H, and He VMRs are then
-
-.. math::
-
-   X_{\rm H_2} = \frac{N_{\rm H}}{f + 2},
-   \qquad
-   X_{\rm H}   = f\,X_{\rm H_2},
-   \qquad
-   X_{\rm He}  = \epsilon_{\rm He}\,N_{\rm H}.
-
-Note that in certain circumstances :math:`X_{\rm H} > X_{\rm H_2}`, which should be taken
-into account when setting prior bounds for the H/H\ :sub:`2` ratio.
-
-This scheme is combined with a free-electron number density fraction :math:`f_{\rm e^-}` as a
-separate retrieved parameter,
-
-.. math::
-
-   f_{\rm e^-} = \frac{n_{\rm e^-}}{n_{\rm tot}},
-
-where :math:`n_{\rm e^-}` [cm\ :sup:`-3`] is the electron number density and
-:math:`n_{\rm tot}` [cm\ :sup:`-3`] the total background gas number density.
-Together, the H/H\ :sub:`2` and :math:`f_{\rm e^-}` parameters enable a consistent
-recovery of H\ :sup:`-` free--free opacity, an important continuum source in
-ultra-hot Jupiter atmospheres.
+The electron fraction :math:`n_{\rm e^-}/n_{\rm tot}` is a separate parameter. Both are needed for the free-free
+opacity of H\ :sup:`-`:
 
 .. code-block:: yaml
 
@@ -108,11 +101,7 @@ ultra-hot Jupiter atmospheres.
 Constant VMR
 ------------
 
-The constant VMR profile assumes a constant value for each species as given by the sampled (or delta) parameter, log_10_f_x.
-
-.. math::
-
-  X_{i} = X_{\rm const} 
+Each species that has an opacity needs a parameter ``log_10_f_<species>``.
 
 .. plot::
    :include-source:
@@ -161,8 +150,6 @@ The constant VMR profile assumes a constant value for each species as given by t
    ax.invert_yaxis()
    plt.tight_layout()
 
-**Example YAML Configuration:**
-
 .. code-block:: yaml
 
    physics:
@@ -174,25 +161,12 @@ The constant VMR profile assumes a constant value for each species as given by t
      - { name: log_10_f_CO2, dist: uniform, low: -9, high: -1, transform: logit, init: -8 }
      - { name: log_10_f_CH4, dist: uniform, low: -9, high: -1, transform: logit, init: -6 }
 
+Centred log-ratio
+-----------------
 
-Constant VMR (CLR Parameterization)
------------------------------------
-
-``constant_vmr_clr`` parameterizes composition in centered-log-ratio (CLR)
-space and applies a softmax transform so trace-species plus filler are always
-non-negative and normalized.
-
-Aliases: ``constant_clr``, ``clr``.
-
-This scheme supports two parameter styles:
-
-* native CLR parameters: ``clr_<species>``
-* standard abundance parameters: ``log_10_f_<species>``
-
-When ``log_10_f_*`` is provided, Exo Skryer converts those values to CLR
-coordinates internally before applying the softmax transform.
-
-**Example YAML Configuration:**
+``constant_vmr_clr`` samples the centred log-ratios of the VMRs, which are turned into VMRs with a softmax. They are
+always positive and sum to 1, also for atmospheres with high metallicity. The parameters are ``clr_<species>``, or
+``log_10_f_<species>`` which are converted.
 
 .. code-block:: yaml
 
@@ -204,29 +178,81 @@ coordinates internally before applying the softmax transform.
      - { name: clr_CO,  dist: uniform, low: -12.0, high: 2.0, transform: logit, init: -5.0 }
      - { name: clr_CH4, dist: uniform, low: -12.0, high: 2.0, transform: logit, init: -6.0 }
 
-**Alternative (log10 VMR inputs, internally converted to CLR):**
+FastChem grid
+-------------
+
+``fastchem_grid_jax`` interpolates a grid of FastChem results in temperature, pressure, [M/H] and C/O. The VMRs and mean
+molecular weight are interpolated in log space, with a monotone cubic (``pchip``) or ``linear``.
+
+The grids are not in the repository. Download them from the `opacity collection
+<https://drive.google.com/drive/folders/1qmTAwizPOZATYvrOeXSDHTKKhxpi-LKA?usp=drive_link>`__ or make one with
+``FastChem/Generate_FastChem_grid.py``. ``MH_CO`` grids are for ``o_fixed``, ``MH_COtot`` grids for ``co_total``.
+Grids with ``cond`` in the name include condensation, those with ``gas`` do not.
 
 .. code-block:: yaml
 
    physics:
-     vert_chem: constant_vmr_clr
+     vert_chem: fastchem_grid_jax
+
+   fastchem_grid_jax:
+     grid_path: ../../FastChem/fastchem_grid_MH_CO_gas_AG26_log10.zarr.zip
+     solver:
+       mode: vmap         # vmap | scan
+       interp: pchip      # pchip | linear
+     bounds:
+       mode: clip         # hold the edge values outside the grid
+     species_map:
+       # CO: C1O1         # only if the names in the grid are different
 
    params:
-     - { name: log_10_f_H2O, dist: uniform, low: -12.0, high: -1.0, transform: logit, init: -4.0 }
-     - { name: log_10_f_CO,  dist: uniform, low: -12.0, high: -1.0, transform: logit, init: -5.0 }
-     - { name: log_10_f_CH4, dist: uniform, low: -12.0, high: -1.0, transform: logit, init: -6.0 }
+     - { name: M_to_H, dist: uniform, low: -1.0, high: 2.0, transform: logit, init: 0.0 }
+     - { name: C_to_O, dist: uniform, low: 0.1, high: 1.5, transform: logit, init: 0.55 }
 
+The opacity of H\ :sup:`-` needs ``H-`` in the grid for bound-free, and ``H`` and ``e-`` for free-free.
 
-Chemical Equilibrium with rate JAX
-----------------------------------
+Chemulator
+----------
 
-We can also use the semi-analytical chemical equilibrium scheme, Reliable Analytic Thermochemical Equilibrium (rate), from `Cubillos et al (2019) <https://ui.adsabs.harvard.edu/abs/2019ApJ...872..111C/abstract>`_.
-This was converted into JAX compatible python from the original python code found on `GitHub <https://github.com/pcubillos/rate>`_.
-N is solar (Amarsi & Grevesse 2026) times ``10**M_to_H``; C and O follow ``physics.co_convention``
-(default ``o_fixed``, as FastChem and VULCAN: O solar times ``10**M_to_H`` and C ``C_to_O`` times O;
-``co_total``: the scaled solar C + O total split by ``C_to_O``); Na and K
-are added at solar times ``10**M_to_H`` per H atom (converted to volume mixing ratios with the H atoms
-per molecule of the solution).
+`Chemulator <https://gitlab.com/enasedkin/chemulator>`_ is a neural network emulator of FastChem with local condensation
+(de Regt et al., `doi:10.5281/zenodo.24343471 <https://doi.org/10.5281/zenodo.24343471>`_). It comes with Exo Skryer and
+needs no other files.
+
+.. code-block:: yaml
+
+   physics:
+     vert_chem: chemulator
+
+   chemulator:            # optional
+     model: default       # or the path of another Chemulator model
+     s_to_o: 0.02291      # used without a parameter S_to_O
+     n_to_o: 0.13804      # used without a parameter N_to_O
+     clamp: true          # hold the inputs at the edge of the training range
+     source: bundled      # bundled | installed
+
+   params:
+     - { name: M_to_H, dist: uniform, low: -2.0, high: 2.5, transform: logit, init: 0.0 }
+     - { name: C_to_O, dist: uniform, low: 0.0631, high: 1.995, transform: logit, init: 0.55 }
+
+.. list-table:: Training range
+   :widths: 50 50
+
+   * - Temperature
+     - 50 to 4500 K
+   * - Pressure
+     - 1e-6 to 1e3 bar
+   * - [M/H]
+     - -2 to 2.5
+   * - C/O
+     - 0.063 to 2.0
+   * - S/O and N/O
+     - 0.001 to 0.32
+
+RATE
+----
+
+The semi-analytic scheme of `Cubillos et al. (2019)
+<https://ui.adsabs.harvard.edu/abs/2019ApJ...872..111C/abstract>`_, converted to JAX from `rate
+<https://github.com/pcubillos/rate>`_. Na and K are added at solar abundance times 10\ :sup:`[M/H]`.
 
 .. plot::
    :include-source:
@@ -280,94 +306,51 @@ per molecule of the solution).
    ax.invert_yaxis()
    plt.tight_layout()
 
-**Example YAML Configuration:**
-
 .. code-block:: yaml
 
    physics:
-     vert_chem: CE_rate_jax
+     vert_chem: rate_ce
 
    params:
      - { name: M_to_H, dist: uniform, low: -1.0, high: 2.0, transform: logit, init: 0.0 }
      - { name: C_to_O, dist: uniform, low: 0.1, high: 1.5, transform: logit, init: 0.55 }
 
+easychem
+--------
 
-Chemical Equilibrium with FastChem 5D Grid Interpolation
----------------------------------------------------------
-
-This backend interpolates a precomputed FastChem grid over
-``(temperature, pressure, M_to_H, C_to_O)`` using JAX
-``RegularGridInterpolator``.
-
-Interpolation is performed in log-space coordinates
-``(log10(T), log10(P), M/H[dex], log10(C/O))`` for both legacy linear NPZ
-grids and log10 NPZ grids. VMR and MMW tables are interpolated in log10 space
-and converted back to linear values.
-
-The grid fixes the C/O convention: ``FastChem/Generate_FastChem_grids_v2.py --kind MH_CO``
-builds ``o_fixed`` grids (C = C/O times the scaled O; the default convention, as FastChem and
-VULCAN) and ``--kind MH_COtot`` ``co_total`` ones (the scaled C + O total split by C/O); ``--log-co-min -2`` extends the
-C/O axis down to 0.01. The grid's convention is checked against ``physics.co_convention``.
-
-The interpolation is tensor-product PCHIP (monotone piecewise-cubic Hermite) by
-default, set with ``fastchem_grid_jax.solver.interp``: ``pchip`` (default) or
-``linear``. PCHIP does not overshoot and has continuous first derivatives (smooth
-gradients for gradient-based samplers).
-
-The chemistry key is ``fastchem_grid_jax`` (aliases: ``ce_fastchem_grid``,
-``fastchem_ce_grid``). Legacy ``ce`` / ``fastchem_jax`` aliases are also
-supported and route to this backend.
-
-When ``physics.opac_special`` enables H\ :sup:`-` continuum:
-
-* bf requires mapped ``H-`` in the CE grid
-* ff requires mapped ``H`` and ``e-`` in the CE grid
-
-Initialization raises if required species are missing.
-
-The backend also provides interpolated mean molecular weight to the ``vert_mu``
-stage via an internal cache key (used automatically by ``vert_mu: dynamic`` and
-``vert_mu: auto``).
-
-**Example YAML Configuration:**
+``easychem_jax`` minimises the Gibbs free energy with element potentials. Each species needs a file ``<species>.txt`` in
+the ``data.nasa9`` folder.
 
 .. code-block:: yaml
 
+   data:
+     nasa9: ../../NASA9
+
    physics:
-     vert_chem: fastchem_grid_jax
+     vert_chem: easychem_jax
 
-   fastchem_grid_jax:
-     grid_path: ../../FastChem/fastchem_grid_MH_CO_gas_AG26_log10.zarr.zip
+   easychem_jax:
+     species: [H2O, CO, CO2, CH4, NH3, HCN, H2, He]
+     elements: [H, He, C, N, O]
+     e_ref: H             # reference element
+     p0_bar: 1.0          # reference pressure [bar]
      solver:
-       mode: vmap
-       interp: pchip      # default; or linear
-     bounds:
-       mode: clip
-     species_map:
-       # Optional per-species mapping override
-       # CO: C1O1
+       mode: scan         # scan starts from the layer below, vmap solves all layers together
+       max_steps: 64
+       tol: 1.0e-11
+       throw: false       # stop with an error if a layer is not solved
 
+   params:
+     - { name: M_to_H, dist: uniform, low: -1.0, high: 2.0, transform: logit, init: 0.0 }
+     - { name: C_to_O, dist: uniform, low: 0.1, high: 1.5, transform: logit, init: 0.55 }
 
-Chemical Equilibrium with Atmodeller
-------------------------------------
+atmodeller
+----------
 
-This backend solves equilibrium chemistry with ``atmodeller`` (version 2.1 or later) using an
-explicit network of gas species.
+Gas phase equilibrium with ``atmodeller`` version 2.1 or later. H and He are solar, the other elements are solar times
+10\ :sup:`[M/H]`. Species have the suffix ``_g`` in the network. There is no condensation.
 
-The chemistry key is ``atmodeller``.
-
-Element budgets: H and He are solar and fixed; every other element of the network is solar
-(Amarsi & Grevesse 2026) times ``10**M_to_H``; C and O then follow ``physics.co_convention``
-(default ``o_fixed``, as FastChem and VULCAN: carbon is ``C_to_O`` times that oxygen;
-``co_total``: the scaled C + O total split by ``C_to_O``). Every element of the Amarsi & Grevesse (2026) table has a solar value
-(``exo_skryer.vert_chem.SOLAR_AG26``), so the network may use any gas species atmodeller has
-thermodynamic data for (e.g. ``SiO_g``, ``TiO_g``, ``Fe_g``, ``Mg_g``, ``H2S_g``, ``HCl_g``, ``Ne_g``,
-``Ar_g``; not VO, PH3, KCl or NaCl). The network is gas only: no condensation, so refractory
-species keep their full budget. Species are returned under their names without ``_g`` (``NH3``, ``HCN``). Each layer
-starts from atmodeller's element-potential guess; a layer that is not solved after
-``max_starts`` attempts is returned as NaN, so the likelihood rejects that point.
-
-**Example YAML Configuration:**
+A layer without a solution after ``max_starts`` attempts returns NaN, and the likelihood rejects that point.
 
 .. code-block:: yaml
 
@@ -394,146 +377,35 @@ starts from atmodeller's element-potential guess; a layer that is not solved aft
      - { name: M_to_H, dist: uniform, low: -1.0, high: 2.0, transform: logit, init: 0.0 }
      - { name: C_to_O, dist: uniform, low: 0.1, high: 1.5, transform: logit, init: 0.55 }
 
+Quenching
+---------
 
-Chemical Equilibrium with Element Potentials JAX
-------------------------------------------------
+``quench_approx`` starts from the FastChem grid and freezes the VMR of a species above the pressure where the chemical
+timescale is equal to the mixing timescale
 
-This backend solves thermochemical equilibrium from NASA-9 Gibbs free energies
-using the element-potentials formulation (Lagrange multipliers on element budgets).
+.. math::
 
-The chemistry kernel key is ``easychem_jax`` (alias: ``easychem``). Species are configured explicitly in a dedicated
-YAML block, and all listed species must exist as ``<species>.txt`` files in
-``data.nasa9``.
+   \tau_{\rm mix} = \frac{H^{2}}{K_{\rm zz}}
 
-Solver mode can be configured:
+The chemical timescales are from Zahnle & Marley (2014), for CO, CH\ :sub:`4`, CO\ :sub:`2`, NH\ :sub:`3` and HCN. Other
+species in the list are not quenched. The metallicity factor in the timescales is fixed, it does not follow ``M_to_H``.
 
-* ``scan``: warm-starts layer-to-layer (typically more robust)
-* ``vmap``: cold-start parallel solves (often faster on GPU)
-
-**Example YAML Configuration:**
-
-.. code-block:: yaml
-
-   physics:
-     vert_chem: easychem_jax
-
-   easychem_jax:
-     species: [H2O, CO, CO2, CH4, NH3, HCN, H2, He]
-     elements: [H, He, C, N, O]
-     e_ref: H
-     p0_bar: 1.0
-     solver:
-       mode: scan
-       max_steps: 64
-       tol: 1.0e-11
-       throw: false
-       prefer_chord: true
-
-   params:
-     - { name: M_to_H, dist: uniform, low: -1.0, high: 2.0, transform: logit, init: 0.0 }
-     - { name: C_to_O, dist: uniform, low: 0.1, high: 1.5, transform: logit, init: 0.55 }
-
-
-Chemical Equilibrium with Chemulator
-------------------------------------
-
-``vert_chem: chemulator`` (alias ``ce_chemulator``) takes the equilibrium VMRs and mean molecular
-weight from `Chemulator <https://gitlab.com/enasedkin/chemulator>`_, a neural-network emulator of
-FastChem 4.0.4 with local condensation (de Regt et al., doi:10.5281/zenodo.24343471). It is bundled
-with Exo Skryer (``emulators.chemulator``, including the trained model), so no separate
-install or grid file is needed, and it runs on CPU, NVIDIA and AMD GPUs.
-
-The composition follows Chemulator's convention: all metals scale with ``M_to_H`` [dex], and C, N,
-O and S keep their scaled solar total while C/O, S/O and N/O take the given absolute ratios.
-``M_to_H`` and ``C_to_O`` are required; ``S_to_O`` and ``N_to_O`` are optional parameters
-(otherwise the values in the ``chemulator`` block). Inputs outside the training domain
-(T = 50-4500 K, P = 1e-6-1e3 bar, [M/H] = -2 to 2.5, C/O = 0.063-2.0, S/O and N/O = 0.001-0.32)
-are clamped to its edge when ``clamp`` is true.
-
-.. code-block:: yaml
-
-   physics:
-     vert_chem: chemulator
-
-   chemulator:            # optional
-     model: default       # or a path to another Chemulator .npz model
-     s_to_o: 0.02291      # default (AG26 solar); used when there is no S_to_O parameter
-     n_to_o: 0.13804      # default (AG26 solar); used when there is no N_to_O parameter
-     clamp: true
-     source: bundled      # or installed: use an installed upstream chemulator package
-
-   params:
-     - { name: M_to_H, dist: uniform, low: -2.0, high: 2.5, transform: logit, init: 0.0 }
-     - { name: C_to_O, dist: uniform, low: 0.0631, high: 1.995, transform: logit, init: 0.55 }
-
-
-Quenching Timescale Approximation 
------------------------------------
-
-The FastChem grid is not part of the repository. Download it from the CE grid
-collection (see Getting Started) or generate it with
-``FastChem/Generate_FastChem_grids_v2.py --kind MH_CO --cond 0``:
-
-.. code-block:: python
-
-   import numpy as np
-   import matplotlib.pyplot as plt
-   from exo_skryer.vert_Tp import Modified_Milne
-   from exo_skryer.vert_chem import (
-       load_fastchem_grid_cache,
-       load_quench_approx_cache,
-       quench_approx,
-   )
-   from exo_skryer.data_constants import bar
-
-   load_fastchem_grid_cache(
-       "FastChem/fastchem_grid_MH_CO_gas_AG26_log10.zarr.zip",
-       ["H2O", "CO", "CH4", "NH3", "HCN", "CO2", "H2", "He"],
-       {"mode": "vmap"},
-   )
-   load_quench_approx_cache(["CO", "CO2", "CH4", "NH3", "HCN"])
-
-   nlev = 100
-   p_bot = np.log10(1000.0)
-   p_top = np.log10(1e-8)
-   p_lev = np.logspace(p_bot, p_top, nlev) * bar
-
-   params_tp = {
-       "T_int": 1200.0,
-       "T_ratio": 0.333,
-       "log_10_g": 4.5,
-       "log_10_k_ir": -2.0,
-       "log_10_p_t": 0.0,
-       "beta": 0.55
-   }
-   T_lev, T_lay = Modified_Milne(p_lev, params_tp)
-   p_lay = (p_lev[1:] - p_lev[:-1]) / np.log(p_lev[1:] / p_lev[:-1])
-
-   params = {"M_to_H": 0.0, "C_to_O": 0.55, "log_10_Kzz": 8.0, "log_10_g": 4.5}
-   vmr_lay = quench_approx(p_lay, T_lay, params, nlev - 1)
-
-   fig, ax = plt.subplots(figsize=(10, 5))
-   for key in ("H2O", "CO", "CH4", "NH3", "HCN", "CO2"):
-       if key in vmr_lay:
-           ax.semilogy(vmr_lay[key], p_lay / bar, label=key)
-   ax.set_xlabel("VMR", fontsize=16)
-   ax.set_ylabel("pressure [bar]", fontsize=16)
-   ax.set_title("Quench Approx Chemistry", fontsize=14)
-   ax.legend(fontsize=10)
-   ax.set_xscale('log')
-   ax.invert_yaxis()
-   plt.tight_layout()
-
-**Example YAML Configuration:**
+Above the quench point of CO, CO\ :sub:`2` follows the equilibrium with the quenched CO up to its own quench point
+(Wogan et al. 2025).
 
 .. code-block:: yaml
 
    physics:
      vert_chem: quench_approx
 
+   fastchem_grid_jax:
+     grid_path: ../../FastChem/fastchem_grid_MH_CO_gas_AG26_log10.zarr.zip
+
+   quench_approx:
+     quench_species: [CO, CO2, CH4, NH3, HCN]
+
    params:
      - { name: M_to_H, dist: uniform, low: -1.0, high: 2.0, transform: logit, init: 0.0 }
      - { name: C_to_O, dist: uniform, low: 0.1, high: 1.5, transform: logit, init: 0.55 }
      - { name: log_10_Kzz, dist: uniform, low: 5.0, high: 11.0, transform: logit, init: 8.0 }
-     - { name: log_10_g, dist: uniform, low: 2.0, high: 4.0, transform: logit, init: 3.0 }
-  
+     - { name: log_10_g, dist: uniform, low: 2.0, high: 5.5, transform: logit, init: 4.5 }

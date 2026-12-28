@@ -1,7 +1,4 @@
-"""
-read_yaml.py
-============
-"""
+"""Read the YAML config."""
 
 import collections
 import collections.abc
@@ -12,7 +9,7 @@ import yaml
 __all__ = ['read_yaml']
 
 
-# PyYAML 3.x still references collections.Hashable, which was removed in Python 3.12.
+# PyYAML 3 uses collections.Hashable, removed from Python
 if not hasattr(collections, "Hashable"):
     collections.Hashable = collections.abc.Hashable
 
@@ -26,10 +23,7 @@ def _to_ns(x):
 
 
 def read_yaml(path: Path):
-    '''
-      Input: path to YAML configuration file.
-      Output: Dot accessible namespace cfg with all YAML parameters
-    '''
+    """YAML config as a namespace, with attribute access."""
 
     cfg = yaml.safe_load(path.read_text())
 

@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
-"""
-bestfit_em_plot.py -- emission-spectrum analog of bestfit_plot.py.
-Builds the forward-model for a 1D emission retrieval and plots
-median/credible bands together with observed HD 189 JWST data.
-"""
+"""Plot the median emission spectrum with the observed data."""
 
 from __future__ import annotations
 
@@ -23,7 +19,6 @@ from types import SimpleNamespace
 from scipy.integrate import simpson
 
 _CONST_CACHE = {}
-
 
 
 def _ensure_constants():
@@ -56,16 +51,15 @@ def _read_cfg(path: Path):
 
 
 def _configure_runtime_from_cfg(cfg) -> None:
+    """Set the platform and memory options, before JAX starts."""
     runtime_cfg = getattr(cfg, "runtime", None)
     if runtime_cfg is None:
         return
 
-    # Set runtime environment FIRST, before any other imports or function calls
-    # This MUST happen before JAX/CUDA initialization
+    # Set the runtime environment before JAX is imported
     platform = str(getattr(runtime_cfg, "platform", "cpu")).lower()
 
     if platform == "cpu":
-        # Leave CPU runtime environment to JAX defaults.
         print("[info] Platform: CPU (JAX defaults)")
     else:
         cuda_devices = str(getattr(runtime_cfg, "cuda_visible_devices", ""))
@@ -117,6 +111,7 @@ def _fixed_value_param(p):
 
 
 def _load_observed(exp_dir: Path, cfg):
+    # Copy of the data saved by the retrieval
     csv_path = exp_dir / "observed_data.csv"
     if csv_path.exists():
         arr = np.loadtxt(csv_path, delimiter=",", skiprows=1, dtype=str)
@@ -127,8 +122,10 @@ def _load_observed(exp_dir: Path, cfg):
         y = arr[:, 2].astype(float)
         dy = arr[:, 3].astype(float)
         resp = arr[:, 4] if arr.shape[1] >= 5 else np.full_like(lam, "boxcar", dtype=object)
+        # Instrument of each bin
         offset_group = arr[:, 5] if arr.shape[1] >= 6 else np.full(lam.shape, "__no_offset__", dtype=object)
         return lam, dlam, y, dy, resp, offset_group
+    # Otherwise the data file of the config
     data_cfg = getattr(cfg, "data", None)
     obs_path = getattr(data_cfg, "obs", None) if data_cfg is not None else None
     if obs_path is None:
@@ -165,9 +162,11 @@ def _flatten_param(a: np.ndarray) -> np.ndarray:
 
 def _build_param_draws_from_idata(posterior_ds, params_cfg):
     out: Dict[str, np.ndarray] = {}
+    # Number of samples
     n_chain = int(posterior_ds.sizes["chain"])
     n_draw = int(posterior_ds.sizes["draw"])
     N_total = n_chain * n_draw
+    # Samples of each parameter, fixed parameters as constant arrays
     for p in params_cfg:
         name = getattr(p, "name", None)
         if not name:
@@ -189,12 +188,14 @@ def _compute_offset_corrections(
     offset_group: np.ndarray,
     param_draws: Dict[str, np.ndarray],
 ) -> np.ndarray:
-    """Compute median offset correction (fractional units) for each data point."""
+    """Median instrument offset of each data point."""
     unique_groups = np.unique(offset_group)
+    # No offsets in the retrieval
     offset_params = {k: v for k, v in param_draws.items() if k.startswith("offset_")}
     if not offset_params:
         return np.zeros(len(offset_group))
 
+    # Median offset of each group, from ppm
     group_offsets = {}
     for group in unique_groups:
         param_name = f"offset_{group}"
@@ -209,7 +210,7 @@ def _compute_offset_corrections(
 
 
 def _flux_to_brightness_temperature(flux: np.ndarray, lam_um: np.ndarray) -> np.ndarray:
-    """Convert spectral flux (hemispheric, per wavelength) to brightness temperature."""
+    """Brightness temperature [K] from the hemispheric flux."""
     const = _ensure_constants()
     h = const["h"]
     c_light = const["c_light"]
@@ -224,52 +225,43 @@ def _flux_to_brightness_temperature(flux: np.ndarray, lam_um: np.ndarray) -> np.
 
 
 def _compute_effective_temperature(flux: np.ndarray, lam_um: np.ndarray, R_p: float, D_pc: float = None) -> float:
-    """Compute effective temperature from integrated flux using Stefan-Boltzmann law.
+    """Effective temperature [K] from the integrated flux.
 
     Parameters
     ----------
-    flux : np.ndarray
-        Spectral flux F_λ in erg/s/cm²/cm (per cm of wavelength) at Earth
-    lam_um : np.ndarray
-        Wavelength grid in microns
+    flux : array
+        Flux per wavelength [erg s-1 cm-2 cm-1].
+    lam_um : array
+        Wavelength [um].
     R_p : float
-        Planet/brown dwarf radius in Jupiter radii
+        Planet radius [R_jup].
     D_pc : float, optional
-        Distance in parsecs. If provided, flux is scaled to surface flux.
-
-    Returns
-    -------
-    T_eff : float
-        Effective temperature in Kelvin
+        Distance [pc], the flux is then taken as the flux at Earth.
     """
     const = _ensure_constants()
     R_jup = const["R_jup"]
 
-    # Stefan-Boltzmann constant in cgs: erg/cm²/s/K⁴
+    # Stefan-Boltzmann constant [erg cm-2 s-1 K-4]
     sigma_sb = 5.670374419e-5
 
-    # Convert wavelength from microns to cm
-    # 1 µm = 10^-4 cm
+    # um to cm
     lam_cm = np.asarray(lam_um, dtype=float) * 1.0e-4
 
-    # Scale flux to surface if distance is provided
+    # Flux at the surface
     if D_pc is not None:
-        # Convert distance from pc to cm: 1 pc = 3.0857e18 cm
+        # pc to cm
         D_cm = D_pc * 3.0857e18
-        # Convert radius from Jupiter radii to cm
+        # R_jup to cm
         R_cm = R_p * R_jup
-        # Scale factor: (D/R)²
         scale_factor = (D_cm / R_cm) ** 2
         flux_surface = flux * scale_factor
     else:
         flux_surface = flux
 
-    # Integrate flux over wavelength using Simpson's rule
-    # F_λ is in erg/s/cm²/cm, integrating over cm gives erg/s/cm²
+    # Integrate over wavelength
     F_total = simpson(flux_surface, x=lam_cm)
 
-    # Stefan-Boltzmann: F = σ T^4
-    # T_eff = (F / σ)^(1/4)
+    # F = sigma T^4
     T_eff = (F_total / sigma_sb) ** 0.25
 
     return T_eff
@@ -281,7 +273,7 @@ def _recover_planet_flux(
     R_p: float,
     R_s: float,
 ) -> np.ndarray:
-    """Reverse the scaling in RT_em_1D to obtain the top-of-atmosphere flux."""
+    """Planet flux at the top of the atmosphere, from the flux ratio."""
     const = _ensure_constants()
     R_jup = const["R_jup"]
     R_sun = const["R_sun"]
@@ -292,14 +284,17 @@ def _recover_planet_flux(
 
 
 def plot_emission_band(config_path, outname="model_emission", max_samples=2000, seed=123, show_plot=True, use_dynesty=False):
+    """Plot the median emission spectrum with its 1 sigma range and the data."""
     cfg_path = Path(config_path).resolve()
     exp_dir = cfg_path.parent
+    # Repository on the path
     repo_root = (exp_dir / "../..").resolve()
     if str(repo_root) not in sys.path:
         sys.path.insert(0, str(repo_root))
 
     cfg = _read_cfg(cfg_path)
     _configure_runtime_from_cfg(cfg)
+    # float64
     from jax import config as jax_config
     jax_config.update("jax_enable_x64", True)
 
@@ -309,6 +304,7 @@ def plot_emission_band(config_path, outname="model_emission", max_samples=2000, 
     from exo_skryer.build_chem import load_nasa9_if_needed
     from exo_skryer.read_stellar import read_stellar_spectrum
 
+    # Data
     lam_obs, dlam_obs, y_obs, dy_obs, resp_obs, offset_group = _load_observed(exp_dir, cfg)
     lam_obs = np.asarray(lam_obs, dtype=float)
     dlam_obs = np.asarray(dlam_obs, dtype=float)
@@ -321,6 +317,7 @@ def plot_emission_band(config_path, outname="model_emission", max_samples=2000, 
         "response_mode": np.asarray(resp_obs, dtype=object),
     }
 
+    # Opacities, bandpasses and stellar spectrum
     build_opacities(cfg, obs, exp_dir)
     load_nasa9_if_needed(cfg, exp_dir)
     lam_cut = np.asarray(master_wavelength_cut(), dtype=float)
@@ -329,8 +326,10 @@ def plot_emission_band(config_path, outname="model_emission", max_samples=2000, 
     has_ck = bool(getattr(opac_cfg, "ck", []))
     stellar_flux = read_stellar_spectrum(cfg, lam_cut, has_ck, base_dir=exp_dir)
     stellar_flux_np = np.asarray(stellar_flux, dtype=float) if stellar_flux is not None else None
+    # Forward model
     fm = build_forward_model(cfg, obs, stellar_flux=stellar_flux, return_highres=True)
 
+    # Posterior samples
     posterior_path = exp_dir / "posterior.nc"
     if not posterior_path.exists():
         raise FileNotFoundError("posterior.nc not found. Run the retrieval first.")
@@ -338,16 +337,17 @@ def plot_emission_band(config_path, outname="model_emission", max_samples=2000, 
     params_cfg = getattr(cfg, "params", [])
     draws, N_total = _build_param_draws_from_idata(idata.posterior, params_cfg)
 
+    # Shift the data by the median offsets
     offset_corrections = _compute_offset_corrections(offset_group_arr, draws)
     y_obs_corrected = np.asarray(y_obs, dtype=float) + offset_corrections
 
-    # Compute median parameters
+    # Median parameters
     theta_median = {name: float(np.median(arr)) for name, arr in draws.items()}
 
-    # Find highest likelihood sample
+    # Highest likelihood sample
     theta_maxlike = None
 
-    # Try to use dynesty results if requested or available
+    # From the dynesty results
     if use_dynesty:
         dynesty_path = exp_dir / "dynesty_results.pkl"
         if dynesty_path.exists():
@@ -355,19 +355,16 @@ def plot_emission_band(config_path, outname="model_emission", max_samples=2000, 
             with open(dynesty_path, "rb") as f:
                 dynesty_results = pickle.load(f)
 
-            # Extract samples and log-likelihoods
             samples = dynesty_results['samples']
             logl = dynesty_results['logl']
 
-            # Find the sample with highest likelihood
             max_idx = np.argmax(logl)
             max_logl = logl[max_idx]
             best_sample = samples[max_idx]
 
             print(f"Found highest likelihood sample from dynesty (index {max_idx}, log-likelihood = {max_logl:.2f})")
 
-            # Map samples to parameter names
-            # Dynesty samples are in the same order as the free parameters in the config
+            # Same order as the sampled parameters in the config
             free_params = [p for p in params_cfg if not _is_fixed_param(p)]
             if len(best_sample) != len(free_params):
                 print(f"Warning: Sample size {len(best_sample)} doesn't match free params {len(free_params)}")
@@ -378,7 +375,7 @@ def plot_emission_band(config_path, outname="model_emission", max_samples=2000, 
                 if name and i < len(best_sample):
                     theta_maxlike[name] = float(best_sample[i])
 
-            # Add fixed parameters
+            # Fixed parameters
             for p in params_cfg:
                 name = getattr(p, "name", None)
                 if name and _is_fixed_param(p):
@@ -389,7 +386,7 @@ def plot_emission_band(config_path, outname="model_emission", max_samples=2000, 
             print(f"\nWarning: dynesty_results.pkl not found at {dynesty_path}, falling back to arviz method")
             use_dynesty = False
 
-    # Fall back to arviz log_likelihood if not using dynesty
+    # From posterior.nc
     if not use_dynesty and theta_maxlike is None:
         if hasattr(idata, 'log_likelihood'):
             ll_data = idata.log_likelihood
@@ -408,50 +405,50 @@ def plot_emission_band(config_path, outname="model_emission", max_samples=2000, 
     hires = lam_cut
     obs_flux = obs_flux_err = Tb_obs = Tb_obs_lo = Tb_obs_hi = None
 
-    # Check if this is a brown dwarf (no stellar flux, direct planet emission)
+    # No stellar flux: brown dwarf or directly imaged planet
     phys_cfg = getattr(cfg, "physics", SimpleNamespace())
     emission_mode = str(getattr(phys_cfg, "emission_mode", "planet")).lower()
     is_brown_dwarf = emission_mode == "brown_dwarf" or stellar_flux_np is None
 
-    # Compute median model
+    # Median model
     result_med = fm(theta_median)
     h_med = np.asarray(result_med["hires"], dtype=float)
     q_med = np.asarray(result_med["binned"], dtype=float)
 
-    # Compute highest likelihood model
+    # Highest likelihood model
     h_maxlike = q_maxlike = pf_maxlike = Tb_maxlike = None
     if theta_maxlike is not None:
         result_maxlike = fm(theta_maxlike)
         h_maxlike = np.asarray(result_maxlike["hires"], dtype=float)
         q_maxlike = np.asarray(result_maxlike["binned"], dtype=float)
 
-    # Compute planet flux and brightness temperature for median model
+    # Planet flux and brightness temperature of the median model
     pf_med = Tb_med = None
     if "R_p" in theta_median:
         R_p_med = float(theta_median["R_p"])
         if stellar_flux_np is not None and "R_s" in theta_median:
-            # Planet with stellar companion - convert ratio to flux
+            # Flux ratio to planet flux
             R_s_med = float(theta_median["R_s"])
             pf_med = _recover_planet_flux(h_med, stellar_flux_np, R_p_med, R_s_med)
         elif is_brown_dwarf:
-            # Brown dwarf - hires is already planet flux
+            # Already the planet flux
             pf_med = h_med
 
-    # Compute planet flux and brightness temperature for highest likelihood model
+    # Planet flux and brightness temperature of the highest likelihood model
     if theta_maxlike is not None and "R_p" in theta_maxlike:
         R_p_maxlike = float(theta_maxlike["R_p"])
         if stellar_flux_np is not None and "R_s" in theta_maxlike:
-            # Planet with stellar companion - convert ratio to flux
+            # Flux ratio to planet flux
             R_s_maxlike = float(theta_maxlike["R_s"])
             pf_maxlike = _recover_planet_flux(h_maxlike, stellar_flux_np, R_p_maxlike, R_s_maxlike)
         elif is_brown_dwarf:
-            # Brown dwarf - hires is already planet flux
+            # Already the planet flux
             pf_maxlike = h_maxlike
 
         if pf_maxlike is not None:
             Tb_maxlike = _flux_to_brightness_temperature(pf_maxlike, hires)
 
-    # Convert to percent (only for planets with stellar companion)
+    # Percent, only with a star
     if not is_brown_dwarf:
         q_med *= 100.0
         h_med *= 100.0
@@ -459,23 +456,24 @@ def plot_emission_band(config_path, outname="model_emission", max_samples=2000, 
             q_maxlike *= 100.0
             h_maxlike *= 100.0
 
-    # Compute brightness temperature from median planet flux
+    # Brightness temperature
     if pf_med is not None:
         Tb_med = _flux_to_brightness_temperature(pf_med, hires)
 
-        # Process observed data
+        # Observed data
         if stellar_flux_np is not None and "R_s" in theta_median:
-            # Planet with stellar companion
+            # With a star
             R_s_med = float(theta_median["R_s"])
-            # Interpolate stellar flux in log10 space for accuracy across orders of magnitude
+            # Interpolate the stellar flux in log10
             log10_stellar = np.log10(stellar_flux_np)
             interp_stellar = 10.0 ** np.interp(lam, hires, log10_stellar)
             obs_flux = _recover_planet_flux(y_obs_corrected, interp_stellar, R_p_med, R_s_med)
         else:
-            # Brown dwarf - observed data is already in flux units
+            # Already the planet flux
             obs_flux = y_obs_corrected
 
         if obs_flux is not None:
+            # Brightness temperature of the data
             Tb_obs = _flux_to_brightness_temperature(obs_flux, lam)
 
     save_payload = {
@@ -492,14 +490,14 @@ def plot_emission_band(config_path, outname="model_emission", max_samples=2000, 
             Tb_p50=Tb_med,
         )
 
+    # Save the spectra
     np.savez_compressed(exp_dir / f"{outname}_quantiles.npz", **save_payload)
 
-    # Match bestfit_plot.py style
     palette = sns.color_palette("colorblind")
 
-    # Skip Fp/Fstar plot for brown dwarfs
+    # No flux ratio plot without a star
     if not is_brown_dwarf:
-        # Flux ratio plot
+        # Flux ratio
         fig_ratio, ax_ratio = plt.subplots(figsize=(8, 4.5))
         ax_ratio.plot(lam, q_med, lw=1.5, label="Median model", color=palette[4], alpha=0.8, rasterized=True)
         if q_maxlike is not None:
@@ -521,18 +519,17 @@ def plot_emission_band(config_path, outname="model_emission", max_samples=2000, 
         fig_ratio.savefig(exp_dir / f"{outname}.pdf")
 
     if pf_med is not None:
-        # Compute binned planet flux from forward model results
-        # The binned spectrum from forward model is at observed wavelengths
+        # Planet flux in the data bins
         binned_pf_med = None
         binned_pf_maxlike = None
 
         if is_brown_dwarf:
-            # For brown dwarfs, the binned result is already in planet flux units
+            # Already the planet flux
             binned_pf_med = q_med
             if q_maxlike is not None:
                 binned_pf_maxlike = q_maxlike
         else:
-            # For planets, need to convert ratio to flux
+            # Flux ratio to planet flux
             if "R_p" in theta_median and "R_s" in theta_median:
                 R_p_med = float(theta_median["R_p"])
                 R_s_med = float(theta_median["R_s"])
@@ -544,8 +541,9 @@ def plot_emission_band(config_path, outname="model_emission", max_samples=2000, 
                     R_s_maxlike = float(theta_maxlike["R_s"])
                     binned_pf_maxlike = _recover_planet_flux(q_maxlike / 100.0, interp_stellar, R_p_maxlike, R_s_maxlike)
 
-        # Binned spectrum plot (model at observed wavelengths)
+        # Binned spectrum
         if binned_pf_med is not None:
+            # Binned planet flux
             fig_binned, ax_binned = plt.subplots(figsize=(8, 4.5))
             ax_binned.plot(lam, binned_pf_med, lw=1.5, label="Median model (binned)",
                           color=palette[4], alpha=0.8)
@@ -564,15 +562,15 @@ def plot_emission_band(config_path, outname="model_emission", max_samples=2000, 
             ax_binned.set_xticklabels([f"{t:g}" for t in tick_locs], fontsize=12)
             ax_binned.tick_params(axis="y", labelsize=12)
             ax_binned.set_xlim(0.9, 5.2)
-            # Adjust y-range here by uncommenting and modifying:
-            ax_binned.set_ylim(10**-10, 10**-7)  # Example: adjust these values as needed
+            # y range
+            ax_binned.set_ylim(10**-10, 10**-7)
             ax_binned.grid(False)
             ax_binned.legend()
             fig_binned.tight_layout()
             fig_binned.savefig(exp_dir / f"{outname}_binned_spectrum.png", dpi=300)
             fig_binned.savefig(exp_dir / f"{outname}_binned_spectrum.pdf")
 
-        # High-resolution planet flux figure (median and highest likelihood)
+        # High resolution planet flux
         fig_flux, ax_flux = plt.subplots(figsize=(8, 4.5))
         ax_flux.plot(hires, pf_med, lw=1.5, label="Median model (high-res)", color=palette[4], alpha=0.8, rasterized=True)
         if pf_maxlike is not None:
@@ -589,21 +587,22 @@ def plot_emission_band(config_path, outname="model_emission", max_samples=2000, 
         ax_flux.set_xticklabels([f"{t:g}" for t in tick_locs], fontsize=12)
         ax_flux.tick_params(axis="y", labelsize=12)
         ax_flux.set_xlim(1.0,5.1)
-        # Adjust y-range here by uncommenting and modifying:
-        ax_flux.set_ylim(10**-10, 10**-7)  # Example: adjust these values as needed
+        # y range
+        ax_flux.set_ylim(10**-10, 10**-7)
         ax_flux.grid(False)
         ax_flux.legend()
         fig_flux.tight_layout()
         fig_flux.savefig(exp_dir / f"{outname}_planet_flux.png", dpi=300)
         fig_flux.savefig(exp_dir / f"{outname}_planet_flux.pdf")
 
-        # Brightness temperature figure (median and highest likelihood)
+        # Brightness temperature
         fig_tb, ax_tb = plt.subplots(figsize=(8, 4.5))
         ax_tb.plot(hires, Tb_med, lw=1.5, label="Median model", color=palette[4], alpha=0.8, rasterized=True)
         if Tb_maxlike is not None:
             ax_tb.plot(hires, Tb_maxlike, lw=1.5, label="Highest likelihood", color=palette[1], alpha=0.8, rasterized=True, linestyle='--')
         if Tb_obs is not None:
             ax_tb.plot(lam, Tb_obs, lw=2, label="Observed", color="black", zorder=3)
+        # Axes, and save
         ax_tb.set_xscale("log")
         ax_tb.set_xlabel("Wavelength [µm]", fontsize=14)
         ax_tb.set_ylabel("Brightness temperature [K]", fontsize=14)
@@ -613,24 +612,23 @@ def plot_emission_band(config_path, outname="model_emission", max_samples=2000, 
         ax_tb.set_xticklabels([f"{t:g}" for t in tick_locs], fontsize=12)
         ax_tb.tick_params(axis="y", labelsize=12)
         ax_tb.set_xlim(0.6, 5.0)
-        # Adjust y-range here by uncommenting and modifying:
-        # ax_tb.set_ylim(400, 1400)  # Example: adjust these values as needed
+        # y range
+        # ax_tb.set_ylim(400, 1400)
         ax_tb.grid(False)
         ax_tb.legend()
         fig_tb.tight_layout()
         fig_tb.savefig(exp_dir / f"{outname}_brightness_temperature.png", dpi=300)
         fig_tb.savefig(exp_dir / f"{outname}_brightness_temperature.pdf")
 
-        # Brightness temperature zoom plot removed for Gliese experiment (not needed for 0.3-6 µm range)
-
-        # Compute effective temperature from median high-res spectrum
+        # Effective temperature of the median model
         print("\n" + "="*60)
         print("EFFECTIVE TEMPERATURE CALCULATION")
         print("="*60)
 
-        # Get distance if available (for brown dwarfs)
+        # Distance, if given
         D_pc_median = float(theta_median["D"]) if "D" in theta_median else None
 
+        # Effective temperature
         T_eff = _compute_effective_temperature(pf_med, hires, R_p_med, D_pc_median)
 
         print(f"Effective temperature from integrated median flux:")
@@ -649,6 +647,7 @@ def plot_emission_band(config_path, outname="model_emission", max_samples=2000, 
 
 def main():
     ap = argparse.ArgumentParser(description="Emission best-fit plotter")
+    # Options
     ap.add_argument("--config", required=True)
     ap.add_argument("--outname", default="model_emission")
     ap.add_argument("--max-samples", type=int, default=2000)

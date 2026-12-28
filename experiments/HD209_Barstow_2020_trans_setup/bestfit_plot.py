@@ -1,26 +1,5 @@
 #!/usr/bin/env python3
-"""
-plot_model_band.py — plot median model and 95% credible band using the same
-forward model as the retrieval, built via build_forward_model(cfg, obs).
-
-Expected layout (experiment directory):
-  - config.yaml           (YAML configuration)
-  - posterior.nc          (ArviZ InferenceData with posterior group)
-  - observed_data.csv     (optional; lam_um,dlam_um,depth,depth_sigma)
-
-Source layout:
-  - ../../exo_skryer/build_model.py with:
-        def build_forward_model(cfg, obs, return_highres=False) -> predict_fn
-  - ../../exo_skryer/build_opacities.py with:
-        def build_opacities(cfg, obs, exp_dir)
-        def master_wavelength_cut()
-  - ../../exo_skryer/instru_bandpass.py with:
-        def load_bandpass_registry(obs, full_grid, cut_grid)
-
-Outputs (in experiment directory):
-  - model_band.png / model_band.pdf
-  - model_band_quantiles.npz (depth_p02_5, depth_p50, depth_p97_5, lam, dlam)
-"""
+"""Plot the median model and its credible band with the observed data, from posterior.nc or nested_samples.csv."""
 
 from __future__ import annotations
 
@@ -39,9 +18,6 @@ import arviz as az
 from types import SimpleNamespace
 
 
-# ---------------- YAML / cfg helpers ----------------
-
-
 def _to_ns(x):
     if isinstance(x, list):
         return [_to_ns(v) for v in x]
@@ -57,16 +33,15 @@ def _read_cfg(path: Path):
 
 
 def _configure_runtime_from_cfg(cfg) -> None:
+    """Set the platform and memory options, before JAX starts."""
     runtime_cfg = getattr(cfg, "runtime", None)
     if runtime_cfg is None:
         return
 
-    # Set runtime environment FIRST, before any other imports or function calls
-    # This MUST happen before JAX/CUDA initialization
+    # Set the runtime environment before JAX is imported
     platform = str(getattr(runtime_cfg, "platform", "cpu")).lower()
 
     if platform == "cpu":
-        # Leave CPU runtime environment to JAX defaults.
         print("[info] Platform: CPU (JAX defaults)")
     else:
         cuda_devices = str(getattr(runtime_cfg, "cuda_visible_devices", ""))
@@ -91,7 +66,7 @@ def _configure_runtime_from_cfg(cfg) -> None:
 
 
 def _resolve_path_relative(path_str: str, exp_dir: Path) -> Path:
-    """Resolve relative paths against experiment directory and ancestors."""
+    """Path relative to the experiment folder or one of its parents."""
     path_obj = Path(path_str)
     if path_obj.is_absolute():
         return path_obj
@@ -124,17 +99,9 @@ def _fixed_value_param(p):
     return None
 
 
-# ---------------- observed data loading ----------------
-
-
 def _load_observed(exp_dir: Path, cfg):
-    """
-    Return lam, dlam, y, dy, response_mode.
-
-    Priority:
-      1) observed_data.csv in exp_dir (from save_observed_data_csv)
-      2) cfg.data.obs (new) or legacy cfg.obs.path
-    """
+    """Observed data (lam, dlam, y, dy, response_mode), from observed_data.csv or data.obs."""
+    # Copy of the data saved by the retrieval
     csv_path = exp_dir / "observed_data.csv"
     if csv_path.exists():
         arr = np.loadtxt(csv_path, delimiter=",", skiprows=1, dtype=str)
@@ -149,10 +116,11 @@ def _load_observed(exp_dir: Path, cfg):
         y = arr[:, 2].astype(float) if arr.shape[1] >= 3 else None
         dy = arr[:, 3].astype(float) if arr.shape[1] >= 4 else None
         resp = arr[:, 4] if arr.shape[1] >= 5 else np.full_like(lam, "boxcar", dtype=object)
+        # Instrument of each bin
         offset_group = arr[:, 5] if arr.shape[1] >= 6 else np.full(lam.shape, "__no_offset__", dtype=object)
         return lam, dlam, y, dy, resp, offset_group
 
-    # Fall back to raw obs file from YAML
+    # From the data file in the config
     data_cfg = getattr(cfg, "data", None)
     obs_path = getattr(data_cfg, "obs", None) if data_cfg is not None else None
     if obs_path is None:
@@ -178,6 +146,7 @@ def _load_observed(exp_dir: Path, cfg):
         )
 
     lam = arr[:, 0].astype(float)
+    # Columns: wavelength, half width, depth or flux, error, response
     if arr.shape[1] >= 5:
         dlam = arr[:, 1].astype(float)
         y = arr[:, 2].astype(float)
@@ -208,17 +177,8 @@ def _load_observed(exp_dir: Path, cfg):
     return lam, dlam, y, dy, resp, offset_group
 
 
-# ---------------- chain handling (ArviZ posterior.nc) ----------------
-
-
 def _flatten_param(a: np.ndarray) -> np.ndarray:
-    """
-    Flatten chains/draws to 1D (N,) vector.
-
-    - 2D: (chain, draw) -> flatten
-    - 1D: already flattened
-    - >=3D: treat as vector/tensor param; take first component politely.
-    """
+    """Flatten chains and draws to (N,), first component of vector parameters."""
     arr = np.asarray(a)
     if arr.ndim == 1:
         return arr
@@ -230,7 +190,7 @@ def _flatten_param(a: np.ndarray) -> np.ndarray:
         tail = arr.shape[2:]
         if np.prod(tail) == 1:
             return arr.reshape(-1)
-        # Collapse tail and take first component
+        # First component
         return arr.reshape(arr.shape[0], arr.shape[1], -1)[..., 0].reshape(-1)
     raise ValueError(f"Unsupported param shape {arr.shape} for flattening")
 
@@ -239,21 +199,18 @@ def _build_param_draws_from_idata(
     posterior_ds,
     params_cfg: List[SimpleNamespace],
 ) -> Dict[str, np.ndarray]:
-    """
-    Build dict name->(N_total,) samples for each param in cfg.params, filling
-    fixed/delta params from their value/init if missing in posterior.
-
-    posterior_ds: idata.posterior (xarray.Dataset)
-    """
+    """Samples (N,) of each parameter, delta parameters are constant."""
     out: Dict[str, np.ndarray] = {}
 
-    # infer total draws from dims
+    # Number of draws
     if "chain" not in posterior_ds.dims or "draw" not in posterior_ds.dims:
         raise ValueError("posterior.nc must have dims ('chain', 'draw').")
+    # Number of samples
     n_chain = int(posterior_ds.sizes["chain"])
     n_draw = int(posterior_ds.sizes["draw"])
     N_total = n_chain * n_draw
 
+    # Samples of each parameter, fixed parameters as constant arrays
     for p in params_cfg:
         name = getattr(p, "name", None)
         if not name:
@@ -270,6 +227,7 @@ def _build_param_draws_from_idata(
         else:
             raise KeyError(f"Free parameter '{name}' not found in posterior.nc.")
 
+    # All must have the same length
     lengths = {k: v.shape[0] for k, v in out.items()}
     if len(set(lengths.values())) != 1:
         raise ValueError(f"Inconsistent parameter lengths: {lengths}")
@@ -280,28 +238,20 @@ def _build_param_draws_from_csv(
     csv_path: Path,
     params_cfg: List[SimpleNamespace],
 ) -> Dict[str, np.ndarray]:
-    """
-    Build dict name->(N_total,) samples for each param from nested_samples.csv,
-    filling fixed/delta params from their value/init if missing in CSV.
-
-    CSV format (from anesthetic NestedSamples):
-      Row 0: column names
-      Row 1: labels (LaTeX)
-      Row 2: "weights" header
-      Row 3+: data rows
-    """
-    # Read CSV skipping first 2 rows (column names, labels)
+    """Samples (N,) of each parameter from nested_samples.csv, delta parameters are constant."""
+    # The first 2 rows are the names and labels
     df = pd.read_csv(csv_path, skiprows=2)
 
-    # Remove empty/unnamed columns and metadata columns
+    # Remove empty columns
     df = df.loc[:, ~df.columns.str.contains('^Unnamed')]
 
-    # Get parameter names from cfg
+    # Parameters in the file
     param_names = [getattr(p, "name", None) for p in params_cfg if getattr(p, "name", None)]
 
     out: Dict[str, np.ndarray] = {}
     N_total = len(df)
 
+    # Samples of each parameter, fixed parameters as constant arrays
     for p in params_cfg:
         name = getattr(p, "name", None)
         if not name:
@@ -317,6 +267,7 @@ def _build_param_draws_from_csv(
         else:
             raise KeyError(f"Parameter '{name}' not found in CSV {csv_path}.")
 
+    # All must have the same length
     lengths = {k: v.shape[0] for k, v in out.items()}
     if len(set(lengths.values())) != 1:
         raise ValueError(f"Inconsistent parameter lengths: {lengths}")
@@ -324,21 +275,18 @@ def _build_param_draws_from_csv(
 
 
 def _bump_opacity_paths_one_level(cfg, exp_dir: Path):
-    """
-    Prefix '../' to all *relative* cfg.opac.*.path entries.
-
-    This leaves absolute paths unchanged.
-    """
+    """Add '../' to the relative opacity paths in the config."""
     opac = getattr(cfg, "opac", None)
     if opac is None:
         return
 
+    # Change the path of every table
     for attr in dir(opac):
         if attr.startswith("_"):
             continue
         val = getattr(opac, attr)
 
-        # Handle lists, e.g. cfg.opac.line, cfg.opac.cia, etc.
+        # Lists, e.g. opac.line
         if isinstance(val, list):
             for spec in val:
                 if hasattr(spec, "path"):
@@ -346,14 +294,14 @@ def _bump_opacity_paths_one_level(cfg, exp_dir: Path):
                     if not p:
                         continue
                     p_str = str(p)
-                    # Only touch relative paths
+                    # Relative paths only
                     path_obj = Path(p_str)
                     if path_obj.is_absolute():
                         continue
                     resolved = _resolve_path_relative(p_str, exp_dir)
                     setattr(spec, "path", str(resolved))
 
-        # Handle single objects with .path (if present)
+        # Single entries
         elif hasattr(val, "path"):
             p = getattr(val, "path")
             if not p:
@@ -366,19 +314,18 @@ def _bump_opacity_paths_one_level(cfg, exp_dir: Path):
             setattr(val, "path", str(resolved))
 
 
-# ---------------- offset handling ----------------
-
-
 def _compute_offset_corrections(
     offset_group: np.ndarray,
     param_draws: Dict[str, np.ndarray],
 ) -> np.ndarray:
-    """Compute median offset correction (fractional units) for each data point."""
+    """Median instrument offset of each data point."""
     unique_groups = np.unique(offset_group)
+    # No offsets in the retrieval
     offset_params = {k: v for k, v in param_draws.items() if k.startswith("offset_")}
     if not offset_params:
         return np.zeros(len(offset_group))
 
+    # Median offset of each group, from ppm
     group_offsets = {}
     for group in unique_groups:
         param_name = f"offset_{group}"
@@ -392,9 +339,6 @@ def _compute_offset_corrections(
     return np.array([group_offsets.get(g, 0.0) for g in offset_group])
 
 
-# ---------------- plotting / main logic ----------------
-
-
 def plot_model_band(
     config_path: str,
     outname: str = "model_band",
@@ -404,18 +348,19 @@ def plot_model_band(
     show_plot: bool = True,
     csv_path: str | None = None,
 ):
+    """Plot the median spectrum with its 1 sigma range and the data."""
     cfg_path = Path(config_path).resolve()
     exp_dir = cfg_path.parent
 
-    # Add repository root to sys.path so we can import exo_skryer package
+    # Repository root, to import exo_skryer
     repo_root = (exp_dir / "../..").resolve()
     if str(repo_root) not in sys.path:
         sys.path.insert(0, str(repo_root))
 
-    # Load cfg as SimpleNamespace
     cfg = _read_cfg(cfg_path)
 
     _configure_runtime_from_cfg(cfg)
+    # float64
     from jax import config as jax_config
     jax_config.update("jax_enable_x64", True)
 
@@ -431,13 +376,13 @@ def plot_model_band(
 
     _bump_opacity_paths_one_level(cfg, exp_dir)
 
-    # Load observed data
+    # Observed data
     lam, dlam, y_obs, dy_obs, response_mode, offset_group = _load_observed(exp_dir, cfg)
+    # Data as arrays
     lam_arr = np.asarray(lam, dtype=float)
     dlam_arr = np.asarray(dlam, dtype=float)
     offset_group_arr = np.asarray(offset_group, dtype=object)
 
-    # Build obs dict for forward model & bandpass
     obs = {
         "wl": lam_arr,
         "dwl": dlam_arr,
@@ -446,24 +391,22 @@ def plot_model_band(
         "response_mode": np.asarray(response_mode, dtype=object) if response_mode is not None else None,
     }
 
-    # Ensure global opacity tables are populated (forward model relies on them)
+    # Opacity tables
     build_opacities(cfg, obs, exp_dir)
     load_nasa9_if_needed(cfg, exp_dir)
 
-    # Build bandpass / response metadata on the same hi-res grid used by the forward model
+    # Instrument response, on the model wavelengths
     hi_wl = np.asarray(master_wavelength_cut(), dtype=float)
-    # full_grid is currently unused, so we can safely pass hi_wl for both full_grid and cut_grid
     load_bandpass_registry(obs, hi_wl, hi_wl)
 
-    # Build the *same* forward model used in the retrieval; we want hi-res + binned
+    # Forward model of the retrieval, high resolution and binned
     predict_fn = build_forward_model(cfg, obs, return_highres=True)
 
-    # Build param draws (name -> (N_total,))
     params_cfg = getattr(cfg, "params", [])
     if not params_cfg:
         raise ValueError("cfg.params is empty or missing; cannot reconstruct parameters.")
 
-    # Load samples from either CSV or NetCDF
+    # Posterior samples
     if csv_path is not None:
         csv_file = Path(csv_path).resolve()
         if not csv_file.exists():
@@ -471,7 +414,6 @@ def plot_model_band(
         print(f"[model_band] Loading samples from CSV: {csv_file}")
         param_draws, N_total = _build_param_draws_from_csv(csv_file, params_cfg)
     else:
-        # Load posterior from ArviZ NetCDF
         posterior_path = exp_dir / "posterior.nc"
         if not posterior_path.exists():
             raise FileNotFoundError(f"Missing {posterior_path}. Run the retrieval and save InferenceData first.")
@@ -480,13 +422,14 @@ def plot_model_band(
         posterior_ds = idata.posterior
         param_draws, N_total = _build_param_draws_from_idata(posterior_ds, params_cfg)
 
+    # Shift the data by the median offsets
     offset_corrections = _compute_offset_corrections(offset_group_arr, param_draws)
     if y_obs is not None:
         y_obs_corrected = np.asarray(y_obs, dtype=float) + offset_corrections
     else:
         y_obs_corrected = None
 
-    # Sub-sample draws for model evaluation
+    # Random draws
     rng = np.random.default_rng(random_seed)
     if max_samples is not None and max_samples > 0 and max_samples < N_total:
         idx = np.sort(rng.choice(N_total, size=max_samples, replace=False))
@@ -494,7 +437,7 @@ def plot_model_band(
         idx = np.arange(N_total)
     M = idx.size
 
-    # Evaluate model for each selected draw
+    # Model of each draw
     depth_samples = np.empty((M, lam_arr.size), dtype=float)
     hires_samples = np.empty((M, hi_wl.size), dtype=float)
 
@@ -509,11 +452,11 @@ def plot_model_band(
         hires_samples[k, :] = np.asarray(result["hires"], dtype=float)
         depth_samples[k, :] = np.asarray(result["binned"], dtype=float)
 
-    # Work in percent for plotting/exports
+    # Percent
     depth_samples *= 100.0
     hires_samples *= 100.0
 
-    # Pointwise quantiles (binned + hi-res) — 1σ ≈ 68%
+    # Quantiles, 1 sigma
     q16 = np.quantile(depth_samples, 0.16, axis=0)
     q50 = np.quantile(depth_samples, 0.50, axis=0)
     q84 = np.quantile(depth_samples, 0.84, axis=0)
@@ -521,7 +464,7 @@ def plot_model_band(
     hq50 = np.quantile(hires_samples, 0.50, axis=0)
     hq84 = np.quantile(hires_samples, 0.84, axis=0)
 
-    # Save quantiles
+    # Save the quantiles
     np.savez_compressed(
         exp_dir / f"{outname}_quantiles.npz",
         lam=lam_arr,
@@ -541,14 +484,14 @@ def plot_model_band(
     palette = sns.color_palette("colorblind")
     fig, ax = plt.subplots(figsize=(8, 4.5))
 
-    # hi-res median (optional overlay) - rasterize to avoid PDF artifacts with many points
+    # High resolution median, rasterised
     ax.plot(hi_wl, hq50, lw=1.0, alpha=0.7, label="Median (hi-res)", color=palette[4], rasterized=True)
-    # credible band (binned) - rasterize to avoid PDF artifacts with transparency
+    # Credible band, rasterised
     ax.fill_between(lam_arr, q16, q84, alpha=0.3, color=palette[1], rasterized=True)
-    # median binned model
+    # Binned median
     ax.plot(lam_arr, q50, lw=2, label="Median", color=palette[1])
 
-    # observations (if available)
+    # Observed data
     y_plot = y_obs_corrected * 100.0 if y_obs_corrected is not None else None
     dy_plot = dy_obs * 100.0 if dy_obs is not None else None
     if show_data and y_obs_corrected is not None:
@@ -581,6 +524,7 @@ def plot_model_band(
                 capsize=2,
             )
 
+    # Axes
     ax.set_xlabel("Wavelength [µm]", fontsize=14)
     ax.set_ylabel("Transit Depth [%]", fontsize=14)
     ax.set_xscale("log")
@@ -597,7 +541,7 @@ def plot_model_band(
     png = exp_dir / f"{outname}.png"
     pdf = exp_dir / f"{outname}.pdf"
     fig.savefig(png, dpi=300)
-    fig.savefig(pdf, dpi=300)  # Higher DPI for rasterized elements in PDF
+    fig.savefig(pdf, dpi=300)  # for rasterised elements in the PDF
     print(f"[model_band] saved:\n  {png}\n  {pdf}")
 
     if show_plot:
@@ -639,8 +583,10 @@ def main():
     )
     args = ap.parse_args()
 
+    # Number of draws
     max_samples = None if args.max_samples <= 0 else args.max_samples
 
+    # Plot
     plot_model_band(
         args.config,
         outname=args.outname,

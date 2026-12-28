@@ -1,7 +1,4 @@
-"""
-vert_mu.py
-==========
-"""
+"""Mean molecular weight [g mol-1]."""
 
 from __future__ import annotations
 
@@ -22,23 +19,7 @@ __all__ = [
 
 
 def constant_mu(params: Dict[str, jnp.ndarray], nlay: int) -> jnp.ndarray:
-    """Return a constant mean molecular weight (μ) profile.
-
-    Parameters
-    ----------
-    params : dict[str, `~jax.numpy.ndarray`]
-        Parameter dictionary containing:
-
-        - `mu` : float
-            Mean molecular weight in g mol⁻¹
-    nlay : int
-        Number of atmospheric layers.
-
-    Returns
-    -------
-    mu_lay : `~jax.numpy.ndarray`, shape (nlay,)
-        Mean molecular weight profile in g mol⁻¹.
-    """
+    """Constant mean molecular weight ``mu`` [g mol-1] (nlay,)."""
     if "mu" not in params:
         raise ValueError("vert_mu='constant' requires a 'mu' parameter.")
     mu_const = params["mu"]
@@ -46,20 +27,8 @@ def constant_mu(params: Dict[str, jnp.ndarray], nlay: int) -> jnp.ndarray:
 
 
 def compute_mu(vmr_lay: Dict[str, jnp.ndarray]) -> jnp.ndarray:
-    """Compute mean molecular weight from volume mixing ratios.
-
-    Parameters
-    ----------
-    vmr_lay : dict[str, `~jax.numpy.ndarray`]
-        Dictionary mapping species symbols to their VMR profiles. Each value
-        should be an array of shape (nlay,).
-
-    Returns
-    -------
-    mu_lay : `~jax.numpy.ndarray`, shape (nlay,)
-        Mean molecular weight profile in g mol⁻¹.
-    """
-    # Electrons (e-) have negligible mass and should not affect mean molecular weight.
+    """Mean molecular weight [g mol-1] (nlay,) from the VMR profiles."""
+    # Electrons are left out
     species_list = sorted(
         species for species in vmr_lay.keys() if species in _SPECIES_MASS and species != "e-"
     )
@@ -74,7 +43,8 @@ def compute_mu(vmr_lay: Dict[str, jnp.ndarray]) -> jnp.ndarray:
 
 
 def build_compute_mu(species_order: tuple[str, ...]) -> Callable[[Dict[str, jnp.ndarray]], jnp.ndarray]:
-    """Build a mean-molecular-weight kernel with a fixed species ordering."""
+    """``compute_mu`` for a fixed list of species."""
+    # Species with a known mass
     valid_species = tuple(
         species for species in species_order
         if species in _SPECIES_MASS and species != "e-"
@@ -82,6 +52,7 @@ def build_compute_mu(species_order: tuple[str, ...]) -> Callable[[Dict[str, jnp.
     if not valid_species:
         raise ValueError("No valid non-electron species were provided for mean molecular weight.")
 
+    # Masses [g mol-1]
     masses = jnp.asarray([_SPECIES_MASS[species] for species in valid_species])
 
     def _compute_mu_fixed(vmr_lay: Dict[str, jnp.ndarray]) -> jnp.ndarray:

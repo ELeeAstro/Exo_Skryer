@@ -1,58 +1,51 @@
 data:
-
   obs: ../../obs_data/HD189733b_JWST_trans.txt
   obs_east: None
   obs_west: None
   stellar: None
 
 physics:
+  nlay: 99  # number of layers
 
-  nlay: 99       # number of atmospheric layers
-
-  # T-P profile. Options: isothermal | guillot | modified_guillot | milne | modified_milne |
-  #                        barstow | line | picket_fence | mands
+  # isothermal | guillot | modified_guillot | milne | modified_milne | barstow | strat_rcb | line | picket_fence | mands
   vert_Tp: Modified_Guillot
 
-  # Altitude kernel. Options: hypsometric (constant g) | variable_g | p_ref (variable g + p_ref param)
+  # hypsometric (constant g) | variable_g | p_ref (variable g, needs log_10_p_ref)
   vert_alt: p_ref
 
-  # Chemistry. Options: constant_vmr | constant_vmr_clr (CLR-parameterised) |
-  #                     ce (FastChem equil.) | fastchem_grid_jax (FastChem 5D interpolation grid) |
-  #                     rate_ce (rate-based equil.) | quench_approx
+  # constant_vmr | constant_vmr_clr | ce | fastchem_grid_jax | chemulator | rate_ce | easychem_jax | quench_approx |
+  # atmodeller
   vert_chem: constant_vmr_clr
 
-  # Mean molecular weight. Options: dynamic (computed from VMR) | constant (uses 'mu' param) | auto
+  # dynamic (from the VMRs) | constant (mu parameter) | auto
   vert_mu: dynamic
 
-  # Cloud vertical profile. Options: none | exponential | slab | constant
+  # none | f_sed | f_sed_beta | slab | constant
   vert_cloud: f_sed
 
-  # Line opacity mode. Options: os (opacity sampling) | ck (correlated-k) | None (off)
-  # Note: 'ck' here must match opac.ck: True below.
+  # os (opacity sampling) | ck (correlated-k) | None
   opac_line: ck
   opac_ray: None    # os | ck | None
   opac_cia: ck      # os | ck | None
-  # Cloud opacity. Options: none | grey_const | grey_profile | powerlaw | f18 | f18_skew | direct_nk | nk_f18_blend | madt_rayleigh | lxmie
+  # none | grey_const | grey_profile | grey_qc | powerlaw | f18 | f18_skew | direct_nk | nk_f18_blend | madt_rayleigh | lxmie
   opac_cloud: F18
-  opac_special: None  # on (H- bound-free/free-free) | None
+  opac_special: None  # on (H-) | None
 
-  cloud_dist: mono  # mono (monodisperse) | log_normal (lognormal size distribution)
+  cloud_dist: mono  # mono | lognormal
 
   rt_scheme: transit_1d   # transit_1d | transit_1_5d | emission_1d
-  contri_func: False       # True to return contribution functions alongside spectra
+  contri_func: False  # contribution function
   refraction: None
 
-  # --- Emission-only settings (ignored when rt_scheme: transit_1d/transit_1_5d) ---
-  # em_scheme: eaa          # Emission solver. Options: eaa | toon89 | dda
+  # Emission only
+  # em_scheme: eaa          # eaa | toon89 | dda | sh4 | adding_doubling
   # emission_mode: planet   # planet | brown_dwarf
 
-
 opac:
-
   wl_master: ../../opac_data/ck/wl_ck_R1000.txt
-  full_grid: False   # True = use entire master grid; False = cut to observation coverage
-  ck: True           # Must be True when physics.opac_line: ck
-  # CK mixing scheme. Options: RORR (random overlap) | PRAS (pre-sorted) | TRANS (per-species)
+  full_grid: False  # True is the full wavelength grid, False only the observed wavelengths
+  ck: True  # must be True for opac_line: ck
+  # RORR (random overlap) | PRAS (random sampling) | TRANS (transmission of each species)
   ck_mix: TRANS
 
   line:
@@ -72,28 +65,27 @@ opac:
   cloud: None
 
 params:
-
-  # --- Fixed (delta) system parameters ---
+  # Fixed parameters
   - { name: R_s,          dist: delta, value: 0.765,   transform: identity, init: 0.765  }  # stellar radius [R_sun]
   - { name: p_bot,        dist: delta, value: 1000.0,  transform: identity, init: 1000.0 }  # bottom pressure [bar]
   - { name: p_top,        dist: delta, value: 1e-8,    transform: identity, init: 1e-8   }  # top pressure [bar]
-  - { name: log_10_p_ref, dist: delta, value: 1.0,     transform: identity, init: 1.0    }  # reference pressure [log10 bar]
+  - { name: log_10_p_ref, dist: delta, value: 1.0,     transform: identity, init: 1.0    }  # log10 reference pressure [bar]
 
-  # --- Free planetary parameters ---
-  - { name: log_10_g, dist: uniform, low: 2.7,  high: 3.3,  transform: logit, init: 3.0 }  # surface gravity [log10 cm/s^2]
+  # Planet
+  - { name: log_10_g, dist: uniform, low: 2.7,  high: 3.3,  transform: logit, init: 3.0 }  # log10 gravity [cm s-2]
   - { name: R_p,      dist: uniform, low: 0.5,  high: 1.5,  transform: logit, init: 1.4 }  # planet radius [R_jup]
-  - { name: f_hem,    dist: delta,   value: 0.25, transform: identity, init: 0.25        }  # hemisphere fraction
+  - { name: f_hem,    dist: delta,   value: 0.25, transform: identity, init: 0.25        }  # heat redistribution factor
 
-  # --- T-P profile parameters (Modified Guillot) ---
-  - {name: T_eq,          dist: uniform, low: 500.0, high: 2000.0, transform: logit, init: 800.0}   # equilibrium temperature [K]
-  - {name: T_int,         dist: uniform, low: 100.0, high:  600.0, transform: logit, init: 600.0}   # internal temperature [K]
-  - {name: log_10_k_ir,   dist: uniform, low: -6,    high:    2,   transform: logit, init: -6}      # IR opacity [log10 cm^2/g]
-  - {name: log_10_gam_v,  dist: uniform, low: -3,    high:    2,   transform: logit, init: -1.0}    # visible-to-IR opacity ratio [log10]
-  - {name: q_irr_0,       dist: uniform, low: 0.01,  high:  0.66,  transform: logit, init: 0.3}     # irradiation fraction
-  - {name: log_10_p_t,    dist: uniform, low: -7,    high:    2,   transform: logit, init: -2}      # transition pressure [log10 bar]
-  - {name: beta,          dist: uniform, low: 0.01,  high:  1.0,   transform: logit, init: 0.5}     # profile shape parameter
+  # T-p profile (modified_guillot)
+  - {name: T_eq,          dist: uniform, low: 500.0, high: 2000.0, transform: logit, init: 800.0}  # equilibrium temperature [K]
+  - {name: T_int,         dist: uniform, low: 100.0, high:  600.0, transform: logit, init: 600.0}  # internal temperature [K]
+  - {name: log_10_k_ir,   dist: uniform, low: -6,    high:    2,   transform: logit, init: -6}  # log10 IR opacity [cm2 g-1]
+  - {name: log_10_gam_v,  dist: uniform, low: -3,    high:    2,   transform: logit, init: -1.0}  # log10 visible to IR opacity ratio
+  - {name: q_irr_0,       dist: uniform, low: 0.01,  high:  0.66,  transform: logit, init: 0.3}  # irradiation fraction
+  - {name: log_10_p_t,    dist: uniform, low: -7,    high:    2,   transform: logit, init: -2}  # log10 transition pressure [bar]
+  - {name: beta,          dist: uniform, low: 0.01,  high:  1.0,   transform: logit, init: 0.5}  # transition exponent
 
-  # --- Chemistry (CLR abundances, log10 VMR) ---
+  # Chemistry (CLR abundances)
   - { name: log_10_f_H2O, dist: uniform, low: -12, high: -1, transform: logit, init: -6 }
   - { name: log_10_f_CO2, dist: uniform, low: -12, high: -1, transform: logit, init: -6 }
   - { name: log_10_f_CO,  dist: uniform, low: -12, high: -1, transform: logit, init: -6 }
@@ -101,28 +93,26 @@ params:
   - { name: log_10_f_H2S, dist: uniform, low: -12, high: -1, transform: logit, init: -6 }
   - { name: log_10_f_SO2, dist: uniform, low: -12, high: -1, transform: logit, init: -6 }
 
-  # --- Cloud (exponential profile + F18 opacity) ---
-  - {name: log_10_q_c,       dist: uniform, low: -12, high:  0, transform: logit, init: 0}   # cloud mass mixing ratio [log10]
-  - {name: log_10_p_base,    dist: uniform, low:  -8, high:  3, transform: logit, init: 0}   # cloud base pressure [log10 bar]
-  - {name: log_10_cld_r,     dist: uniform, low:  -3, high:  2, transform: logit, init: 0}   # particle radius [log10 micron]
-  - {name: log_10_f_sed, dist: uniform, low:  -2, high:  2, transform: logit, init: 0}   # sedimentation efficiency f_sed [log10]
+  # Clouds (f_sed profile, f18 opacity)
+  - {name: log_10_q_c,       dist: uniform, low: -12, high:  0, transform: logit, init: 0}  # log10 cloud mass mixing ratio
+  - {name: log_10_p_base,    dist: uniform, low:  -8, high:  3, transform: logit, init: 0}  # log10 cloud base pressure [bar]
+  - {name: log_10_cld_r,     dist: uniform, low:  -3, high:  2, transform: logit, init: 0}  # log10 particle radius [um]
+  - {name: log_10_f_sed, dist: uniform, low:  -2, high:  2, transform: logit, init: 0}  # log10 f_sed
 
-  - {name: cld_rho,   dist: delta,   value: 1.0,  transform: identity, init: 1.0  }   # particle density [g/cm^3]
+  - {name: cld_rho,   dist: delta,   value: 1.0,  transform: identity, init: 1.0  }  # particle density [g cm-3]
   - {name: cld_Q0,    dist: uniform, low: 1.0, high: 65.0, transform: logit, init: 20.0}
   - {name: cld_Q1,    dist: delta,   value: 1.0,  transform: identity, init: 1.0  }
   - {name: cld_a,     dist: uniform, low: 3.0, high:  5.0, transform: logit, init: 4.0}
   - {name: cld_sigma, dist: delta,   value: 1.0,  transform: identity, init: 1.0  }
   - {name: f_cloud,   dist: uniform, low: 0.001, high: 0.999, transform: logit, init: 0.5}  # cloud fraction
 
-  # --- Instrument offsets [ppm] ---
+  # Instrument offsets [ppm]
   - {name: offset_F322W2, dist: delta, value: 0, transform: identity, init: 0}
   - {name: offset_F444W,  dist: delta, value: 0, transform: identity, init: 0}
 
-
 sampling:
-
-  # Active engine: dynesty | jaxns | nuts | blackjax_ns | ultranest | nautilus | pymultinest | nessai | blackjax_smc | pocomc
-  # Only the section matching 'engine' below is used at runtime.
+  # dynesty | jaxns | nuts | blackjax_ns | ultranest | nautilus | pymultinest | nessai | blackjax_smc | pocomc
+  # Only the options of this sampler are used
   engine: dynesty
 
   nuts:
@@ -133,46 +123,44 @@ sampling:
     chains: 1
 
   jaxns:
-    # ---- core NS config ----
-    max_samples: 100000          # hard cap on nested-sampling iterations
-    num_live_points: 1000         # live points (posterior resolution)
+    # Sampler
+    max_samples: 100000  # maximum number of samples
+    num_live_points: 1000  # live points
 
-    # Slice sampler hyperparameters
-    s: 4                         # slices per dimension (default ~4)
-    k: 0                         # phantom samples (0 = off, >0 for hard posteriors)
-    c: null                       # parallel chains (null -> jaxns default, ~20*D)
-    allocation_target: uniform   # uniform, evidence_improving, posterior_improving
-    replacement_width: null      # parallel chains; null = 10 * free parameters
-    checkpoint_dir: null         # e.g. jaxns_checkpoint; resumes automatically if a checkpoint exists
-    checkpoint_cadence: 3600     # minimum seconds between saves, made at the end of a pass
+    s: 4  # slices per dimension
+    k: 0  # phantom samples, 0 is off
+    c: null  # parallel chains, null is 30 per parameter
+    allocation_target: uniform  # uniform | evidence_improving | posterior_improving
+    replacement_width: null  # parallel chains, null is 10 per parameter
+    checkpoint_dir: null  # e.g. jaxns_checkpoint, resumes from a checkpoint in this folder
+    checkpoint_cadence: 3600  # minimum time between checkpoints [s]
 
-    # Global behaviour flags
-    verbose: true               # print textual progress to CLI
+    verbose: true  # print the progress
 
-    # ---- termination controls ----
+    # Stopping conditions
     termination:
-      ess: 10000                        # target effective sample size
-      evidence_uncert: null            # stop when σ_logZ < 0.3
-      dlogZ: 0.1                     # stop when remaining evidence small
-      max_samples: 100000             # safety cap for samples
+      ess: 10000  # effective sample size
+      evidence_uncert: null  # uncertainty of ln Z
+      dlogZ: 0.1  # remaining evidence
+      max_samples: 100000  # maximum number of samples
       max_num_likelihood_evaluations: null
       rtol: null
       atol: null
 
-    # ---- posterior handling ----
-    posterior_samples: 10000           # equal-weight posterior draws
-    seed: 42                          # RNG seed for JAX
+    # Output
+    posterior_samples: 10000  # equal weight samples
+    seed: 42
 
   blackjax_ns:
     num_live_points: 250
     num_inner_steps: 45
     num_delete: 100
-    batch_size: 32                   # Particles evaluated together; sets peak memory, not the result. 0 = all at once
+    batch_size: 32  # particles evaluated together, 0 is all of them
     dlogz_stop: -2
     seed: 42
     posterior_samples: 10000
 
-  # Dynesty settings
+  # Dynesty
   dynesty:
     nlive: 1000
     bound: multi
@@ -187,7 +175,7 @@ sampling:
     print_progress: true
     seed: 42
 
-  # UltraNest settings
+  # UltraNest
   ultranest:
     num_live_points: 1000
     min_num_live_points: 1000
@@ -198,7 +186,7 @@ sampling:
     log_dir: ultranest_run
     resume: false
 
-  # Nautilus settings
+  # Nautilus
   nautilus:
     n_live: 1000
     n_update: null
@@ -219,64 +207,63 @@ sampling:
     equal_weight: true
     verbose: true
 
-
-  # PyMultiNest settings
+  # PyMultiNest
   pymultinest:
-    n_live_points: 1000              # Number of live points
-    evidence_tolerance: 0.1          # dlogZ stopping criterion
-    sampling_efficiency: 0.3         # 0.8 (unimodal), 0.3 (multimodal)
-    n_iter_before_update: 100        # Update interval for proposals
-    null_log_evidence: -1.0e99       # Null evidence (usually leave default)
-    max_modes: 100                   # Maximum number of modes to find
-    mode_tolerance: -1.0e99          # Mode separation tolerance
-    seed: -1                         # Random seed (-1 = random, >=0 for reproducibility)
-    verbose: true                    # Print progress
-    outputfiles_basename: pymultinest_ # Output/checkpoint prefix, relative to the output folder
-    resume: false                     # Resume from previous run if interrupted
-    importance_nested_sampling: false # Use importance nested sampling
-    multimodal: true                 # Enable multimodal mode detection
-    const_efficiency_mode: false     # Constant efficiency mode
+    n_live_points: 1000  # live points
+    evidence_tolerance: 0.1  # remaining evidence
+    sampling_efficiency: 0.3  # 0.8 for one mode, 0.3 for several
+    n_iter_before_update: 100  # iterations between updates
+    null_log_evidence: -1.0e99  # modes with a lower ln Z are ignored
+    max_modes: 100  # maximum number of modes
+    mode_tolerance: -1.0e99  # minimum ln Z of a mode
+    seed: -1  # -1 is random
+    verbose: true  # print the progress
+    outputfiles_basename: pymultinest_  # output file prefix, relative to the output folder
+    resume: false  # continue from the last run
+    importance_nested_sampling: false
+    multimodal: true  # look for several modes
+    const_efficiency_mode: false
 
-  # nessai settings (normalising-flow proposals; needs the nessai extra)
+  # nessai
   nessai:
-    nlive: 2000                      # Number of live points
-    stopping: 0.1                    # dlogZ stopping criterion
+    nlive: 2000  # live points
+    stopping: 0.1  # remaining evidence
     seed: 42
-    output: nessai_run               # Output/checkpoint directory, relative to the output folder
-    resume: false                    # Continue from the checkpoint in output
-    checkpoint_interval: 600         # Seconds between checkpoints
-    pytorch_threads: 1               # CPU threads for flow training
-    plot: false                      # Write nessai's diagnostic plots to output
+    output: nessai_run  # output folder, relative to the output folder of the run
+    resume: false  # continue from the checkpoint
+    checkpoint_interval: 600  # time between checkpoints [s]
+    pytorch_threads: 1  # CPU threads of PyTorch
+    plot: false  # write the nessai plots
 
-  # BlackJAX persistent-sampling SMC settings
+  # BlackJAX persistent sampling (SMC)
   blackjax_smc:
-    num_particles: 1000              # Particles per temperature
-    num_mcmc_steps: 25               # Random-walk steps per particle per temperature
-    target_ess: 3.0                  # ESS target over all kept particles, as a multiple of num_particles
-    max_iterations: 200              # Upper limit on temperature steps; sets the stored array size
-    batch_size: 32                   # Particles per batch; lower it if memory runs out, 0 = all at once
+    num_particles: 1000  # particles per temperature
+    num_mcmc_steps: 25  # random walk steps per temperature
+    target_ess: 3.0  # effective sample size, as a multiple of num_particles
+    max_iterations: 200  # maximum number of temperatures
+    batch_size: 32  # particles evaluated together, 0 is all of them
     posterior_samples: 5000
     seed: 42
-    resume: false                    # Continue from checkpoint
+    resume: false  # continue from the checkpoint
     checkpoint: blackjax_smc_checkpoint.npz
-    checkpoint_interval: 600         # Seconds between checkpoints
+    checkpoint_interval: 600  # time between checkpoints [s]
 
-  # pocoMC settings (normalising-flow preconditioning; needs the pixi pocomc environment)
+  # pocoMC
   pocomc:
-    n_effective: 512                 # Effective sample size per temperature
-    n_active: 256                    # Particles moved per iteration
-    n_total: 4096                    # Effective samples to collect at the end
-    n_evidence: 4096                 # Importance samples for logZ
-    batch_size: 32                   # Likelihood batch; lower it if memory runs out, null = n_active
+    n_effective: 512  # effective sample size per temperature
+    n_active: 256  # particles moved per iteration
+    n_total: 4096  # effective samples at the end
+    n_evidence: 4096  # samples for ln Z
+    batch_size: 32  # particles evaluated together, null is n_active
     posterior_samples: 5000
     seed: 42
-    output: pocomc_run               # State directory, relative to the output folder
-    resume: false                    # Continue from the newest state in output
-    save_every: 5                    # Iterations between state files
-    pytorch_threads: 1               # CPU threads for flow training
-    progress: false                  # tqdm bar; keep false for batch jobs
+    output: pocomc_run  # output folder, relative to the output folder of the run
+    resume: false  # continue from the last state
+    save_every: 5  # iterations between state files
+    pytorch_threads: 1  # CPU threads of PyTorch
+    progress: false  # progress bar
 
 runtime:
-  platform: cpu                 # cpu | cuda | rocm (GPU: pixi run -e cuda / -e rocm)
+  platform: cpu  # cpu | cuda | rocm
   cuda_visible_devices: 0  # or "0,1"
   threads: 1

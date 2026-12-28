@@ -1,8 +1,4 @@
-"""
-Generate FastChem chemistry grid matching opacity T-P grid.
-Loops over M/H and C/O ratios, modifying element abundances.
-Outputs NPZ files for use in retrieval calculations.
-"""
+"""Make a FastChem chemistry grid in T, p, [M/H] and C/O, written to npz files."""
 import pyfastchem
 import numpy as np
 import os
@@ -20,9 +16,7 @@ def round_in_log(x):
 
 
 def safe_log10(arr, floor=1e-300):
-    """
-    Compute log10 safely for positive values while preserving NaNs.
-    """
+    """log10 of positive values, NaN stays NaN."""
     x = np.asarray(arr, dtype=float)
     out = np.full_like(x, np.nan, dtype=float)
     finite = np.isfinite(x)
@@ -31,22 +25,17 @@ def safe_log10(arr, floor=1e-300):
 
 
 def load_tp_grid_from_opacity(path):
-    """
-    Load linear temperature [K] and pressure [bar] grids from an opacity table.
-
-    Supports:
-    - Zarr directory stores
-    - Zarr zip stores (.zarr.zip)
-    - legacy NPZ files with temperature/pressure arrays
-    """
+    """T [K] and p [bar] of an opacity table (.zarr, .zarr.zip or .npz)."""
     path = os.path.expanduser(path)
 
+    # npz
     if path.endswith(".npz"):
         data = np.load(path)
         T = np.asarray(data["temperature"], dtype=float)
         p = np.asarray(data["pressure"], dtype=float)
         return T, p
 
+    # zarr
     if path.endswith(".zarr.zip"):
         with ZipStore(path, mode="r") as store:
             root = zarr.open_group(store=store, mode="r")
@@ -61,24 +50,23 @@ def load_tp_grid_from_opacity(path):
 
 
 def modify_abundances(input_file, output_file, M_H, C_O_ratio):
-    """
-    Modify element abundances for given [M/H] and C/O ratio.
+    """Write an abundance file for a metallicity and C/O ratio.
 
-    Parameters:
-    -----------
+    Parameters
+    ----------
     input_file : str
-        Path to base abundance file (e.g., asplund_2020.dat)
+        Solar abundance file.
     output_file : str
-        Path to save modified abundance file
+        New abundance file.
     M_H : float
-        Metallicity [M/H] = log10(M/M_solar)
+        Metallicity [M/H].
     C_O_ratio : float
-        Carbon to oxygen ratio (linear, not log)
+        C/O ratio.
     """
     with open(input_file, 'r') as f:
         lines = f.readlines()
 
-    # First pass: find oxygen abundance
+    # Find the oxygen abundance
     O_abundance_base = None
     for line in lines:
         if line.startswith('#') or line.strip() == '':
@@ -91,14 +79,13 @@ def modify_abundances(input_file, output_file, M_H, C_O_ratio):
     if O_abundance_base is None:
         raise ValueError("Oxygen abundance not found in input file!")
 
-    # Calculate modified oxygen abundance
     O_abundance_new = O_abundance_base + M_H
 
-    # Second pass: modify all abundances
+    # Change the other abundances
     modified_lines = []
 
     for line in lines:
-        # Keep comments and empty lines
+        # Comments and empty lines
         if line.startswith('#') or line.strip() == '':
             modified_lines.append(line)
             continue
@@ -111,19 +98,15 @@ def modify_abundances(input_file, output_file, M_H, C_O_ratio):
         element = parts[0]
         abundance = float(parts[1])
 
-        # Don't modify H, He, or electron
+        # H, He and electrons stay the same
         if element in ['H', 'He', 'e-']:
             modified_lines.append(line)
             continue
 
-        # Apply metallicity enhancement to all metals
         new_abundance = abundance + M_H
 
-        # Special handling for C to achieve desired C/O ratio
+            # C from the C/O ratio, log C = log(C/O) + log O
         if element == 'C':
-            # Set C abundance to achieve desired C/O ratio
-            # C/O = 10^(log_C - log_O)
-            # log_C = log(C/O) + log_O
             C_abundance = np.log10(C_O_ratio) + O_abundance_new
             modified_lines.append(f"{element}  {C_abundance:.8f}\n")
         else:
@@ -134,18 +117,17 @@ def modify_abundances(input_file, output_file, M_H, C_O_ratio):
 
     return output_file
 
-# T-p grid: 30 x 30 log-spaced points (T rounded to 10 K, p to 2 significant figures),
-# matching the grid shipped as fastchem_grid_5d_log10.npz.
-T = np.round(np.logspace(2, np.log10(6000), 30), -1)   # 100 - 6000 K
-p = round_in_log(np.logspace(-8, 3, 30))                # 1e-8 - 1e3 bar
-# Alternatively, copy the T-p grid from an opacity table:
+# T-p grid, 30 x 30 log spaced points (T rounded to 10 K, p to 2 significant figures)
+T = np.round(np.logspace(2, np.log10(6000), 30), -1)  # [K]
+p = round_in_log(np.logspace(-8, 3, 30))  # [bar]
+# Or use the T-p grid of an opacity table
 # T, p = load_tp_grid_from_opacity('../opac_data/ck/H2O_ck_R1000.zarr.zip')
 
-# Setup M/H and C/O grid
-log_M_H = np.linspace(-2, 3, 15)    # [M/H] from -2 to +3 dex
-log_C_O = np.linspace(-1, 0.3, 15)  # log(C/O) from -1 to +0.3 dex
-M_H_grid = log_M_H  # These are already in log space
-C_O_grid = 10.0**log_C_O  # Convert to linear C/O ratio
+# [M/H] and C/O grid
+log_M_H = np.linspace(-2, 3, 15)
+log_C_O = np.linspace(-1, 0.3, 15)
+M_H_grid = log_M_H
+C_O_grid = 10.0**log_C_O
 
 print(f"Temperature grid: {len(T)} points")
 print(f"Pressure grid: {len(p)} points")
@@ -155,29 +137,27 @@ print(f"Metallicity grid: {len(M_H_grid)} points, [M/H] = {M_H_grid}")
 print(f"C/O ratio grid: {len(C_O_grid)} points, C/O = {C_O_grid}")
 print(f"Total grid points: {len(T)} x {len(p)} x {len(M_H_grid)} x {len(C_O_grid)} = {len(T) * len(p) * len(M_H_grid) * len(C_O_grid)}")
 
-# Fastchem output dir
+# FastChem output folder
 output_dir = './'
 temp_dir = './temp_abundances/'
 os.makedirs(output_dir, exist_ok=True)
 os.makedirs(temp_dir, exist_ok=True)
 
-# Species to track
+# Species in the grid
 plot_species = ['H2O1', 'C1O2', 'C1O1', 'C1H4', 'H3N1']
 plot_species_labels = ['H2O', 'CO2', 'CO', 'CH4', 'NH3']
 
-# FastChem input data (from a FastChem checkout; override with FASTCHEM_INPUT_DIR)
+# FastChem input data, from a FastChem checkout (or FASTCHEM_INPUT_DIR)
 fastchem_input_dir = os.path.expanduser(os.environ.get('FASTCHEM_INPUT_DIR', '~/FastChem/input'))
 base_abundance_file = os.path.join(fastchem_input_dir, 'element_abundances', 'asplund_2021.dat')
 logK_file = os.path.join(fastchem_input_dir, 'logK', 'logK.dat')
 
-# Get grid dimensions
 n_T = len(T)
 n_p = len(p)
 n_MH = len(M_H_grid)
 n_CO = len(C_O_grid)
 
-# Pre-allocate arrays for results (5D: T x P x M/H x C/O x Species)
-# We'll get n_species after initializing FastChem
+# Results (T, p, M/H, C/O, species), the number of species is known after FastChem is set up
 n_species = None
 
 print("\nInitializing FastChem to get species count...")
@@ -188,12 +168,10 @@ n_species = fastchem_init.getGasSpeciesNumber()
 species_names = [fastchem_init.getGasSpeciesSymbol(i) for i in range(n_species)]
 print(f"Number of gas species: {n_species}")
 
-# Pre-allocate full 5D arrays
 mixing_ratios_5d = np.zeros((n_T, n_p, n_MH, n_CO, n_species))
 mean_molecular_weight_5d = np.zeros((n_T, n_p, n_MH, n_CO))
 success_flags_5d = np.zeros((n_T, n_p, n_MH, n_CO), dtype=bool)
 
-# Loop through M/H and C/O
 total_iterations = n_MH * n_CO * n_T * n_p
 current_iteration = 0
 n_success_total = 0
@@ -204,29 +182,25 @@ print("="*70)
 
 for i_mh, M_H in enumerate(M_H_grid):
     for i_co, C_O in enumerate(C_O_grid):
-        # Create modified abundance file for this M/H and C/O
+        # Abundance file
         abund_file = temp_dir + f'abundances_MH{M_H:.2f}_CO{C_O:.3f}.dat'
         modify_abundances(base_abundance_file, abund_file, M_H, C_O)
 
-        # Initialize FastChem with new abundances
         fastchem = pyfastchem.FastChem(abund_file, logK_file, 1)
         input_data = pyfastchem.FastChemInput()
         output_data = pyfastchem.FastChemOutput()
 
         print(f"\n[M/H]={M_H:+.2f}, C/O={C_O:.3f} ({i_mh+1}/{n_MH}, {i_co+1}/{n_CO})")
 
-        # Loop through T-P grid
         for i_t in range(n_T):
             for i_p in range(n_p):
-                # Set T and P
                 input_data.temperature = np.array([T[i_t]])
                 input_data.pressure = np.array([p[i_p]])
 
-                # Calculate
                 fastchem_flag = fastchem.calcDensities(input_data, output_data)
 
                 if fastchem_flag == pyfastchem.FASTCHEM_SUCCESS:
-                    # Convert number densities to mixing ratios
+                    # Number densities to mixing ratios
                     gas_number_density = p[i_p] * 1e6 / (const.k_B.cgs.value * T[i_t])
                     mixing_ratios_5d[i_t, i_p, i_mh, i_co, :] = np.array(output_data.number_densities[0]) / gas_number_density
                     mean_molecular_weight_5d[i_t, i_p, i_mh, i_co] = output_data.mean_molecular_weight[0]
@@ -240,7 +214,6 @@ for i_mh, M_H in enumerate(M_H_grid):
 
                 current_iteration += 1
 
-        # Progress for this M/H, C/O combination
         progress_pct = 100 * current_iteration / total_iterations
         print(f"  Progress: {current_iteration}/{total_iterations} ({progress_pct:.1f}%) - Success: {n_success_total}, Failed: {n_failed_total}")
 
@@ -250,7 +223,7 @@ print(f"  Total calculations: {total_iterations}")
 print(f"  Success: {n_success_total}/{total_iterations} ({100*n_success_total/total_iterations:.1f}%)")
 print(f"  Failed: {n_failed_total}/{total_iterations} ({100*n_failed_total/total_iterations:.1f}%)")
 
-# Save to NPZ file
+# Write to npz
 npz_filename = output_dir + 'fastchem_grid_5d.npz'
 np.savez_compressed(
     npz_filename,
@@ -267,13 +240,13 @@ print(f"\nSaved full 5D grid to: {npz_filename}")
 print(f"  Shape: T({n_T}) x P({n_p}) x [M/H]({n_MH}) x C/O({n_CO}) x Species({n_species})")
 print(f"  File size: {os.path.getsize(npz_filename) / 1024**2:.1f} MB")
 
-# Save an additional log-space version (M/H is already dex/log10 by definition)
+# Also write in log10
 npz_log_filename = output_dir + 'fastchem_grid_5d_log10.npz'
 np.savez_compressed(
     npz_log_filename,
     log10_temperature=safe_log10(T),
     log10_pressure=safe_log10(p),
-    log10_M_H=np.array(M_H_grid, dtype=float),   # already in dex = log10(metallicity factor)
+    log10_M_H=np.array(M_H_grid, dtype=float),
     log10_C_O=safe_log10(C_O_grid),
     log10_mixing_ratios=safe_log10(mixing_ratios_5d),
     log10_mean_molecular_weight=safe_log10(mean_molecular_weight_5d),
@@ -283,10 +256,9 @@ np.savez_compressed(
 print(f"Saved log10 5D grid to: {npz_log_filename}")
 print(f"  File size: {os.path.getsize(npz_log_filename) / 1024**2:.1f} MB")
 
-# Also save selected species for easier access
+# Also write selected species
 plot_species_indices = []
 for species in plot_species:
-    # Find species index
     try:
         idx = species_names.index(species)
         plot_species_indices.append(idx)
@@ -311,7 +283,7 @@ if plot_species_indices:
         output_dir + 'fastchem_grid_selected_log10.npz',
         log10_temperature=safe_log10(T),
         log10_pressure=safe_log10(p),
-        log10_M_H=np.array(M_H_grid, dtype=float),  # already dex
+        log10_M_H=np.array(M_H_grid, dtype=float),
         log10_C_O=safe_log10(C_O_grid),
         log10_mixing_ratios=safe_log10(selected_mixing_ratios),
         species_names=np.array(plot_species),
@@ -319,14 +291,13 @@ if plot_species_indices:
     )
     print(f"Saved selected species (log10) to: {output_dir}fastchem_grid_selected_log10.npz")
 
-# Create verification plot for solar metallicity and C/O ~ 0.55
+# Plot for solar metallicity and C/O
 if n_success_total > 0 and plot_species_indices:
     print("\nGenerating verification plot...")
 
-    # Find indices closest to solar values
     T_target = 1000.0
-    MH_target = 0.0  # Solar metallicity
-    CO_target = 0.55  # Solar-ish C/O
+    MH_target = 0.0
+    CO_target = 0.55
 
     T_idx = np.argmin(np.abs(T - T_target))
     MH_idx = np.argmin(np.abs(M_H_grid - MH_target))
@@ -338,7 +309,6 @@ if n_success_total > 0 and plot_species_indices:
 
     plt.figure(figsize=(10, 6))
 
-    # Plot at specified T, M/H, C/O
     for i, idx in enumerate(plot_species_indices):
         plt.plot(mixing_ratios_5d[T_idx, :, MH_idx, CO_idx, idx], p,
                 label=plot_species_labels[i], marker='o')
@@ -356,7 +326,7 @@ if n_success_total > 0 and plot_species_indices:
     print(f"Saved plot to: {output_dir}fastchem_sample.png")
     plt.show()
 
-# Clean up temporary abundance files
+# Remove the abundance files
 print(f"\nCleaning up temporary files in {temp_dir}...")
 shutil.rmtree(temp_dir)
 

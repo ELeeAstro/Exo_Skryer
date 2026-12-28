@@ -1,29 +1,17 @@
-"""
-limb_summary.py
-===============
+"""Limb averages of T, log10 VMR and cloud fraction for any transmission geometry.
 
-Geometry-independent limb-averaged T, log10 VMR and cloud fraction (1D, 1.5D, 2D, 3D).
-
-Uses the ``limb`` block of each forward-model call (``return_highres=True``; see
-``build_model_trans.limb_block``): per-column profiles and column weights in the evening / morning
-limb. Weight = sector azimuthal share x overlap of the zenith slice with |theta| <= b / 2,
-normalised per limb; b = min(scheme band, ``physics.limb_band_deg``), default 20 deg (narrower than
-the 80 deg scheme band, closer to what the spectrum sees). No band: every slice counts.
+Uses the ``limb`` block of the forward model (``return_highres=True``): column profiles and the weight of each column
+in the evening and morning limb. The weight is the azimuthal share of the sector times the overlap of the zenith slice
+with |theta| <= b / 2, where b is the smaller of the scheme band and ``physics.limb_band_deg`` (default 20 deg).
 
     Q_L(p) = sum_z w_z,L Q_z(p)          Q_limb(p) = (Q_eve(p) + Q_morn(p)) / 2
 
-Q = T, log10 VMR (averaged in log) and f_cld = slab cover x condensation mask (x maps.cloud,
-x f_cloud in 1D). 1D: Q_eve = Q_morn = Q_limb; 1.5D: east / west columns. Two-profile mixing:
-T_L = T_night + h_L (T_day - T_night), h_L the band-averaged shape (same in 2D and 3D).
-
-Cloud top: lowest pressure where f_cld >= ``level`` (default 0.5).
-
-Command line (from the repo root)::
+The cloud top is the lowest pressure where the cloud fraction is at least ``level``. From the repository root::
 
     python -m exo_skryer.limb_summary <run> [<run> ...] [--n 500] [--seed 0]
 
-<run> is a config (retrieval_<name>.yaml) or a folder holding retrieval_config.yaml. Writes
-``limb_summary.nc`` (dims sample, layer; xarray) to the run's output folder and prints the medians.
+<run> is a config (retrieval_<name>.yaml) or a folder with retrieval_config.yaml. Writes ``limb_summary.nc`` to the
+output folder of the run and prints the medians.
 """
 
 from __future__ import annotations
@@ -42,13 +30,14 @@ LIMBS = ("eve", "morn", "limb")
 
 
 def limb_profiles(limb: Dict) -> Dict[str, jnp.ndarray]:
-    """Evening / morning / limb-mean profiles (nlay,) from one ``limb`` block."""
+    """Evening, morning and limb-mean profiles (nlay,) from one ``limb`` block."""
     w = limb["weights"]                                   # (ncol, 2)
 
     def avg(q):                                           # q (ncol, nlay)
         e, m = w[:, 0] @ q, w[:, 1] @ q
         return {"eve": e, "morn": m, "limb": 0.5 * (e + m)}
 
+    # Average temperature, cloud cover and log10 VMR
     out = {"p_lay": limb["p_lay"]}
     for key, q in (("T", limb["T_lay"]), ("f_cld", limb["cloud_cover"])):
         out.update({f"{key}_{k}": v for k, v in avg(q).items()})
@@ -59,15 +48,16 @@ def limb_profiles(limb: Dict) -> Dict[str, jnp.ndarray]:
 
 
 def cloud_top(p_lay: np.ndarray, f_cld: np.ndarray, level: float = 0.5) -> np.ndarray:
-    """Lowest pressure where f_cld >= level (nan if never), per row of f_cld (..., nlay)."""
+    """Lowest pressure where f_cld >= level, nan if there is none, for each row of f_cld (..., nlay)."""
     p = np.broadcast_to(p_lay, f_cld.shape)
     m = np.where(f_cld >= level, p, np.inf).min(axis=-1)
     return np.where(np.isfinite(m), m, np.nan)
 
 
 def _posterior_draws(exp_dir: Path, cfg, n: int, seed: int):
-    """n equally weighted posterior draws of the free parameters (marginalised ones at init)."""
+    """n equally weighted posterior draws of the free parameters, marginalised ones at init."""
     import arviz as az
+    # Random posterior samples
     post = az.from_netcdf(exp_dir / "posterior.nc").posterior
     total = int(post.sizes["chain"]) * int(post.sizes["draw"])
     idx = np.random.default_rng(seed).choice(total, size=min(n, total), replace=False)
@@ -77,7 +67,7 @@ def _posterior_draws(exp_dir: Path, cfg, n: int, seed: int):
             continue
         if p.name in post.data_vars:
             draws[p.name] = np.asarray(post[p.name].values, dtype=float).reshape(-1)[idx]
-        else:                                             # marginalised (offsets): no column effect
+        else:  # marginalised offsets do not change the columns
             draws[p.name] = np.full(idx.size, float(p.init))
     return draws, idx.size
 
@@ -90,17 +80,20 @@ def summarise(exp_dir, n: int = 500, seed: int = 0, out: str = "limb_summary.nc"
     from .run_retrieval import build_retrieval_inputs
 
     from .help_io import run_output_dir
+    # Config and forward model
     run = Path(exp_dir)
     config_path = run if run.suffix in (".yaml", ".yml") else run / "retrieval_config.yaml"
     in_dir, exp_dir = config_path.resolve().parent, run_output_dir(config_path)
     cfg = read_yaml(config_path)
     obs, _ = build_retrieval_inputs(cfg, in_dir)
     fm = build_forward_model(cfg, obs, return_highres=True, exp_dir=in_dir)
+    # Profiles of each sample
     draws, m = _posterior_draws(exp_dir, cfg, n, seed)
     one = jax.jit(lambda q: limb_profiles(fm(q)["limb"]))
     rows = [one({k: jnp.asarray(v[i]) for k, v in draws.items()}) for i in range(m)]
     prof = {k: np.stack([np.asarray(r[k]) for r in rows]) for k in rows[0]}
     p_lay = prof.pop("p_lay")[0] / 1e6                     # dyne cm^-2 -> bar
+    # Save the profiles and cloud tops
     data = {k: (("sample", "layer"), v) for k, v in prof.items()}
     for L in LIMBS:
         data[f"p_cld_top_{L}"] = (("sample",), cloud_top(p_lay, prof[f"f_cld_{L}"], level))
@@ -127,7 +120,7 @@ def _report(ds, p_ref=(1e-3, 1e-2, 1e-1)):
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[1])
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("exp_dirs", nargs="+", help="retrieval_<name>.yaml or a folder with retrieval_config.yaml")
     ap.add_argument("--n", type=int, default=500)
     ap.add_argument("--seed", type=int, default=0)

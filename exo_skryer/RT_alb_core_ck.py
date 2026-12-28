@@ -1,14 +1,4 @@
-"""
-RT_alb_core_ck.py
-=================
-
-Reflected-light (albedo) spectra with correlated-k opacities (planned registry entry:
-albedo_1d/ck). Mirrors ``RT_em_core_ck``: g-resolved layer optical properties are passed
-to a solver from ``RT_alb_solvers`` and the result is g-weighted.
-
-The entry point is a stub until a shortwave solver and the albedo convention are defined.
-The opacity summation is in place.
-"""
+"""Reflected light (albedo) spectra with correlated-k opacities. Not implemented yet."""
 
 from __future__ import annotations
 
@@ -33,7 +23,7 @@ def _sum_opacity_components_ck(
     opacity_components: Mapping[str, jnp.ndarray],
     opac: Mapping[str, jnp.ndarray],
 ) -> jnp.ndarray:
-    """Total opacity (nlay, nwl, ng): line (nlay, nwl, ng) plus the (nlay, nwl) components broadcast over g."""
+    """Total opacity (nlay, nwl, ng) [cm2 g-1]."""
     line_opacity = opacity_components.get("line")
     if line_opacity is None:
         ng = _get_ck_weights(opac).shape[-1]
@@ -51,7 +41,7 @@ def compute_albedo_spectrum_1d_ck(
     opac: Mapping[str, jnp.ndarray],
     albedo_solver=None,
 ) -> Tuple[jnp.ndarray, jnp.ndarray]:
-    """Reflected-light spectrum (nwl,) and contribution function (nlay, nwl) (stub)."""
+    """Not implemented yet."""
     raise NotImplementedError(
         "compute_albedo_spectrum_1d_ck is a stub. Implement a shortwave solver in RT_alb_solvers "
         "and define the albedo convention."

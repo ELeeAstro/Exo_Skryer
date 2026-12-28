@@ -1,8 +1,4 @@
-"""
-sampler_numpyro_MCMC.py
-=======================
-Self-contained NumPyro NUTS sampler with internal parameter transforms.
-"""
+"""NumPyro NUTS sampler, in unconstrained (u) space."""
 
 from __future__ import annotations
 from dataclasses import dataclass
@@ -19,11 +15,6 @@ __all__ = [
     "run_nuts_numpyro"
 ]
 
-
-
-# ---------------------------------------------------------------------
-#  Bijector utilities (copied from build_prepared.py)
-# ---------------------------------------------------------------------
 
 @dataclass(frozen=True)
 class Bijector:
@@ -49,21 +40,25 @@ def _log_bijector() -> Bijector:
 
 
 def _logit_bijector(low: float, high: float) -> Bijector:
+    """Map low to high onto the real line."""
     lower = float(low)
     upper = float(high)
     width = upper - lower
     if not width > 0:
         raise ValueError("logit bounds must satisfy high > low")
 
+    # u to parameter
     def forward(u):
         s = jax.nn.sigmoid(u)
         return lower + width * s
 
+    # Parameter to u, not exactly at the limits
     def inverse(x):
         y = (x - lower) / width
         y = jnp.clip(y, 1e-12, 1 - 1e-12)
         return jnp.log(y) - jnp.log1p(-y)
 
+    # log of the derivative
     def log_det(u):
         s = jax.nn.sigmoid(u)
         s = jnp.clip(s, 1e-12, 1 - 1e-12)
@@ -73,36 +68,33 @@ def _logit_bijector(low: float, high: float) -> Bijector:
 
 
 def _logit_log_bijector(low: float, high: float) -> Bijector:
-    """Map unbounded u onto [low, high], with a logit in log(theta).
-
-    The bounds are reached smoothly, so gradient samplers see no hard wall.
-    """
+    """Map u to [low, high], logit in log(theta). The limits are reached smoothly."""
     lower = float(low)
     upper = float(high)
     if not (upper > lower > 0):
         raise ValueError("log bounds must satisfy 0 < low < high")
 
+    # Limits in log space
     log_low = jnp.log(lower)
     width = jnp.log(upper) - log_low
 
+    # u to parameter
     def forward(u):
         return jnp.exp(log_low + width * jax.nn.sigmoid(u))
 
+    # Parameter to u, not exactly at the limits
     def inverse(theta):
         y = (jnp.log(theta) - log_low) / width
         y = jnp.clip(y, 1e-12, 1 - 1e-12)
         return jnp.log(y) - jnp.log1p(-y)
 
+    # log of the derivative
     def log_det(u):
         s = jax.nn.sigmoid(u)
         return jnp.log(width) + jax.nn.log_sigmoid(u) + jax.nn.log_sigmoid(-u) + log_low + width * s
 
     return Bijector(forward=forward, inverse=inverse, log_abs_det_jac=log_det)
 
-
-# ---------------------------------------------------------------------
-#  Prior PDF utilities (copied from build_prepared.py)
-# ---------------------------------------------------------------------
 
 def _normal_logpdf(x, mu, sigma):
     z = (x - mu) / sigma
@@ -143,10 +135,6 @@ def _evaluate_prior_logpdf(dist: str, theta, params: dict) -> jnp.ndarray:
     return jnp.array(-jnp.inf)
 
 
-# ---------------------------------------------------------------------
-#  Parameter utilities (copied from build_prepared.py)
-# ---------------------------------------------------------------------
-
 def _infer_transform(dist: str, param) -> str:
     requested = getattr(param, "transform", None)
     if requested is not None:
@@ -163,6 +151,7 @@ def _infer_transform(dist: str, param) -> str:
 
 
 def _default_init(dist: str, param) -> float:
+    """Starting value, from init or the centre of the prior."""
     if getattr(param, "init", None) is not None:
         return float(param.init)
     selector = dist.lower()
@@ -199,28 +188,25 @@ def _canonical_prior_params(dist: str, param) -> dict:
     raise ValueError(f"Unsupported dist '{dist}' for param '{getattr(param,'name','?')}'")
 
 
-# ---------------------------------------------------------------------
-#  Internal helper functions for parameter extraction
-# ---------------------------------------------------------------------
-
 def _extract_params(cfg):
-    """Separate sampled vs delta parameters."""
+    """Sampled parameters, and values of the delta parameters."""
     sampled = []
     delta_dict = {}
     for p in cfg.params:
         dist = str(getattr(p, "dist", "")).lower()
         if dist == "delta":
             delta_dict[p.name] = float(getattr(p, "value", p.init))
-        elif is_sampled(p):          # integrated-out parameters are neither sampled nor fixed
+        elif is_sampled(p):
             sampled.append(p)
     return sampled, delta_dict
 
 
-_extract_offset_params = extract_offset_params   # shared: exo_skryer.likelihood
+_extract_offset_params = extract_offset_params
 
 
 def _build_bijector(dist: str, param) -> Bijector:
-    """Build bijector for a parameter based on its distribution."""
+    """Transform between u and the parameter."""
+    # Choose the transform
     transform = _infer_transform(dist, param)
     if transform == "identity":
         return _identity_bijector()
@@ -240,11 +226,10 @@ def _build_bijector(dist: str, param) -> Bijector:
 
 
 def _compute_init_u(param, bijector: Bijector) -> float:
-    """Compute initial u-space value for a parameter."""
+    """Initial value in u space."""
     dist = str(getattr(param, "dist", "")).lower()
     init_theta = _default_init(dist, param)
-    # An init on a logit bound maps to a saturated u where the gradient
-    # vanishes and the chain never moves; start just inside the bounds.
+    # The gradient is zero on a prior limit, so start inside it
     transform = _infer_transform(dist, param)
     low = getattr(param, "low", None)
     high = getattr(param, "high", None)
@@ -263,12 +248,13 @@ def _compute_init_u(param, bijector: Bijector) -> float:
                 f"or outside its bounds [{low}, {high}]; starting at {clipped:.6g}."
             )
             init_theta = clipped
+    # Parameter to u
     init_arr = jnp.asarray(init_theta)
     return float(bijector.inverse(init_arr))
 
 
 def _build_logprior_u(sampled_params, bijectors, priors_tuple):
-    """Build log-prior with Jacobians."""
+    """Log prior in u space, with the Jacobian."""
     def logprior_u(u_vec: jnp.ndarray) -> jnp.ndarray:
         logp = 0.0
         for i, (dist_i, params_i) in enumerate(priors_tuple):
@@ -281,87 +267,77 @@ def _build_logprior_u(sampled_params, bijectors, priors_tuple):
 
 def _build_loglik_u(sampled_names, bijectors, delta_dict, optional_defaults_active, obs, fm,
                     offset_param_names, offset_group_idx, has_offsets, jitter_key, c_spec=None, o_spec=None):
-    """Build log-likelihood in u-space with offset support."""
-
+    """Log likelihood in u space."""
     data_loglike = make_data_loglike(obs, jitter_key=jitter_key, offset_group_idx=offset_group_idx,
                                      has_offsets=has_offsets, c_spec=c_spec, o_spec=o_spec)
 
     def loglik_u(u_vec: jnp.ndarray) -> jnp.ndarray:
-        # Unpack u to theta
+        """Log-likelihood in the transformed parameters."""
+        # Transform and add the fixed parameters
         theta_map = {sampled_names[i]: bijectors[i].forward(u_vec[i]) for i in range(len(sampled_names))}
-        # Inject delta parameters
         theta_map.update(delta_dict)
-        # Inject optional defaults only if not configured in YAML
+        # Defaults and offsets
         for k, v in optional_defaults_active.items():
             if k not in theta_map:
                 theta_map[k] = jnp.asarray(v)
         if has_offsets:
             theta_map[OFFSET_VECTOR_KEY] = jnp.stack([theta_map[name] for name in offset_param_names])
 
-        # Compute forward model
         return data_loglike(fm(theta_map), theta_map)
 
     return loglik_u
 
 
-# ---------------------------------------------------------------------
-#  Public NUTS interface
-# ---------------------------------------------------------------------
-
 def run_nuts_numpyro(cfg, obs: dict, fm: Callable, exp_dir) -> Dict[str, jnp.ndarray]:
-    """
-    NUTS sampler using NumPyro; returns constrained samples per parameter.
+    """NumPyro NUTS sampler (sampling.nuts).
 
     Parameters
     ----------
-    cfg : SimpleNamespace
-        Configuration namespace (must provide `cfg.sampling.nuts.*` and `cfg.params`).
+    cfg : namespace
+        Config with sampling.nuts and params.
     obs : dict
-        Observational data dictionary with keys 'y', 'dy', 'wl', 'dwl'.
-    fm : Callable
-        Forward model function: fm(theta_dict) -> jnp.ndarray
-    exp_dir : path-like
-        Experiment directory (unused here; kept for API compatibility).
+        Observational data.
+    fm : callable
+        Forward model, fm(theta) -> spectrum.
+    exp_dir : path
+        Not used.
 
     Returns
     -------
-    samples_dict : Dict[str, jnp.ndarray]
-        Dictionary mapping parameter names to samples arrays.
-        Shape: (draws,) for single chain, (chains, draws) for multiple chains.
+    dict
+        Samples (draws,) of each parameter, or (chains, draws) with more than one chain.
     """
-    # Extract NUTS configuration
+    # Settings
     nuts_cfg = cfg.sampling.nuts
     warmup = int(nuts_cfg.warmup)
     draws = int(nuts_cfg.draws)
     seed = int(nuts_cfg.seed)
     chains = int(getattr(nuts_cfg, "chains", 1))
 
-    # Extract parameters
+    # Parameters
     sampled_params, delta_dict = _extract_params(cfg)
     sampled_names = [p.name for p in sampled_params]
 
-    # Extract offset parameters
     offset_param_names, offset_group_idx, has_offsets = _extract_offset_params(cfg, obs)
 
-    # Optional defaults only if parameter is not present in YAML
+    # No error inflation if c is not in the config
     jitter_key = jitter_param_name(getattr(getattr(cfg, "physics", None), "rt_scheme", None))
     OPTIONAL_DEFAULTS: Dict[str, float] = {jitter_key: -99.0}
     cfg_names = {p.name for p in cfg.params}
     optional_defaults_active = {k: v for k, v in OPTIONAL_DEFAULTS.items() if k not in cfg_names}
 
-    # Build bijectors
+    # Transforms and priors
     bijectors = [_build_bijector(str(getattr(p, "dist", "")).lower(), p) for p in sampled_params]
 
-    # Build prior definitions
     priors_tuple = tuple([
         (str(getattr(p, "dist", "")).lower(), _canonical_prior_params(str(getattr(p, "dist", "")).lower(), p))
         for p in sampled_params
     ])
 
-    # Compute init_u
+    # Initial values
     init_u = jnp.array([_compute_init_u(p, bij) for p, bij in zip(sampled_params, bijectors)])
 
-    # Build log-functions
+    # Prior and likelihood
     logprior_u = _build_logprior_u(sampled_params, bijectors, priors_tuple)
     c_spec, o_spec = marginal_specs(cfg, obs)
     loglik_u = _build_loglik_u(sampled_names, bijectors, delta_dict, optional_defaults_active, obs, fm,
@@ -371,13 +347,12 @@ def run_nuts_numpyro(cfg, obs: dict, fm: Callable, exp_dir) -> Dict[str, jnp.nda
     def logprob(u):
         return loglik_u(u) + logprior_u(u)
 
-    # Create potential function for NumPyro (negative log-posterior)
+    # NumPyro needs the negative log posterior
     def potential_fn(z):
         u = z["u"]
         return -logprob(u)
 
-    # Reverse mode costs a few likelihood evaluations whatever the number of
-    # parameters; forward mode scales with it. nuts.forward_mode: true selects forward mode.
+    # Reverse mode by default, the cost of forward mode increases with the number of parameters
     forward_mode = bool(getattr(nuts_cfg, "forward_mode", False))
     kernel = NUTS(
         potential_fn=potential_fn,
@@ -385,7 +360,7 @@ def run_nuts_numpyro(cfg, obs: dict, fm: Callable, exp_dir) -> Dict[str, jnp.nda
         forward_mode_differentiation=forward_mode,
     )
 
-    # Setup MCMC
+    # Chains
     rng_key = jax.random.key(int(seed))
     mcmc = MCMC(
         kernel,
@@ -395,30 +370,27 @@ def run_nuts_numpyro(cfg, obs: dict, fm: Callable, exp_dir) -> Dict[str, jnp.nda
         progress_bar=True,
     )
 
-    # Initialize chains with small perturbations for diversity
+    # Different initial values for each chain
     if chains > 1:
         rng_key, init_key = jax.random.split(rng_key)
-        # Add small normal perturbations (std=0.1) to each chain's initial u
         perturbations = jax.random.normal(init_key, shape=(chains,) + init_u.shape) * 0.1
         init_u = init_u[None, :] + perturbations  # (chains, dim_free)
 
     init_params = {"u": init_u}
 
-    # Run MCMC
     mcmc.run(rng_key, init_params=init_params)
     samples = mcmc.get_samples(group_by_chain=True)  # {"u": (chains, draws, dim_free)}
 
     u_samples = samples["u"]
-    # For chains==1, squeeze the leading chain dim to get (draws, dim_free)
     if chains == 1:
         u_samples = u_samples[0]
 
-    # Transform output: u → physical
+    # u to parameter
     out: Dict[str, jnp.ndarray] = {}
     for i, name in enumerate(sampled_names):
         out[name] = bijectors[i].forward(u_samples[..., i])
 
-    # Inject delta parameters
+    # Delta parameters
     fixed_shape = u_samples.shape[:-1]  # (chains, draws) or (draws,)
     for k, v in delta_dict.items():
         out[k] = jnp.broadcast_to(v, fixed_shape)

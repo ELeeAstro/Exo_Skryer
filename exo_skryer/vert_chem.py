@@ -1,7 +1,4 @@
-"""
-vert_chem.py
-============
-"""
+"""Vertical profiles of the gas volume mixing ratios."""
 
 from __future__ import annotations
 
@@ -32,9 +29,8 @@ from .chem_fastchem_grid_jax import (
 from .vert_mu import _SPECIES_MASS, build_compute_mu
 
 
-# Solar reference abundances - Amarsi & Grevesse (2026, arXiv:2608.23155), recommended present-day values,
-# exactly as FastChem/element_abundances/amarsi_grevesse_2026_full.dat (and so the FastChem grids).
-# log10 eps_X = log10(N_X / N_H) + 12, for every element in the table.
+# Solar abundances: Amarsi & Grevesse (2026), present day, as in the FastChem grids
+# log10 eps_X = log10(N_X / N_H) + 12
 SOLAR_LOG_EPS_AG26: dict[str, float] = {
     "Al": 6.430, "Ar": 6.380, "C": 8.470, "Ca": 6.300, "Cl": 5.310, "Co": 4.940, "Cr": 5.650, "Cu": 4.180,
     "F": 4.400, "Fe": 7.460, "Ge": 3.620, "H": 12.000, "He": 10.934, "K": 5.070, "Mg": 7.560, "Mn": 5.470,
@@ -48,7 +44,7 @@ SOLAR_LOG_EPS_AG26: dict[str, float] = {
     "Os": 1.310, "Ir": 1.320, "Pt": 1.600, "Au": 0.910, "Hg": 1.040, "Tl": 0.920, "Pb": 1.950, "Bi": 0.610,
     "Th": 0.030, "U": -0.520,
 }
-# Number per H atom, by element.
+# Number per H atom
 SOLAR_AG26: dict[str, float] = {e: 10.0 ** (v - 12.0) for e, v in SOLAR_LOG_EPS_AG26.items()}
 
 solar_H = SOLAR_AG26["H"]
@@ -63,14 +59,14 @@ solar_Cl = SOLAR_AG26["Cl"]
 solar_K = SOLAR_AG26["K"]
 solar_Fe = SOLAR_AG26["Fe"]
 
-# H atoms per molecule of the RATE (CE_rate_jax) species.
+# H atoms in each RATE species
 _RATE_H_ATOMS: dict[str, int] = {"H2O": 2, "CH4": 4, "CO": 0, "CO2": 0, "NH3": 3, "C2H2": 2, "C2H4": 4,
                                  "HCN": 1, "N2": 0, "H2": 2, "H": 1, "He": 0}
 
 solar_H2 = solar_H/2.0
-solar_He_H2 = solar_He/solar_H2 
+solar_He_H2 = solar_He/solar_H2
 
-# C/O convention (physics.co_convention) for the [M/H] + C/O backends (FastChem grids checked in build_chem)
+# C/O convention (physics.co_convention) of the [M/H] + C/O schemes
 #   o_fixed  (default, FastChem/VULCAN): O = O_sun 10^[M/H], C = r O; C + O grows with C/O
 #   co_total (chemulator): (C+O) = (C+O)_sun 10^[M/H], C = (C+O) r/(1+r), O = (C+O)/(1+r)
 CO_CONVENTIONS = ("o_fixed", "co_total")
@@ -92,7 +88,7 @@ def get_co_convention() -> str:
 
 
 def c_o_abundances(zscale, co_ratio, sol_C: float = None, sol_O: float = None):
-    """(C, O) per H for metallicity scale 10^[M/H] and C/O ratio, in the configured convention."""
+    """C and O per H atom for a metallicity 10^[M/H] and C/O ratio."""
     sol_C = solar_C if sol_C is None else sol_C
     sol_O = solar_O if sol_O is None else sol_O
     if _CO_CONVENTION == "o_fixed":
@@ -122,27 +118,21 @@ __all__ = [
     "is_quench_approx_cache_loaded",
 ]
 
-# ---------------------------------------------------------------------------
-# Global atmodeller cache (mirrors _NASA9_CACHE pattern in chem_rate_jax.py)
-# ---------------------------------------------------------------------------
-_ATMODELLER_MODEL = None          # atmodeller EquilibriumModel (compiled solver + RNG key)
-_ATMODELLER_PARAMS = None         # atmodeller Parameters, batched over nlay layers
-_ATMODELLER_SPECIES: tuple = ()   # VMR dict keys: YAML names without '_g', e.g. ('H2O', 'NH3', ...)
-_ATMODELLER_N_SPECIES: int = 0    # number of species in the model (solution is 2 * this wide)
-_ATMODELLER_ELEMENTS: tuple = ()  # elements of the network, e.g. ('C', 'H', 'He', 'N', 'O')
-_ATMODELLER_GUESS = None          # (nlay, 2 * n_species) NaN: atmodeller's own cold initial guess
+# atmodeller cache
+_ATMODELLER_MODEL = None          # EquilibriumModel
+_ATMODELLER_PARAMS = None         # Parameters, one set per layer
+_ATMODELLER_SPECIES: tuple = ()   # species names without _g
+_ATMODELLER_N_SPECIES: int = 0
+_ATMODELLER_ELEMENTS: tuple = ()
+_ATMODELLER_GUESS = None          # (nlay, 2 n_species), NaN for the default initial guess
 
-# ---------------------------------------------------------------------------
-# Global element-potentials cache
-# ---------------------------------------------------------------------------
+# easychem_jax cache
 _EP_MODEL: EasyChemShortModel | None = None
 _EP_SPECIES: tuple[str, ...] = ()
 _EP_ELEMENTS: tuple[str, ...] = ()
 _EP_SOLVER_CFG: dict[str, Any] = {}
 
-# ---------------------------------------------------------------------------
-# Global FastChem-grid cache
-# ---------------------------------------------------------------------------
+# FastChem grid cache
 _FC_GRID_MODEL: FastChemGridModel | None = None
 _FC_GRID_SPECIES_OUT: tuple[str, ...] = ()
 _FC_GRID_SPECIES_IDX: jnp.ndarray | None = None
@@ -157,10 +147,10 @@ def load_fastchem_grid_cache(
     solver_cfg: dict | None,
     species_map_override: dict[str, str] | None = None,
 ) -> None:
-    """Load and cache a FastChem 5D interpolation grid."""
+    """Load a FastChem grid for the needed species."""
     global _FC_GRID_MODEL, _FC_GRID_SPECIES_OUT, _FC_GRID_SPECIES_IDX, _FC_GRID_SOLVER_MODE, _FC_GRID_UNMAPPED
 
-    # Only the species in use are read (all of them from a .npz, just theirs from a .zarr.zip).
+    # Read the species from the grid
     interp = str((solver_cfg or {}).get("interp", "pchip")).lower()
     model, resolved, missing = load_fastchem_grid_species(grid_path, species_out,
                                                           species_map_override=species_map_override,
@@ -171,24 +161,26 @@ def load_fastchem_grid_cache(
             f"Requested={list(species_out)}"
         )
 
+    # Loop over the layers or do them all at once
     mode = str((solver_cfg or {}).get("mode", "vmap")).lower()
     if mode not in ("scan", "vmap"):
         raise ValueError("fastchem_grid_jax.solver.mode must be one of: scan, vmap")
 
+    # Keep for the forward model
     _FC_GRID_SPECIES_OUT = tuple(resolved.keys())
-    _FC_GRID_MODEL = model                       # already holds just these species, in this order
+    _FC_GRID_MODEL = model
     _FC_GRID_SPECIES_IDX = jnp.arange(len(_FC_GRID_SPECIES_OUT), dtype=jnp.int32)
     _FC_GRID_SOLVER_MODE = mode
     _FC_GRID_UNMAPPED = tuple(missing)
 
 
 def is_fastchem_grid_cache_loaded() -> bool:
-    """Return True if FastChem grid interpolation cache is initialised."""
+    """True if the FastChem grid is loaded."""
     return _FC_GRID_MODEL is not None
 
 
 def get_fastchem_grid_cache_info() -> dict[str, Any]:
-    """Return lightweight diagnostics for the cached FastChem grid backend."""
+    """Species, axes and ranges of the loaded FastChem grid."""
     if _FC_GRID_MODEL is None:
         return {}
     return {
@@ -212,7 +204,7 @@ def get_fastchem_grid_cache_info() -> dict[str, Any]:
 def load_quench_approx_cache(
     quench_species: list[str] | tuple[str, ...],
 ) -> None:
-    """Store the list of species to quench for the quench_approx kernel."""
+    """Store the species to quench."""
     global _FC_QUENCH_SPECIES
     if not quench_species:
         raise ValueError("quench_approx.quench_species must be a non-empty list.")
@@ -220,7 +212,7 @@ def load_quench_approx_cache(
 
 
 def is_quench_approx_cache_loaded() -> bool:
-    """Return True if the quench species list has been configured."""
+    """True if the quenched species are set."""
     return bool(_FC_QUENCH_SPECIES)
 
 
@@ -234,10 +226,11 @@ def load_element_potentials_cache(
     p0_bar: float = 1.0,
     e_ref: str = "H",
 ) -> None:
-    """Build and cache the production CE model for retrieval use."""
-    del nlay  # Reserved for API symmetry with atmodeller init.
+    """Set up the easychem_jax model."""
+    del nlay
     global _EP_MODEL, _EP_SPECIES, _EP_ELEMENTS, _EP_SOLVER_CFG
 
+    # Check the species and elements
     if not species_list:
         raise ValueError("easychem_jax.species must be a non-empty list.")
 
@@ -256,6 +249,7 @@ def load_element_potentials_cache(
     if e_ref and element_seq is not None and e_ref not in element_seq:
         raise ValueError(f"easychem_jax.e_ref='{e_ref}' is not in elements list {element_seq}.")
 
+    # Load the thermochemical data
     b_seed = {e: 1.0 for e in (element_seq if element_seq is not None else ("H", "He", "C", "N", "O"))}
     _EP_MODEL = EasyChemShortModel.from_nasa9_dir(
         nasa9_dir,
@@ -264,9 +258,11 @@ def load_element_potentials_cache(
         element_budgets=b_seed,
         P0_bar=float(p0_bar),
     )
+    # Keep for the forward model
     _EP_SPECIES = tuple(_EP_MODEL.species)
     _EP_ELEMENTS = tuple(_EP_MODEL.elements)
 
+    # Solver options
     solver_defaults = {
         "mode": "scan",
         "max_steps": 64,
@@ -281,18 +277,20 @@ def load_element_potentials_cache(
 
 
 def is_element_potentials_cache_loaded() -> bool:
-    """Return True if the global element-potentials cache is initialised."""
+    """True if the easychem_jax model is loaded."""
     return _EP_MODEL is not None
 
 
 def _element_budgets_from_params(params: Dict[str, jnp.ndarray]) -> jnp.ndarray:
-    """Build element budget vector matching `_EP_ELEMENTS` from M_to_H and C_to_O."""
+    """Element abundances from M_to_H and C_to_O, in the order of _EP_ELEMENTS."""
+    # Scale the metals, C and O follow the C/O convention
     metallicity = params["M_to_H"]
     co_ratio = params["C_to_O"]
 
     zscale = 10.0 ** metallicity
     C, O = c_o_abundances(zscale, co_ratio)
 
+    # Abundances in the order of the solver
     vals = []
     for e in _EP_ELEMENTS:
         if e == "H":
@@ -321,10 +319,10 @@ def _element_budgets_from_params(params: Dict[str, jnp.ndarray]) -> jnp.ndarray:
     return jnp.asarray(vals, dtype=jnp.float64)
 
 
-# Solar abundances (number relative to H) available to the atmodeller backend: every AG26 element.
+# Solar abundances for atmodeller, number per H atom
 _ATMODELLER_SOLAR: dict[str, float] = SOLAR_AG26
 
-# atmodeller solver settings that can be set from the YAML ``atmodeller.solver`` block.
+# Settings allowed in the atmodeller.solver config block
 ATMODELLER_SOLVER_KEYS: tuple[str, ...] = ("atol", "rtol", "max_steps", "max_starts", "jac", "best_so_far")
 
 
@@ -333,21 +331,16 @@ def load_atmodeller_cache(
     nlay: int,
     solver_kwargs: dict | None = None,
 ) -> None:
-    """Build an atmodeller (2.x) :class:`~atmodeller.EquilibriumModel` and cache it globally.
+    """Set up the atmodeller equilibrium model.
 
     Parameters
     ----------
     species_list : list of str
-        Gas species in atmodeller notation, e.g. ``['H2O_g', 'CH4_g', 'NH3_g', 'H2_g', 'He_g']``.
-        Each is returned as a VMR under its name without ``_g`` (``'NH3'``, not the Hill
-        notation ``'H3N'`` atmodeller uses internally).
+        Gas species in atmodeller notation, e.g. H2O_g. The VMR names are without _g.
     nlay : int
-        Number of atmospheric layers: the batch size of the cached parameters, so that the
-        per-layer temperature and pressure updates in :func:`CE_atmodeller` keep their shape and
-        the compiled solver is reused.
+        Number of layers.
     solver_kwargs : dict, optional
-        Passed to :class:`atmodeller.SolverParameters`; keys in :data:`ATMODELLER_SOLVER_KEYS`.
-        atmodeller's defaults are used for any key not given.
+        Solver settings, keys in ATMODELLER_SOLVER_KEYS.
     """
     global _ATMODELLER_MODEL, _ATMODELLER_PARAMS, _ATMODELLER_SPECIES, _ATMODELLER_N_SPECIES
     global _ATMODELLER_ELEMENTS, _ATMODELLER_GUESS
@@ -360,6 +353,7 @@ def load_atmodeller_cache(
             "Install the optional dependencies for the atmodeller backend (atmodeller>=2.1), then retry."
         ) from exc
 
+    # Only gas species
     not_gas = [s for s in species_list if not s.endswith("_g")]
     if not_gas:
         raise ValueError(
@@ -368,6 +362,7 @@ def load_atmodeller_cache(
     names = tuple(s.removesuffix("_g") for s in species_list)
     if len(set(names)) != len(names):
         raise ValueError(f"atmodeller.species_network has duplicate species: {list(species_list)}")
+    # Create the species
     gas = []
     for name in names:
         try:
@@ -375,11 +370,13 @@ def load_atmodeller_cache(
         except KeyError as exc:
             raise ValueError(f"atmodeller has no thermodynamic data for gas species '{name}_g'.") from exc
 
+    # Check the solver options
     solver_kwargs = dict(solver_kwargs or {})
     unknown = sorted(set(solver_kwargs) - set(ATMODELLER_SOLVER_KEYS))
     if unknown:
         raise ValueError(f"Unknown atmodeller solver setting(s) {unknown}; allowed: {list(ATMODELLER_SOLVER_KEYS)}.")
 
+    # Elements in the species
     state = ThermodynamicState.from_species(gas, temperature=np.full(nlay, 1000.0), pressure=np.ones(nlay))
     elements = state.reaction_system.species.unique_elements
     missing = [e for e in elements if e not in _ATMODELLER_SOLAR]
@@ -391,33 +388,35 @@ def load_atmodeller_cache(
     if "C" in elements and "O" not in elements:
         raise ValueError("atmodeller.species_network has carbon but no oxygen species: C_to_O needs both.")
 
+    # Solver for all layers
     params = Parameters(
         state,
         mass_constraints={e: np.full(nlay, _ATMODELLER_SOLAR[e]) for e in elements},
         mass_units="moles",
         solver_parameters=SolverParameters(**solver_kwargs),
     )
-    # The model's species are the network in the order given (gas only), so names[i] is species i.
+    # Same species order as in the config
     model_names = tuple(s.removesuffix("_g") for s in params.species_names)
     if len(model_names) != len(names):
         raise RuntimeError(f"atmodeller species {params.species_names} do not match the network {species_list}.")
 
+    # Keep for the forward model
     _ATMODELLER_MODEL = EquilibriumModel(params)
     _ATMODELLER_PARAMS = params
     _ATMODELLER_SPECIES = names
     _ATMODELLER_N_SPECIES = len(names)
     _ATMODELLER_ELEMENTS = tuple(elements)
-    # NaN rows are replaced by atmodeller's element-potential cold guess inside the solver.
+    # NaN gives the initial guess of atmodeller
     _ATMODELLER_GUESS = jnp.full((nlay, 2 * len(names)), jnp.nan, dtype=jnp.float64)
 
 
 def is_atmodeller_cache_loaded() -> bool:
-    """Return True if the global atmodeller cache has been initialised."""
+    """True if the atmodeller model is loaded."""
     return _ATMODELLER_MODEL is not None
 
 
 def get_atmodeller_cache():
-    """Return ``(model, parameters, species_names)``; raises :exc:`RuntimeError` if not loaded."""
+    """atmodeller model, parameters and species names."""
     if _ATMODELLER_MODEL is None:
         raise RuntimeError(
             "Atmodeller cache not loaded. Call load_atmodeller_cache() before using CE_atmodeller."
@@ -426,69 +425,39 @@ def get_atmodeller_cache():
 
 
 def constant_vmr(species_order: tuple[str, ...]):
-    """Build a JIT-optimized function for constant VMR profiles.
+    """Kernel for constant VMR profiles, from log_10_f_<species>.
 
-    This function creates a chemistry kernel that generates constant (vertically
-    uniform) volume mixing ratio profiles from logarithmic abundance parameters.
-    The returned kernel is optimized for JAX JIT compilation by using a fixed
-    species list determined at build time.
-
-    Parameters
-    ----------
-    species_order : tuple of str
-        Ordered tuple of trace species names (e.g., ('H2O', 'CH4', 'CO')).
-        For each species, the kernel will expect a parameter named 'log_10_f_<species>'
-        in the params dictionary.
-
-    Returns
-    -------
-    callable
-        A chemistry kernel function with signature:
-        `kernel(p_lay, T_lay, params, nlay) -> Dict[str, jnp.ndarray]`
-
-        The kernel takes:
-        - p_lay : Layer pressures (unused but kept for API compatibility)
-        - T_lay : Layer temperatures (unused but kept for API compatibility)
-        - params : Dictionary containing 'log_10_f_<species>' values
-        - nlay : Number of atmospheric layers
-
-        And returns a dictionary mapping species names to their VMR profiles.
+    The rest of the gas is H2 and He at the solar He/H ratio, and H if log_10_H_over_H2 is given.
     """
+    # Names of the parameters
     param_keys = tuple(f"log_10_f_{s}" for s in species_order)
 
     def _constant_vmr_kernel(p_lay, T_lay, params, nlay):
+        """VMRs, the same in every layer."""
         del p_lay, T_lay
 
-        # Convert log10 abundances to VMR values
+        # Trace species, the rest is H2 and He
         values = [10.0 ** params[k] for k in param_keys]
         trace = jnp.stack(values, axis=0) if values else jnp.zeros((0,), dtype=jnp.float64)
         background = 1.0 - jnp.sum(trace) if values else 1.0
-        # No room for the H2/He filler: NaN so the likelihood rejects this point.
+    # NaN if there is no room for H2 and He, so that the likelihood rejects the point
         background = jnp.where(background > 0.0, background, jnp.nan)
 
-        # Build VMR dictionary with constant profiles for each species
         vmr = {s: jnp.full((nlay,), trace[i]) for i, s in enumerate(species_order)}
-        # Optional atomic-hydrogen split: retrieve log10(H/H2) and solve for
-        # H2, He, H such that:
-        #   H/H2 = r,  He/H = solar_He (by H nuclei), and H2 + He + H = background
-        #
-        # This keeps the total hydrogen budget (H nuclei) consistent while moving
-        # hydrogen between H2 and H, rather than implicitly changing He/H when H is added.
+        # Split the filler in H2, He and H, with H/H2 = r and He/H = solar
         if "log_10_H_over_H2" in params:
             r = 10.0 ** params["log_10_H_over_H2"]
         else:
             r = jnp.asarray(0.0, dtype=background.dtype)
         r = jnp.maximum(r, 0.0)
 
-        # Let N_H be the (dimensionless) abundance of hydrogen nuclei in the filler.
-        # Then:
-        #   H2 = N_H/(2+r),  H = r*H2,  He = solar_He*N_H,
-        # and enforce H2+H+He = background to solve for N_H.
+        # H nuclei N_H: H2 = N_H / (2 + r), H = r H2, He = solar_He N_H
         denom = solar_He + (1.0 + r) / (2.0 + r)
         N_H = background / denom
         H2 = N_H / (2.0 + r)
         H = r * H2
         He = solar_He * N_H
+        # Same value in every layer
         vmr["H2"] = jnp.full((nlay,), H2)
         vmr["He"] = jnp.full((nlay,), He)
         if "log_10_H_over_H2" in params:
@@ -499,53 +468,31 @@ def constant_vmr(species_order: tuple[str, ...]):
 
 
 def constant_vmr_clr(species_order: tuple[str, ...], use_log10_vmr: bool = False):
-    """Build a JIT-optimized function for constant VMR profiles using
-    centered-log-ratio (CLR) parameterization.
+    """Kernel for constant VMR profiles, from centred log-ratio (CLR) parameters.
 
-    This function creates a chemistry kernel that generates constant (vertically
-    uniform) volume mixing ratio profiles from abundance parameters using a
-    softmax transform. The filler (H2+He) coordinate is fixed at zero,
-    guaranteeing that all VMRs are non-negative and sum to unity.
-
-    The kernel accepts either native CLR parameters (``clr_*``) or traditional
-    log10 VMR parameters (``log_10_f_*``). When log10 VMR parameters are used,
-    they are converted to CLR coordinates internally before applying softmax,
-    which acts as a soft constraint ensuring valid atmospheric composition.
+    VMR_i = exp(z_i) / (1 + sum_j exp(z_j)), with z = 0 for the H2 + He filler, so the sum is always 1.
 
     Parameters
     ----------
     species_order : tuple of str
-        Ordered tuple of trace species names (e.g., ('H2O', 'CH4', 'CO')).
-    use_log10_vmr : bool, optional
-        If True, kernel expects 'log_10_f_<species>' parameters and converts
-        them to CLR coordinates internally. If False (default), expects
-        'clr_<species>' parameters directly.
-
-    Returns
-    -------
-    callable
-        A chemistry kernel function with signature:
-        ``kernel(p_lay, T_lay, params, nlay) -> Dict[str, jnp.ndarray]``
-
-        The kernel takes:
-        - p_lay : Layer pressures (unused but kept for API compatibility)
-        - T_lay : Layer temperatures (unused but kept for API compatibility)
-        - params : Dictionary containing abundance parameters
-        - nlay : Number of atmospheric layers
-
-        And returns a dictionary mapping species names to their VMR profiles.
+        Trace species.
+    use_log10_vmr : bool
+        Use log_10_f_<species> parameters, converted to CLR, instead of clr_<species>.
     """
+    # Names of the parameters
     if use_log10_vmr:
         param_keys = tuple(f"log_10_f_{s}" for s in species_order)
     else:
         param_keys = tuple(f"clr_{s}" for s in species_order)
 
+    # Mean molecular weight, with and without H
     n_trace = len(species_order)
     packed_mu_species_no_h = tuple(dict.fromkeys((*species_order, "H2", "He")))
     packed_mu_species_with_h = tuple(dict.fromkeys((*species_order, "H2", "He", "H")))
     compute_mu_fast_no_h = build_compute_mu(packed_mu_species_no_h)
     compute_mu_fast_with_h = build_compute_mu(packed_mu_species_with_h)
 
+    # Read the parameters in a fixed order
     if n_trace == 0:
         param_getter = None
     elif n_trace == 1:
@@ -560,53 +507,49 @@ def constant_vmr_clr(species_order: tuple[str, ...], use_log10_vmr: bool = False
             return jnp.stack(param_getter(params))
 
     def _constant_vmr_clr_kernel(p_lay, T_lay, params, nlay):
+        """VMRs from the centred log-ratios, the same in every layer."""
         del p_lay, T_lay
 
+        # No trace species
         if n_trace == 0:
             background = jnp.asarray(1.0)
             vmr = {}
         else:
             if use_log10_vmr:
-                # Convert log10(VMR) to CLR coordinates
+                # z_i = log(VMR_i / VMR_filler)
                 log10_vmrs = _pack_param_values(params)
                 vmrs = 10.0 ** log10_vmrs
 
-                # Compute filler fraction (clamped to avoid log(0))
                 filler = jnp.maximum(1.0 - jnp.sum(vmrs), 1e-10)
 
-                # CLR transform: z_i = log(VMR_i / VMR_filler)
                 z_vals = jnp.log(vmrs) - jnp.log(filler)
             else:
-                # Direct CLR parameters
                 z_vals = _pack_param_values(params)
 
-            # Numerically stable softmax with z_filler = 0:
-            # log_denom = log(1 + sum(exp(z_j))) via logaddexp (softplus)
+            # log(1 + sum_j exp(z_j))
             log_sum_exp_z = jax.scipy.special.logsumexp(z_vals)
             log_denom = jnp.logaddexp(0.0, log_sum_exp_z)
 
-            # VMR for each trace species: x_i = exp(z_i - log_denom)
             trace = jnp.exp(z_vals - log_denom)
 
-            # Filler fraction: x_filler = exp(-log_denom)
             background = jnp.exp(-log_denom)
 
-            # Build VMR dictionary with constant profiles for each species
             vmr = {s: jnp.full((nlay,), trace[i]) for i, s in enumerate(species_order)}
 
-        # Split filler into H2/He, optionally with atomic H using retrieved H/H2 ratio.
-        # Enforce He/H = solar_He (by H nuclei) when H is present.
+        # Split the filler in H2, He and H, with H/H2 = r and He/H = solar
         if "log_10_H_over_H2" in params:
             r = 10.0 ** params["log_10_H_over_H2"]
         else:
             r = jnp.asarray(0.0, dtype=background.dtype)
         r = jnp.maximum(r, 0.0)
 
+        # Split into H2, H and He
         denom = solar_He + (1.0 + r) / (2.0 + r)
         N_H = background / denom
         H2 = N_H / (2.0 + r)
         H = r * H2
         He = solar_He * N_H
+        # Same value in every layer
         vmr["H2"] = jnp.full((nlay,), H2)
         vmr["He"] = jnp.full((nlay,), He)
         if "log_10_H_over_H2" in params:
@@ -620,21 +563,7 @@ def constant_vmr_clr(species_order: tuple[str, ...], use_log10_vmr: bool = False
 
 
 def build_constant_vmr_kernel(species_order: tuple[str, ...]):
-    """Build a constant-VMR chemistry kernel for an explicit species ordering.
-
-    This is a thin wrapper around `constant_vmr` kept for backwards compatibility
-    with older documentation and configs.
-
-    Parameters
-    ----------
-    species_order : tuple[str, ...]
-        Ordered tuple of trace species names.
-
-    Returns
-    -------
-    kernel : callable
-        Chemistry kernel function returning VMR profiles.
-    """
+    """Same as constant_vmr."""
     return constant_vmr(species_order)
 
 
@@ -644,22 +573,22 @@ def CE_fastchem_grid_jax(
     params: Dict[str, jnp.ndarray],
     nlay: int,
 ) -> Dict[str, jnp.ndarray]:
-    """Interpolate a FastChem grid over (T, P, composition).
+    """FastChem equilibrium abundances, interpolated from a grid.
 
-    The composition parameters follow the loaded grid: ``M_to_H`` and ``C_to_O`` for the
-    (T, P, [M/H], C/O) grid, or ``M_to_H``, ``C_to_H`` and ``O_to_H`` (all dex) for the
-    (T, P, [M/H], [C/H], [O/H]) grid.
+    Parameters: M_to_H and C_to_O, or M_to_H, C_to_H and O_to_H [dex], depending on the grid.
     """
-    del nlay  # Kept for API compatibility.
+    del nlay
     if _FC_GRID_MODEL is None or _FC_GRID_SPECIES_IDX is None:
         raise RuntimeError(
             "FastChem-grid cache not loaded. "
             "Call load_fastchem_grid_cache() before using CE_fastchem_grid_jax."
         )
 
+    # Composition parameters
     comp = fc_comp_values_from_params(_FC_GRID_MODEL, params)
     p_lay_bar = p_lay / bar
 
+    # Interpolate the grid
     if _FC_GRID_SOLVER_MODE == "scan":
         vmr_matrix, mmw_lay = interpolate_fc_profile_scan(
             _FC_GRID_MODEL, T_lay, p_lay_bar, comp, _FC_GRID_SPECIES_IDX
@@ -669,6 +598,7 @@ def CE_fastchem_grid_jax(
             _FC_GRID_MODEL, T_lay, p_lay_bar, comp, _FC_GRID_SPECIES_IDX
         )
 
+    # Dictionary of VMRs, and the mean molecular weight
     vmr_matrix = jnp.clip(vmr_matrix, 0.0, jnp.inf)
 
     out = {sp: vmr_matrix[:, i] for i, sp in enumerate(_FC_GRID_SPECIES_OUT)}
@@ -682,11 +612,11 @@ def CE_fastchem_jax(
     params: Dict[str, jnp.ndarray],
     nlay: int,
 ) -> Dict[str, jnp.ndarray]:
-    """Compatibility alias for FastChem-grid interpolation backend."""
+    """Same as CE_fastchem_grid_jax."""
     return CE_fastchem_grid_jax(p_lay, T_lay, params, nlay)
 
 
-# Backwards-compat alias (do not export)
+# Old name
 chemical_equilibrium = CE_fastchem_grid_jax
 
 
@@ -696,51 +626,38 @@ def CE_rate_jax(
     params: Dict[str, jnp.ndarray],
     nlay: int,
 ) -> Dict[str, jnp.ndarray]:
-    """Compute chemical equilibrium profiles using the `RateJAX` solver.
+    """Chemical equilibrium with the RATE solver.
 
     Parameters
     ----------
     p_lay : `~jax.numpy.ndarray`, shape (nlay,)
-        Layer pressures. In the forward model this is typically in dyne cm⁻² and
-        is converted internally to bar for the solver.
+        Layer pressure [dyne cm-2].
     T_lay : `~jax.numpy.ndarray`, shape (nlay,)
-        Layer temperatures in Kelvin.
-    params : dict[str, `~jax.numpy.ndarray`]
-        Chemical abundance parameters containing:
-
-        - `M_to_H` : float
-            Metallicity relative to solar in dex.
-        - `C_to_O` : float
-            Carbon-to-oxygen ratio (dimensionless).
-    nlay : int
-        Number of atmospheric layers (unused; kept for API compatibility).
+        Layer temperature [K].
+    params : dict
+        M_to_H [dex] and C_to_O.
 
     Returns
     -------
-    vmr_lay : dict[str, `~jax.numpy.ndarray`]
-        Dictionary mapping species names to VMR profiles with shape (nlay,).
+    dict
+        Volume mixing ratio (nlay,) of each species.
     """
-    del nlay  # Unused but kept for API compatibility with other vert_chem functions
+    del nlay
 
-    # Get cached Gibbs tables (will raise RuntimeError if not loaded)
     thermo = get_nasa9_cache()
 
-    # Extract metallicity and C_to_O ratio from params (keep as JAX arrays for JIT compatibility)
-    metallicity = params['M_to_H']  # [dex]
-    CO_ratio = params['C_to_O']  # dimensionless
+    metallicity = params['M_to_H']
+    CO_ratio = params['C_to_O']
 
-    # Elemental abundances from M_to_H and C_to_O (C, O per physics.co_convention)
+    # Elemental abundances per H atom
     N = solar_N * (10.0 ** metallicity)
     C, O = c_o_abundances(10.0 ** metallicity, CO_ratio)
 
-    # Create RateJAX solver
     rate = RateJAX(thermo=thermo, C=C, N=N, O=O, fHe=solar_He)
 
-    # Solve chemical equilibrium profile
     vmr_lay = rate.solve_profile(T_lay, p_lay / bar)
 
-    # Na and K: solar times 10^M_to_H per H atom, converted to number fractions with the H atoms per molecule
-    # of the RATE solution (~1.7 in an H2/He gas), then everything renormalised.
+    # Add Na and K at their elemental abundance
     h_per_molecule = sum(_RATE_H_ATOMS[sp] * v for sp, v in vmr_lay.items())  # (nlay,)
     scale = 10.0 ** metallicity
     vmr_lay['Na'] = solar_Na * scale * h_per_molecule
@@ -757,23 +674,22 @@ def CE_easychem_jax(
     params: Dict[str, jnp.ndarray],
     nlay: int,
 ) -> Dict[str, jnp.ndarray]:
-    """Compute equilibrium profiles using the production CE JAX backend.
+    """Chemical equilibrium with the EasyChem SHORT solver, parameters M_to_H [dex] and C_to_O.
 
-    Non-converged layers are returned as NaN profiles when ``throw=False`` so
-    downstream likelihood code can reject the model.  When ``throw=True``, the
-    convergence check is staged with :func:`equinox.error_if`, which remains
-    valid when this kernel is called from a JIT-compiled forward model.
+    Layers that do not converge are NaN, or an error with solver.throw.
     """
-    del nlay  # Kept for API compatibility.
+    del nlay
     if _EP_MODEL is None:
         raise RuntimeError(
             "EasyChem cache not loaded. "
             "Call load_element_potentials_cache() before using CE_easychem_jax."
         )
 
+    # Element abundances
     b = _element_budgets_from_params(params)
     inp = replace(_EP_MODEL.inputs, b=b)
 
+    # Solver options
     p_bar = p_lay / bar
     mode = str(_EP_SOLVER_CFG.get("mode", "scan")).lower()
     max_steps = int(_EP_SOLVER_CFG.get("max_steps", 64))
@@ -781,6 +697,7 @@ def CE_easychem_jax(
     throw = bool(_EP_SOLVER_CFG.get("throw", False))
     relax_limit = float(_EP_SOLVER_CFG.get("relax_limit", 0.75))
 
+    # Solve all layers
     if mode == "vmap":
         _packed_prof, y_prof, _n_prof, result_prof = solve_profile_vmap(
             T_lay, p_bar, inp, max_steps=max_steps, tol=tol, relax_limit=relax_limit
@@ -790,6 +707,7 @@ def CE_easychem_jax(
             T_lay, p_bar, inp, state_init=None, max_steps=max_steps, tol=tol, relax_limit=relax_limit
         )
 
+    # NaN if a layer did not converge
     failed = result_prof != 0
     if throw:
         y_prof = eqx.error_if(
@@ -800,51 +718,34 @@ def CE_easychem_jax(
             "to return NaNs for failed layers.",
         )
 
+    # Normalise the VMRs
     y_prof = jnp.clip(y_prof, 0.0, jnp.inf)
     y_sum = jnp.sum(y_prof, axis=1, keepdims=True)
     vmr_arr = y_prof / jnp.maximum(y_sum, 1e-300)
     vmr_arr = jnp.where(failed[:, None], jnp.nan, vmr_arr)
     return {sp: vmr_arr[:, i] for i, sp in enumerate(_EP_SPECIES)}
-
-
-
-
 def _chemical_timescale(species: str, T_K: jnp.ndarray, p_bar: jnp.ndarray) -> jnp.ndarray:
-    """Computes chemical timescale for quenched species.
-
-    Parameters
-    ----------
-    species : str
-        The species name.
-    T_K : `~jax.numpy.ndarray`
-        Layer temperatures in Kelvin.
-    p_bar : `~jax.numpy.ndarray`
-        Layer pressures in bars.
-
-    Returns
-    -------
-    `~jax.numpy.ndarray`
-        The chemical timescale in seconds.
-    """
+    """Chemical timescale [s] (Zahnle & Marley 2014), 0 for species that are not quenched."""
     if species == "CO" or species == "CH4":
-        # CO and CH4 use same timescale (coupled via CO + 3H2 <-> CH4 + H2O)
-        # m = metallicity factor (default 3.0 for ~solar, could be parameterized)
+        # m = metallicity relative to solar
         m = 3.0
         tq1 = 1.5e-6 * (p_bar ** -1.0) * (m ** -0.7) * jnp.exp(42000.0 / T_K)
         tq2 = 40.0 * (p_bar ** -2.0) * jnp.exp(25000.0 / T_K)
         return 1.0 / (1.0 / tq1 + 1.0 / tq2)
 
+    # NH3
     if species == "NH3":
         return 1.0e-7 * (p_bar ** -1.0) * jnp.exp(52000.0 / T_K)
 
+    # HCN
     if species == "HCN":
         m = 3.0
         return 1.5e-4 * (p_bar ** -1.0) * (m ** -0.7) * jnp.exp(36000.0 / T_K)
 
+    # CO2
     if species == "CO2":
         return 1.0e-10 * (p_bar ** -0.5) * jnp.exp(38000.0 / T_K)
 
-    # Non-quenched species: return zeros
     return jnp.zeros_like(T_K)
 
 
@@ -855,61 +756,30 @@ def _mixing_timescale(
     mu_bar: jnp.ndarray,
     g: float,
 ) -> jnp.ndarray:
-    """Computes eddy mixing timescale.
-
-    Parameters
-    ----------
-    T_K : `~jax.numpy.ndarray`
-        Layer temperatures in Kelvin.
-    p_bar : `~jax.numpy.ndarray`
-        Layer pressures in bars.
-    Kzz : `~jax.numpy.ndarray`
-        The eddy diffusion coefficient in cm^2/s.
-    mu_bar : `~jax.numpy.ndarray`
-        The mean molecular weight in g mol⁻¹.
-    g : float
-        The surface gravity in cm/s^2.
-
-    Returns
-    -------
-    `~jax.numpy.ndarray`
-        The mixing timescale in seconds.
-    """
+    """Vertical mixing timescale H^2 / Kzz [s], T [K], Kzz [cm2 s-1], mu [g mol-1], g [cm s-2]."""
     del p_bar
-    H = (kb * T_K) / (mu_bar * amu * g)  # Scale height [cm]
-    tau_mix = (H ** 2) / jnp.maximum(Kzz, 1e-30)  # Avoid division by zero [s]
+    H = (kb * T_K) / (mu_bar * amu * g)  # [cm]
+    tau_mix = (H ** 2) / jnp.maximum(Kzz, 1e-30)  # [s]
 
     return tau_mix
 
 
 def _quench_position(tau_chem: jnp.ndarray, tau_mix: jnp.ndarray):
-    """Fractional layer index of the quench point (layer 0 is the bottom).
+    """Quench point as a fractional layer index s (layer 0 is the bottom), layers above s are quenched.
 
-    Quenching starts at the first layer where chemistry is slower than mixing.
-    Instead of snapping to that layer, the crossing of
-    d = log(tau_chem) - log(tau_mix) through zero is interpolated linearly in
-    layer index between the bracketing layers, so the quench point (and the
-    quenched abundances) move continuously with T-p, Kzz, g, ... and have
-    finite gradients.
-
-    Returns
-    -------
-    has_quench : bool array
-        Whether any layer is quenched.
-    s : float array in [-1, nlay-1]
-        Quench position: layers ``j > s`` are quenched. When the first quenched
-        layer is ``k``, ``s`` lies in [k-1, k).
+    s is where tau_chem = tau_mix, linear in log(tau_chem / tau_mix) between the layers, so the
+    abundances change smoothly with the parameters.
     """
     d = jnp.log(jnp.maximum(tau_chem, 1e-300)) - jnp.log(jnp.maximum(tau_mix, 1e-300))
     mask = d > 0.0
     has_quench = jnp.any(mask)
     k = jnp.argmax(mask)
-    # Bracketing pair: (k-1, k), or (0, 1) when the bottom layer is already quenched
-    # (the crossing is then extrapolated below layer 0, down to s = -1).
+    # Layers around the quench point, (0, 1) if the bottom layer is already quenched
     hi = jnp.where(k > 0, k, 1)
     lo = hi - 1
     den = d[hi] - d[lo]
     ok = den > 0.0
+    # Position between them, by linear interpolation
     s = lo - d[lo] / jnp.where(ok, den, 1.0)
     s = jnp.where(ok, s, k - 1.0)
     s = jnp.where(k > 0, s, jnp.clip(s, -1.0, 0.0))
@@ -917,7 +787,7 @@ def _quench_position(tau_chem: jnp.ndarray, tau_mix: jnp.ndarray):
 
 
 def _log_interp_at(v: jnp.ndarray, s: jnp.ndarray) -> jnp.ndarray:
-    """Profile ``v`` at fractional layer index ``s`` (log-linear, clamped to the grid)."""
+    """Profile at a fractional layer index, log-linear."""
     n = v.shape[0]
     sc = jnp.clip(s, 0.0, n - 1.0)
     i = jnp.clip(jnp.floor(sc).astype(jnp.int32), 0, n - 2)
@@ -931,33 +801,13 @@ def _apply_quench_single(
     tau_chem: jnp.ndarray,
     tau_mix: jnp.ndarray,
 ) -> jnp.ndarray:
-    """Applies quenching to a single species profile.
-
-    Layers above the quench point are frozen at the equilibrium VMR
-    interpolated to the quench point (see `_quench_position`), which keeps the
-    profile continuous as the quench point moves between layers.
-
-    Parameters
-    ----------
-    vmr_eq : `~jax.numpy.ndarray`
-        The equilibrium VMR profile.
-    tau_chem : `~jax.numpy.ndarray`
-        The chemical timescale in seconds.
-    tau_mix : `~jax.numpy.ndarray`
-        The mixing timescale in seconds.
-
-    Returns
-    -------
-    `~jax.numpy.ndarray`
-        The quenched VMR profile.
-    """
+    """Equilibrium VMR below the quench point, constant above it."""
     has_quench, s = _quench_position(tau_chem, tau_mix)
     vmr_q = _log_interp_at(vmr_eq, s)
 
     layer_indices = jnp.arange(vmr_eq.size)
     vmr_frozen = jnp.where(layer_indices > s, vmr_q, vmr_eq)
 
-    # Return equilibrium if no quenching, otherwise return frozen profile
     return jnp.where(has_quench, vmr_frozen, vmr_eq)
 
 
@@ -967,47 +817,33 @@ def _co2_quench_special(
     vmr: Dict[str, jnp.ndarray],
     tau_mix: jnp.ndarray,
 ) -> jnp.ndarray:
-    """Return a quenched CO2 profile using a three-region scheme.
+    """Quenched CO2 profile (Wogan et al. 2025).
 
-    Region 1 — below CO quench level (high pressure):
-        CE CO2 from the grid.
-    Region 2 — between CO and CO2 quench levels:
-        K_eq(T) * f_CO(layer) * f_H2O(layer) / f_H2(layer) at each layer,
-        using the post-quench CO profile so CO2 tracks the quenched carbon.
-    Region 3 — at and above CO2 quench level (low pressure):
-        Frozen at the K_eq value evaluated at the CO2 quench level.
-
-    Both quench levels are fractional layer positions (see `_quench_position`):
-    the layer straddling the CO quench point blends regions 1 and 2, and the
-    region-3 value is interpolated to the CO2 quench point, so the profile moves
-    continuously between layers.
-
-    Wogan et al 2025 Res. Notes AAS 9 10
-
-    K_eq(T) = 18.3 * exp(-2376/T - (932/T)^2)
-
-    If no CO2 quench level exists the CE CO2 profile is returned unchanged.
-    Requires "CO", "H2O", "H2", "CO2" to all be present in *vmr*.
+    1. below the CO quench point: chemical equilibrium
+    2. between the CO and CO2 quench points: K_eq(T) CO H2O / H2 with the quenched CO,
+       K_eq = 18.3 exp(-2376/T - (932/T)^2)
+    3. above the CO2 quench point: constant
     """
+    # CO2 in equilibrium with CO and H2O
     K_eq_all = 18.3 * jnp.exp(-2376.0 / T_lay - (932.0 / T_lay) ** 2)
     f_CO2_keq = jnp.clip(
         K_eq_all * ((vmr["CO"] * vmr["H2O"]) / jnp.maximum(vmr["H2"], 1e-30)),
         0.0, 1.0,
     )
 
-    # CO quench position (no CO quench: region 2 starts at the bottom, as before)
+    # CO quench point
     tau_chem_co = _chemical_timescale("CO", T_lay, p_lay_bar)
     has_co_quench, s_co = _quench_position(tau_chem_co, tau_mix)
     s_co = jnp.where(has_co_quench, s_co, -1.0)
 
-    # CO2 quench position
+    # CO2 quench point
     tau_chem_co2 = _chemical_timescale("CO2", T_lay, p_lay_bar)
     has_co2_quench, s_co2 = _quench_position(tau_chem_co2, tau_mix)
 
     f_CO2_frozen = _log_interp_at(f_CO2_keq, s_co2)
 
     layer_indices = jnp.arange(T_lay.shape[0])
-    w_keq = jnp.clip(layer_indices - s_co, 0.0, 1.0)  # 0 in region 1, 1 in region 2
+    w_keq = jnp.clip(layer_indices - s_co, 0.0, 1.0)  # 0 in region 1, 1 in region 2 and 3
     profile = (1.0 - w_keq) * vmr["CO2"] + w_keq * f_CO2_keq
     profile = jnp.where(layer_indices > s_co2, f_CO2_frozen, profile)
     return jnp.where(has_co2_quench, profile, vmr["CO2"])
@@ -1019,39 +855,21 @@ def quench_approx(
     params: Dict[str, jnp.ndarray],
     nlay: int,
 ) -> Dict[str, jnp.ndarray]:
-    """Compute quenched chemical abundance profiles using the FastChem 5D grid.
-
-    Two-step process:
-
-    1. Interpolate the FastChem 5D grid at each layer to obtain chemical
-       equilibrium (CE) abundances for all active species.
-    2. Apply the quench approximation only to the species listed in
-       ``quench_approx.quench_species`` (YAML config).  For each such species,
-       the profile is frozen at the quench level where the chemical timescale
-       exceeds the eddy-mixing timescale; all other species retain their CE
-       values.
+    """FastChem equilibrium abundances with quenching of the species in quench_approx.quench_species.
 
     Parameters
     ----------
     p_lay : `~jax.numpy.ndarray`, shape (nlay,)
-        Layer pressures in dyne cm⁻² (converted to bar internally).
+        Layer pressure [dyne cm-2].
     T_lay : `~jax.numpy.ndarray`, shape (nlay,)
-        Layer temperatures in Kelvin.
-    params : dict[str, `~jax.numpy.ndarray`]
-        Must contain:
-
-        - ``M_to_H``    : metallicity relative to solar [dex]
-        - ``C_to_O``    : carbon-to-oxygen ratio [dimensionless]
-        - ``Kzz``       : eddy diffusion coefficient [cm² s⁻¹]
-        - ``log_10_g``  : log₁₀ surface gravity [cm s⁻²]
-    nlay : int
-        Number of atmospheric layers (unused; kept for API compatibility).
+        Layer temperature [K].
+    params : dict
+        Composition parameters of the grid, log_10_g [cm s-2] and log_10_Kzz [cm2 s-1] (or a Kzz_lay profile).
 
     Returns
     -------
-    vmr_lay : dict[str, `~jax.numpy.ndarray`]
-        Species VMR profiles with shape ``(nlay,)``, plus ``__mu_lay__``
-        (mean molecular weight from the FastChem grid).
+    dict
+        Volume mixing ratio (nlay,) of each species, and the mean molecular weight __mu_lay__.
     """
     del nlay
 
@@ -1066,13 +884,14 @@ def quench_approx(
             "Call load_quench_approx_cache() before using quench_approx."
         )
 
+    # Composition parameters
     comp = fc_comp_values_from_params(_FC_GRID_MODEL, params)
-    # Kzz profile from a user T-p-mu-Kzz file, else the log_10_Kzz parameter
+    # Kzz from a profile file or the parameter
     Kzz = params["Kzz_lay"] if "Kzz_lay" in params else 10.0 ** params["log_10_Kzz"]
     g = 10.0 ** params["log_10_g"]
     p_lay_bar = p_lay / bar
 
-    # Step 1: CE abundances from the FastChem 5D grid
+    # Chemical equilibrium
     if _FC_GRID_SOLVER_MODE == "scan":
         vmr_matrix, mmw_lay = interpolate_fc_profile_scan(
             _FC_GRID_MODEL, T_lay, p_lay_bar, comp, _FC_GRID_SPECIES_IDX
@@ -1086,7 +905,7 @@ def quench_approx(
     vmr_eq = {sp: vmr_matrix[:, i] for i, sp in enumerate(_FC_GRID_SPECIES_OUT)}
     mu_bar = jnp.clip(mmw_lay, 1e-30, jnp.inf)
 
-    # Step 2: Apply quench approximation for listed species only
+    # Quench the listed species
     tau_mix = _mixing_timescale(T_lay, p_lay_bar, Kzz, mu_bar, g)
 
     vmr_out = {}
@@ -1097,13 +916,11 @@ def quench_approx(
         else:
             vmr_out[sp] = vmr_prof
 
-    # CO2 special quench: overrides the standard quench for CO2 when the
-    # required species (CO, H2O, H2) are all present in the grid output.
+    # CO2 depends on the quenched CO
     if "CO2" in _FC_QUENCH_SPECIES and {"CO", "H2O", "H2", "CO2"}.issubset(vmr_out.keys()):
         vmr_out["CO2"] = _co2_quench_special(T_lay, p_lay_bar, vmr_out, tau_mix)
 
-    # The grid mu covers every FastChem species, not only the active opacity
-    # species in vmr_out, so start from it and correct for what quenching changed.
+    # Mean molecular weight of the grid, corrected for the quenched species
     quenched = [sp for sp in _FC_QUENCH_SPECIES if sp in vmr_out]
     d_vmr = sum(vmr_out[sp] - vmr_eq[sp] for sp in quenched)
     d_mu = sum((vmr_out[sp] - vmr_eq[sp]) * _SPECIES_MASS[sp] for sp in quenched)
@@ -1117,43 +934,30 @@ def CE_atmodeller(
     params: Dict[str, jnp.ndarray],
     nlay: int,
 ) -> Dict[str, jnp.ndarray]:
-    """Compute chemical equilibrium profiles using the :mod:`atmodeller` backend.
+    """Chemical equilibrium with atmodeller.
+
+    H and He are at solar, other elements scale with M_to_H, C and O follow physics.co_convention.
+    Layers that do not converge are NaN, so that the likelihood rejects the point.
 
     Parameters
     ----------
     p_lay : `~jax.numpy.ndarray`, shape (nlay,)
-        Layer pressures. In the forward model this is typically in dyne cm⁻² and
-        is converted internally to bar for the solver.
+        Layer pressure [dyne cm-2].
     T_lay : `~jax.numpy.ndarray`, shape (nlay,)
-        Layer temperatures in Kelvin.
-    params : dict[str, `~jax.numpy.ndarray`]
-        Chemical abundance parameters containing:
-
-        - ``M_to_H`` : float
-            Metallicity relative to solar in dex.
-        - ``C_to_O`` : float
-            Carbon-to-oxygen ratio (dimensionless).
+        Layer temperature [K].
+    params : dict
+        M_to_H [dex] and C_to_O.
     nlay : int
-        Number of atmospheric layers. Used to broadcast mass constraints and
-        initial guess to shape ``(nlay, ...)``.
+        Number of layers.
 
     Returns
     -------
-    vmr_lay : dict[str, `~jax.numpy.ndarray`]
-        Dictionary mapping bare species names (e.g. ``'H2O'``, ``'CH4'``) to
-        VMR profiles with shape ``(nlay,)``.
-
-    Notes
-    -----
-    Element budgets (moles relative to H): H and He are **fixed at solar values** and not scaled
-    by metallicity; every other element of the network is its solar value times
-    ``10 ** M_to_H``; C and O follow ``physics.co_convention`` (``o_fixed``: C = ``C_to_O`` x O;
-    ``co_total``: scaled C + O split by ``C_to_O``). Layers that
-    atmodeller does not solve are returned as NaN, so the likelihood rejects the point rather
-    than using an unconverged composition.
+    dict
+        Volume mixing ratio (nlay,) of each species.
     """
     model, parameters, species_names = get_atmodeller_cache()
 
+    # Element abundances
     metal = 10.0 ** params["M_to_H"]
     budget = {e: _ATMODELLER_SOLAR[e] * metal for e in _ATMODELLER_ELEMENTS}
     budget["H"] = solar_H
@@ -1164,11 +968,12 @@ def CE_atmodeller(
                                                   _ATMODELLER_SOLAR["C"], _ATMODELLER_SOLAR["O"])
     budget = {e: jnp.broadcast_to(v, (nlay,)) for e, v in budget.items()}
 
+    # Solve all layers
     layer_params = parameters.update_state(temperature=T_lay, pressure=p_lay / bar)
     layer_params = layer_params.update_constraints(mass_constraints=budget, mass_units="moles")
     out = model.solver(layer_params, model.key, _ATMODELLER_GUESS)
 
-    # Solution columns: log number of moles of each species, then log stabilities.
+    # Columns are log number of each species, then the stabilities
     log_n = out.solution[:, :_ATMODELLER_N_SPECIES]
     vmrs = jnp.exp(log_n - logsumexp(log_n, axis=-1, keepdims=True))
     vmrs = jnp.where(out.checked_solution.success[:, None], vmrs, jnp.nan)

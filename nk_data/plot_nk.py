@@ -2,7 +2,6 @@ from argparse import ArgumentParser
 import numpy as np
 import matplotlib.pylab as plt
 
-# Get the file path from the command line argument
 parser = ArgumentParser()
 parser.add_argument("-f","--file", dest="filename",type=str,help="nk_file", metavar="FILE")
 args = parser.parse_args()
@@ -28,4 +27,3 @@ plt.xscale('log')
 plt.yscale('log')
 
 plt.show()
-

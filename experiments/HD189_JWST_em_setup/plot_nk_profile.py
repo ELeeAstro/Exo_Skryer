@@ -1,38 +1,10 @@
 #!/usr/bin/env python3
-"""
-plot_nk_profile.py
-==================
+"""Plot the retrieved n and k against wavelength.
 
-Overview:
-    Visualize the posterior distributions of the complex refractive indices
-    (real part `n` and imaginary part `k`) inferred for the WASP-17b cloud
-    model. The script reads an ArviZ NetCDF (posterior_corner.nc by default)
-    plus the experiment retrieval_config.yaml to obtain:
-      * The wl-node wavelengths defined in the config
-      * Posterior samples for log_10_k_i parameters and either `n`
-        (constant) or node-based `n_i`
-      * The master wavelength grid specified via opac.wl_master
-    It then:
-      1. Converts log_10(k) samples to k
-      2. Uses exo_skryer.aux_functions.pchip_1d to interpolate each sampled k
-         profile (and n profile when node-based `n_i` are present) onto the
-         master wavelength grid
-      3. Builds median/±1σ (16th/84th percentile) summaries at both the node
-         positions and across the interpolated grid
-      4. Plots separate panels for n (linear y) and k (log y), with shaded
-         1σ regions and optional overlays from nk_data.
+The samples at the wavelength nodes are interpolated to the model wavelengths (PCHIP), with k in log10.
 
-Usage:
-    python plot_nk_profile.py \
-        --config retrieval_config.yaml \
-        --posterior posterior_corner.nc \
-        --output nk_profile.png \
+    python plot_nk_profile.py --config retrieval_config.yaml --posterior posterior_corner.nc --output nk_profile.png \
         --read nk_data/SiO2.txt
-
-Notes:
-    * The script falls back to posterior.nc if posterior_corner.nc is missing.
-    * Set --max-draws to control how many posterior draws are interpolated.
-      (Default: 2000 evenly spaced draws from the posterior.)
 """
 
 from __future__ import annotations
@@ -53,7 +25,7 @@ import seaborn as sns
 import numpy as np
 import yaml
 
-# Ensure repository root is importable for exo_skryer modules.
+# Repository root, to import exo_skryer
 import sys
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -70,6 +42,7 @@ SEABORN_ORANGE = COLORBLIND_PALETTE[1]
 
 
 def _parse_args() -> argparse.Namespace:
+    """Command line options."""
     parser = argparse.ArgumentParser(description="Plot posterior n/k profiles.")
     parser.add_argument(
         "--config",
@@ -141,8 +114,10 @@ def _extract_node_wavelengths(
     *,
     required: bool = False,
 ) -> Tuple[np.ndarray, Sequence[int]]:
+    """Wavelengths of the nodes in the config."""
     params = cfg.get("params", [])
     nodes: Dict[int, float] = {}
+    # Fixed parameters with this prefix
     for entry in params:
         name = str(entry.get("name", ""))
         if not name.startswith(prefix):
@@ -156,6 +131,7 @@ def _extract_node_wavelengths(
         if required:
             raise ValueError(f"No node entries found for prefix '{prefix}'.")
         return np.asarray([], dtype=float), []
+    # Sort by node number
     sorted_indices = sorted(nodes)
     wavelengths = np.asarray([nodes[i] for i in sorted_indices], dtype=float)
     if np.any(np.diff(wavelengths) <= 0):
@@ -173,6 +149,7 @@ def _stack_ordered_samples(
     template: str,
     indices: Sequence[int],
 ) -> Tuple[np.ndarray, List[str]]:
+    """Samples of the nodes, (n_samples, n_nodes)."""
     values: List[np.ndarray] = []
     var_names: List[str] = []
     missing: List[str] = []
@@ -213,7 +190,7 @@ def _interpolate_pchip_samples(
     wl_master: np.ndarray,
     draw_indices: np.ndarray,
 ) -> np.ndarray:
-    # Pre-jit interpolation for efficiency.
+    """Interpolate each draw between the nodes."""
     x_nodes = jnp.asarray(wl_nodes)
     x_eval = jnp.asarray(wl_master)
 
@@ -236,25 +213,10 @@ def _compute_quantiles(data: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.nda
 
 
 def _format_chemical_label(name: str, suffix: str = "") -> str:
-    """Format chemical formula with LaTeX subscripts for numbers.
-
-    Parameters
-    ----------
-    name : str
-        Chemical formula (e.g., 'SiO2', 'Al2O3')
-    suffix : str, optional
-        Additional text to append in the same math mode (e.g., 'n', 'k')
-
-    Examples
-    --------
-        _format_chemical_label('SiO2') -> '$SiO_2$'
-        _format_chemical_label('SiO2', 'n') -> '$SiO_2$ $n$'
-        _format_chemical_label('Al2O3', 'k') -> '$Al_2O_3$ $k$'
-    """
+    """Chemical formula with LaTeX subscripts, e.g. ('SiO2', 'n') -> '$SiO_2$ $n$'."""
     import re
-    # Replace digits with subscripts
+    # Subscripts
     formatted = re.sub(r'(\d+)', r'_{\1}', name)
-    # Wrap in math mode
     if suffix:
         return f'${formatted}$ ${suffix}$'
     else:
@@ -262,11 +224,13 @@ def _format_chemical_label(name: str, suffix: str = "") -> str:
 
 
 def _load_nk_file(path: Path) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Read wavelength, n and k from a file."""
     if not path.exists():
         raise FileNotFoundError(f"nk data file not found: {path}")
     wl: List[float] = []
     n_vals: List[float] = []
     k_vals: List[float] = []
+    # Rows with three numbers
     with path.open("r", encoding="utf-8") as f:
         for raw_line in f:
             line = raw_line.strip()
@@ -293,6 +257,7 @@ def _load_nk_file(path: Path) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     wl_arr = np.asarray(wl, dtype=float)
     n_arr = np.asarray(n_vals, dtype=float)
     k_arr = np.asarray(k_vals, dtype=float)
+    # Sort in wavelength
     order = np.argsort(wl_arr)
     return wl_arr[order], n_arr[order], k_arr[order]
 
@@ -306,6 +271,8 @@ def _plot_profiles(
     output_path: Path,
     overlay: Tuple[np.ndarray, np.ndarray, np.ndarray, str] | None = None,
 ) -> None:
+    # Median and range of k
+    """Plot n and k with their 1 sigma ranges."""
     k_node_lo, k_node_mid, k_node_hi = k_node_stats
     k_lo, k_mid, k_hi = k_interp_stats
 
@@ -322,8 +289,9 @@ def _plot_profiles(
     ax_k.set_ylim(1e-6,10.0)
     ax_n.set_ylim(0.0,4.5)
     ax_k.set_xlim(7,12)
-    ax_n.set_xlim(7,12)   
+    ax_n.set_xlim(7,12)
 
+    # k
     ax_k.plot(
         wl_master,
         k_mid,
@@ -340,6 +308,7 @@ def _plot_profiles(
         label="$k$ ±1σ",
         rasterized=True,
     )
+    # Nodes with their 1 sigma range
     ax_k.scatter(
         wl_nodes,
         k_node_mid,
@@ -358,6 +327,7 @@ def _plot_profiles(
         alpha=0.7,
     )
 
+    # n, constant or between nodes
     n_mode = n_profile.get("mode", "constant")
     if n_mode == "pchip":
         n_lo, n_mid, n_hi = n_profile["interp_stats"]  # type: ignore[index]
@@ -419,9 +389,9 @@ def _plot_profiles(
             rasterized=True,
         )
 
+    # Laboratory data
     if overlay is not None:
         wl_ref, n_ref, k_ref, label = overlay
-        # Format the label with subscripts for the legend
         ax_n.plot(
             wl_ref,
             n_ref,
@@ -443,6 +413,7 @@ def _plot_profiles(
         else:
             print(f"[plot_nk_profile] Overlay k values for {label} are non-positive; skipping.")
 
+    # Labels
     ax_k.set_xlabel("Wavelength [$\\mu$m]", fontsize=16)
     ax_n.set_ylabel("$n$", fontsize=16)
     ax_k.set_ylabel("$k$", fontsize=16)
@@ -464,6 +435,7 @@ def main() -> None:
     args = _parse_args()
     config_path = args.config.resolve()
     config_dir = config_path.parent
+    # Posterior samples
     posterior_path = args.posterior
     if not posterior_path.is_absolute():
         posterior_path = config_dir / posterior_path
@@ -477,6 +449,7 @@ def main() -> None:
         raise FileNotFoundError(f"Posterior NetCDF not found: {posterior_path}")
 
     cfg = _load_yaml_config(config_path)
+    # Wavelengths of the nodes
     wl_nodes, node_indices = _extract_node_wavelengths(cfg, "wl_node_", required=True)
     n_wl_nodes, n_node_indices = _extract_node_wavelengths(cfg, "n_node_")
     if not n_node_indices:
@@ -484,6 +457,7 @@ def main() -> None:
         n_node_indices = node_indices
 
     posterior = az.from_netcdf(posterior_path).posterior
+    # k at the nodes
     logk_samples, logk_names = _stack_logk_samples(posterior, node_indices)
     if logk_samples.shape[1] != wl_nodes.shape[0]:
         raise ValueError(
@@ -493,6 +467,7 @@ def main() -> None:
     k_samples = np.power(10.0, logk_samples)
     k_node_stats = _compute_quantiles(k_samples)
 
+    # Wavelength grid of the model
     opac_cfg = cfg.get("opac", {})
     wl_master_name = opac_cfg.get("wl_master")
     if not wl_master_name:
@@ -500,10 +475,12 @@ def main() -> None:
     wl_master_path = _resolve_relative_path(config_dir, Path(wl_master_name))
     wl_master = _read_wavelength_grid(wl_master_path)
 
+    # k between the nodes
     draw_indices = _choose_draw_indices(k_samples.shape[0], args.max_draws)
     k_interp_samples = _interpolate_pchip_samples(k_samples, wl_nodes, wl_master, draw_indices)
     k_interp_stats = _compute_quantiles(k_interp_samples)
 
+    # n, one value or one for each node
     n_profile: Dict[str, object]
     n_var_candidates = [f"n_{idx}" for idx in n_node_indices]
     if all(var in posterior for var in n_var_candidates):
@@ -514,11 +491,12 @@ def main() -> None:
                 f"and posterior vars ({n_samples.shape[1]}: {n_var_names})"
             )
         n_node_stats = _compute_quantiles(n_samples)
-        # Mirror draw subsampling, but allow for differing sample counts.
+        # Random draws
         if n_samples.shape[0] != k_samples.shape[0]:
             n_draw_indices = _choose_draw_indices(n_samples.shape[0], args.max_draws)
         else:
             n_draw_indices = draw_indices
+        # n between the nodes
         n_interp_samples = _interpolate_pchip_samples(
             n_samples, n_wl_nodes, wl_master, n_draw_indices
         )
@@ -530,6 +508,7 @@ def main() -> None:
             "interp_stats": n_interp_stats,
         }
     elif "n" in posterior:
+        # Constant n
         n_samples = _flatten_var(posterior["n"].values)
         n_stats = np.quantile(n_samples, [0.16, 0.5, 0.84])
         n_profile = {
@@ -539,6 +518,7 @@ def main() -> None:
     else:
         raise KeyError("Posterior variables for n not found (expected 'n' or 'n_{i}').")
 
+    # Laboratory data to compare with
     overlay_data: Tuple[np.ndarray, np.ndarray, np.ndarray, str] | None = None
     if args.read:
         overlay_path = args.read
@@ -550,10 +530,11 @@ def main() -> None:
             elif config_candidate.exists():
                 overlay_path = config_candidate
             else:
-                overlay_path = repo_candidate  # allow error below
+                overlay_path = repo_candidate  # error below
         wl_ref, n_ref, k_ref = _load_nk_file(overlay_path)
         overlay_data = (wl_ref, n_ref, k_ref, overlay_path.stem)
 
+    # Plot
     output_path = args.output
     if not output_path.is_absolute():
         output_path = config_dir / output_path

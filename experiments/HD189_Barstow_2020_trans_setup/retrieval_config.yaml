@@ -1,10 +1,6 @@
-# ==================================================================================
-# HD189733b Transmission Spectrum - Barstow 2020 Setup
-# ==================================================================================
+# HD 189733b transmission spectrum, Barstow et al. (2020)
 
-# ----------------------------------------------------------------------------------
-# Data Section
-# ----------------------------------------------------------------------------------
+# Data
 data:
   obs: ../../obs_data/HD189733b_transmission_Sing2016.txt
   obs_east: None
@@ -12,20 +8,18 @@ data:
   stellar: None
   nasa9: ../../NASA9/
 
-# ----------------------------------------------------------------------------------
-# Physics Section
-# ----------------------------------------------------------------------------------
+# Physics
 physics:
   nlay: 99
 
-  # Vertical structure schemes
+  # Vertical structure
   vert_Tp: Barstow
   vert_alt: variable_g
   vert_chem: constant_vmr
   vert_mu: dynamic
   vert_cloud: None
 
-  # Opacity sources
+  # Opacity schemes
   opac_line: os
   opac_ray: None
   opac_cia: None
@@ -40,66 +34,60 @@ physics:
   contri_func: false
   refraction: None
 
-# ----------------------------------------------------------------------------------
-# Opacity Section
-# ----------------------------------------------------------------------------------
+# Opacities
 opac:
   wl_master: ../../opac_data/os/wl_R10000.txt
   full_grid: false
   ck: false
   ck_mix: TRANS
 
-  # Line opacity files
+  # Line opacity tables
   line:
     - {species: H2O, path: ../../opac_data/os/H2O_R10000.zarr.zip}
 
   # Rayleigh scattering species
   ray: None
 
-  # CIA opacity files
+  # CIA tables
   cia: None
 
-  # Special opacity (e.g. H- bound-free/free-free)
+  # Special opacity (H-)
   special: None
 
   # Cloud opacity
   cloud: None
 
-# ----------------------------------------------------------------------------------
-# Parameters Section
-# ----------------------------------------------------------------------------------
+# Parameters
 params:
-  # Stellar parameters
+  # Star
   - {name: R_s, dist: delta, value: 0.776484, transform: identity, init: 0.776484}
   #- {name: a_sm, dist: delta, value: , transform: identity, init: }
 
-  # Atmospheric boundaries
+  # Pressure grid
   - {name: p_bot, dist: delta, value: 1000.0, transform: identity, init: 1000.0}
   - {name: p_top, dist: delta, value: 1e-8, transform: identity, init: 1e-8}
 
-  # Planetary parameters
+  # Planet
   - {name: log_10_g, dist: uniform, low: 2.9, high: 3.4, transform: logit, init: 3.0}
   - {name: R_p, dist: uniform, low: 0.9, high: 1.3, transform: logit, init: 1.0}
 
-  # T-p profile parameters
+  # T-p profile
   - {name: T_strat, dist: uniform, low: 100.0, high: 3000.0, transform: logit, init: 1500.0}
 
-  # Chemistry parameters
+  # Chemistry
   - {name: log_10_f_H2O, dist: uniform, low: -12, high: -2, transform: logit, init: -5}
 
-  # Cloud parameters
+  # Clouds
   - {name: log_10_k_cld_grey, dist: uniform, low: -6.0, high: 6.0, transform: logit, init: -5.0}
   - {name: log_10_k_cld_Ray, dist: uniform, low: -6.0, high: 6.0, transform: logit, init: -3.0}
   - {name: alpha_cld, dist: uniform, low: 0.0, high: 6.0, transform: logit, init: 4.0}
   - {name: wl_ref_cld, dist: delta, value: 0.3, transform: identity, init: 0.3}
 
-# ----------------------------------------------------------------------------------
-# Sampling Section
-# ----------------------------------------------------------------------------------
+# Sampler
 sampling:
   engine: dynesty
 
-  # NUTS / HMC settings
+  # NUTS
   nuts:
     backend: numpyro
     warmup: 100
@@ -107,17 +95,17 @@ sampling:
     seed: 42
     chains: 1
 
-  # JAXNS settings
+  # JAXNS
   jaxns:
     max_samples: 100000
     num_live_points: 250
     s: 4
     k: 0
     c: null
-    allocation_target: uniform   # uniform, evidence_improving, posterior_improving
-    replacement_width: null      # parallel chains; null = 10 * free parameters
-    checkpoint_dir: null         # e.g. jaxns_checkpoint; resumes automatically if a checkpoint exists
-    checkpoint_cadence: 3600     # minimum seconds between saves, made at the end of a pass
+    allocation_target: uniform  # uniform | evidence_improving | posterior_improving
+    replacement_width: null  # parallel chains, null is 10 per parameter
+    checkpoint_dir: null  # e.g. jaxns_checkpoint, resumes from a checkpoint in this folder
+    checkpoint_cadence: 3600  # minimum time between checkpoints [s]
     verbose: true
 
     termination:
@@ -132,16 +120,16 @@ sampling:
     posterior_samples: 2500
     seed: 42
 
-  # BlackJAX nested sampling settings
+  # BlackJAX nested sampling
   blackjax_ns:
     num_live_points: 250
     num_inner_steps: 24
     num_delete: 10
-    batch_size: 32                   # Particles evaluated together; sets peak memory, not the result. 0 = all at once
+    batch_size: 32  # particles evaluated together, 0 is all of them
     dlogz_stop: 1.0
     seed: 42
 
-  # Dynesty settings
+  # Dynesty
   dynesty:
     nlive: 100
     bound: multi
@@ -156,7 +144,7 @@ sampling:
     print_progress: true
     seed: 42
 
-  # UltraNest settings
+  # UltraNest
   ultranest:
     num_live_points: 250
     min_num_live_points: 250
@@ -167,7 +155,7 @@ sampling:
     log_dir: ultranest_run
     resume: false
 
-  # Nautilus settings
+  # Nautilus
   nautilus:
     n_live: 1000
     n_update: null
@@ -188,66 +176,64 @@ sampling:
     equal_weight: true
     verbose: true
 
-  # PyMultiNest settings
+  # PyMultiNest
   pymultinest:
-    n_live_points: 250              # Number of live points
-    evidence_tolerance: 1.0          # dlogZ stopping criterion
-    sampling_efficiency: 0.3         # 0.8 (unimodal), 0.3 (multimodal)
-    n_iter_before_update: 100        # Update interval for proposals
-    null_log_evidence: -1.0e99       # Null evidence (usually leave default)
-    max_modes: 100                   # Maximum number of modes to find
-    mode_tolerance: -1.0e99          # Mode separation tolerance
-    seed: -1                         # Random seed (-1 = random, >=0 for reproducibility)
-    verbose: true                    # Print progress
-    outputfiles_basename: pymultinest_ # Output/checkpoint prefix, relative to the output folder
-    resume: true                     # Resume from previous run if interrupted
-    importance_nested_sampling: false # Use importance nested sampling
-    multimodal: true                 # Enable multimodal mode detection
-    const_efficiency_mode: false     # Constant efficiency mode
+    n_live_points: 250  # live points
+    evidence_tolerance: 1.0  # remaining evidence
+    sampling_efficiency: 0.3  # 0.8 for one mode, 0.3 for several
+    n_iter_before_update: 100  # iterations between updates
+    null_log_evidence: -1.0e99  # modes with a lower ln Z are ignored
+    max_modes: 100  # maximum number of modes
+    mode_tolerance: -1.0e99  # minimum ln Z of a mode
+    seed: -1  # -1 is random
+    verbose: true  # print the progress
+    outputfiles_basename: pymultinest_  # output file prefix, relative to the output folder
+    resume: true  # continue from the last run
+    importance_nested_sampling: false
+    multimodal: true  # look for several modes
+    const_efficiency_mode: false
 
-  # nessai settings (normalising-flow proposals; needs the nessai extra)
+  # nessai
   nessai:
-    nlive: 2000                      # Number of live points
-    stopping: 0.1                    # dlogZ stopping criterion
+    nlive: 2000  # live points
+    stopping: 0.1  # remaining evidence
     seed: 42
-    output: nessai_run               # Output/checkpoint directory, relative to the output folder
-    resume: false                    # Continue from the checkpoint in output
-    checkpoint_interval: 600         # Seconds between checkpoints
-    pytorch_threads: 1               # CPU threads for flow training
-    plot: false                      # Write nessai's diagnostic plots to output
+    output: nessai_run  # output folder, relative to the output folder of the run
+    resume: false  # continue from the checkpoint
+    checkpoint_interval: 600  # time between checkpoints [s]
+    pytorch_threads: 1  # CPU threads of PyTorch
+    plot: false  # write the nessai plots
 
-  # BlackJAX persistent-sampling SMC settings
+  # BlackJAX persistent sampling (SMC)
   blackjax_smc:
-    num_particles: 1000              # Particles per temperature
-    num_mcmc_steps: 25               # Random-walk steps per particle per temperature
-    target_ess: 3.0                  # ESS target over all kept particles, as a multiple of num_particles
-    max_iterations: 200              # Upper limit on temperature steps; sets the stored array size
-    batch_size: 32                   # Particles per batch; lower it if memory runs out, 0 = all at once
+    num_particles: 1000  # particles per temperature
+    num_mcmc_steps: 25  # random walk steps per temperature
+    target_ess: 3.0  # effective sample size, as a multiple of num_particles
+    max_iterations: 200  # maximum number of temperatures
+    batch_size: 32  # particles evaluated together, 0 is all of them
     posterior_samples: 5000
     seed: 42
-    resume: false                    # Continue from checkpoint
+    resume: false  # continue from the checkpoint
     checkpoint: blackjax_smc_checkpoint.npz
-    checkpoint_interval: 600         # Seconds between checkpoints
+    checkpoint_interval: 600  # time between checkpoints [s]
 
-  # pocoMC settings (normalising-flow preconditioning; needs the pixi pocomc environment)
+  # pocoMC
   pocomc:
-    n_effective: 512                 # Effective sample size per temperature
-    n_active: 256                    # Particles moved per iteration
-    n_total: 4096                    # Effective samples to collect at the end
-    n_evidence: 4096                 # Importance samples for logZ
-    batch_size: 32                   # Likelihood batch; lower it if memory runs out, null = n_active
+    n_effective: 512  # effective sample size per temperature
+    n_active: 256  # particles moved per iteration
+    n_total: 4096  # effective samples at the end
+    n_evidence: 4096  # samples for ln Z
+    batch_size: 32  # particles evaluated together, null is n_active
     posterior_samples: 5000
     seed: 42
-    output: pocomc_run               # State directory, relative to the output folder
-    resume: false                    # Continue from the newest state in output
-    save_every: 5                    # Iterations between state files
-    pytorch_threads: 1               # CPU threads for flow training
-    progress: false                  # tqdm bar; keep false for batch jobs
+    output: pocomc_run  # output folder, relative to the output folder of the run
+    resume: false  # continue from the last state
+    save_every: 5  # iterations between state files
+    pytorch_threads: 1  # CPU threads of PyTorch
+    progress: false  # progress bar
 
-# ----------------------------------------------------------------------------------
-# Runtime Section
-# ----------------------------------------------------------------------------------
+# Runtime
 runtime:
-  platform: cpu                 # cpu | cuda | rocm (GPU: pixi run -e cuda / -e rocm)
+  platform: cpu  # cpu | cuda | rocm
   cuda_visible_devices: 0
   threads: 1

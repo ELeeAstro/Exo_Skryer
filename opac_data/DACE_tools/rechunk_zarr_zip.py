@@ -1,17 +1,9 @@
-"""Rechunk opacity .zarr.zip tables for fast reading (no regeneration from DACE needed).
+"""Change the chunks of opacity .zarr.zip tables for faster reading.
 
     python rechunk_zarr_zip.py TABLE.zarr.zip [TABLE2 ...] [--wl-chunk 2048] [--replace] [--keep-backup]
 
-Old tables store cross_section in (1, 1, 2048) chunks: ~70,000 tiny zip members per os table,
-and the per-chunk overhead dominates the read (~5 s for an R20000 table). Here every array is
-rewritten with full chunks along all axes except wavelength, which gets --wl-chunk points
-(default 2048). That gives tens of chunks: a full read takes ~0.1 s, and a wavelength slice reads
-only the chunks it needs. Codec: Blosc lz4, clevel 1, shuffle (as before). Files come out ~20% smaller.
-
-For each table it writes <name>.rechunked.zarr.zip next to it, then re-reads every array and
-checks it is bit-identical to the original (shapes, dtypes, values, attributes). With --replace
-the original is replaced only after that check (with --keep-backup it is kept as <name>.bak).
-Group attributes are written once (old writers left a duplicate zarr.json entry in the zip).
+Chunks cover all axes except wavelength, which has --wl-chunk points. Writes <name>.rechunked.zarr.zip and checks it
+against the original. --replace replaces the original if the check passes, --keep-backup keeps it as <name>.bak.
 """
 import argparse
 import os
@@ -41,7 +33,7 @@ def rechunk(src: Path, wl_chunk: int) -> Path:
     with ZipStore(dst, mode="w") as st:
         out = zarr.create_group(store=st, attributes=attrs, zarr_format=3)
         for k, a in arrays.items():
-            # the wavelength axis is the one matching the wavelength array (if any)
+            # Wavelength axis
             wl_axis = next((ax for ax, n in enumerate(a.shape) if n == n_wl and a.ndim > 1), None)
             out.create_array(k, data=a, chunks=chunks_for(a.shape, wl_axis, wl_chunk), compressors=LZ4)
     return dst

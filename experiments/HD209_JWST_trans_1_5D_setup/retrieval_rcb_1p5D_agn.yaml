@@ -1,31 +1,27 @@
-# HD 209458b NIRCam CANONICAL ladder (1.5D), 2026-12-04.
-#   strat_rcb T-p (shared T_deep at 10 bar), _joint chemistry (H2O, CO2, CH4, CO, H2S), grey slab with free top
-#   and kappa, NO condensation mask (cloud-agnostic): free top, dP and kappa, per limb in 1.5D/2D/3D. Data: evening / morning limb spectra + measured covariance.
+# HD 209458b evening and morning limb spectra, JWST NIRCam, 1.5D
+# strat_rcb T-p profile, constant VMRs (H2O, CO2, CH4, CO, H2S) and a grey cloud slab
 data:
-
-  # Limb spectra (Eureka!, harmonica, circular orbit) in the transit_1_5d convention (half-annulus
-  # depths), written by prepare_limb_obs.py. east = evening, west = morning.
+  # Limb spectra as half-annulus depths, written by prepare_limb_obs.py. east is evening, west is morning
   obs: None
   obs_east: HD209b_NIRCam_evening_east_half.txt
   obs_west: HD209b_NIRCam_morning_west_half.txt
-  # Measured evening/morning covariance from the first author (rows: evening file, then morning file)
+  # Covariance of the evening and morning spectra, evening rows first
   obs_cov: HD209b_NIRCam_limb_cov_half.npy
   stellar: None
 
 physics:
-
   nlay: 99
 
-  vert_Tp: strat_rcb            # T_strat above p_strat, log-p ramp to T_deep at p_rcb, adiabat below
+  vert_Tp: strat_rcb
   vert_alt: p_ref
   vert_chem: constant_vmr
   vert_mu: dynamic
-  vert_cloud: slab              # cover = 1 between P_top and P_top + dP
+  vert_cloud: slab
 
   opac_line: ck
   opac_ray: ck
   opac_cia: ck
-  opac_cloud: grey_profile      # grey: constant kappa inside the slab
+  opac_cloud: grey_profile  # constant opacity in the slab
   opac_special: None
 
   rt_scheme: transit_1_5d
@@ -34,7 +30,6 @@ physics:
   refraction: None
 
 opac:
-
   wl_master: ../../opac_data/ck/wl_ck_R1000.txt
   full_grid: False
   ck: True
@@ -56,49 +51,46 @@ opac:
   cloud: None
 
 params:
+  # Star, pressure grid and planet, the same for both limbs
+  - { name: R_s_joint,          dist: delta,   value: 1.2,    transform: identity, init: 1.2 }
+  - { name: p_bot_joint,        dist: delta,   value: 100.0,  transform: identity, init: 100.0 }
+  - { name: p_top_joint,        dist: delta,   value: 1e-6,   transform: identity, init: 1e-6 }
+  - { name: R_p_joint,          dist: uniform, low: 1.1, high: 1.7, transform: logit, init: 1.39 }
+  - { name: log_10_g_joint, dist: uniform, low: 2.5, high: 3.5, transform: logit, init: 2.97 }
+  - { name: log_10_p_ref_joint, dist: delta,   value: 1.0,    transform: identity, init: 1.0 }  # fixed, degenerate with R_p
 
-
-  # --- Shared: star, pressure grid, radius / gravity / reference pressure [paper: shared between limbs] ---
-  - { name: R_s_joint,          dist: delta,   value: 1.2,    transform: identity, init: 1.2 }   # [paper, pRT section]
-  - { name: p_bot_joint,        dist: delta,   value: 100.0,  transform: identity, init: 100.0 }  # [paper] 1e2 bar
-  - { name: p_top_joint,        dist: delta,   value: 1e-6,   transform: identity, init: 1e-6 }   # [bar] 1e-6 (paper: 1e-8)
-  - { name: R_p_joint,          dist: uniform, low: 1.1, high: 1.7, transform: logit, init: 1.39 }  # [appendix?]
-  - { name: log_10_g_joint, dist: uniform, low: 2.5, high: 3.5, transform: logit, init: 2.97 }  # restored 2026-12-04: Gaussian log g did not cause the large H2O
-  - { name: log_10_p_ref_joint, dist: delta,   value: 1.0,    transform: identity, init: 1.0 }   # fixed at 10 bar (2026-12-03; paper: free): R_p = shared 10-bar radius of both limbs
-
-  # --- Instrument offset (half-annulus depth units: the paper's +-200 ppm on (R/R_s)^2 -> +-100 ppm) ---
+  # Instrument offset of the half-annulus depth [ppm]
   - {name: offset_F322W2_joint, dist: delta,   value: 0.0,  transform: identity, init: 0.0}
-  - {name: offset_F444W_joint,  dist: uniform, low: -100.0, high: 100.0, transform: logit, init: 0.0, marginalise: true}  # [ppm; paper Table A3: U(-200, 200) on the full depth]
+  - {name: offset_F444W_joint,  dist: uniform, low: -100.0, high: 100.0, transform: logit, init: 0.0, marginalise: true}
 
-  # --- Limb temperatures (evening = east, morning = west) ---
+  # Limb temperatures, east is evening
   - {name: T_strat_east, dist: uniform, low: 500.0, high: 3000.0, transform: logit, init: 1300.0}
-  - {name: delta_T_strat_west, dist: uniform, low: -500.0, high: 0.0, transform: logit, init: -100.0}  # T_strat_west = east + delta
+  - {name: delta_T_strat_west, dist: uniform, low: -500.0, high: 0.0, transform: logit, init: -100.0}  # west is east + delta
 
-  # --- Shared interior (strat_rcb) ---
-  - {name: T_deep_joint, dist: uniform, low: 1800.0, high: 3000.0, transform: logit, init: 2200.0}  # T at the RCB [K]; > T_cond(10 bar) = 1786 K
-  - {name: log_10_p_strat_joint, dist: delta, value: -1.0, transform: identity, init: -1.0}  # [bar] isothermal above
-  - {name: log_10_p_rcb_joint, dist: delta, value: 1.0, transform: identity, init: 1.0}  # [bar] RCB
+  # Interior, the same for all columns
+  - {name: T_deep_joint, dist: uniform, low: 1800.0, high: 3000.0, transform: logit, init: 2200.0}  # [K] at p_rcb
+  - {name: log_10_p_strat_joint, dist: delta, value: -1.0, transform: identity, init: -1.0}  # log10 pressure at the bottom of the isothermal region [bar]
+  - {name: log_10_p_rcb_joint, dist: delta, value: 1.0, transform: identity, init: 1.0}  # log10 pressure of the radiative-convective boundary [bar]
 
-  # --- Chemistry (quenched: shared) ---
+  # Chemistry, the same for all columns
   - {name: log_10_f_H2O_joint, dist: uniform, low: -12, high: 0, transform: logit, init: -4.0}
   - {name: log_10_f_CO2_joint, dist: uniform, low: -12, high: 0, transform: logit, init: -6.0}
   - {name: log_10_f_CH4_joint, dist: uniform, low: -12, high: 0, transform: logit, init: -9.0}
   - {name: log_10_f_CO_joint, dist: uniform, low: -12, high: 0, transform: logit, init: -6.0}
   - {name: log_10_f_H2S_joint, dist: uniform, low: -12, high: 0, transform: logit, init: -9.0}
 
-  # --- Cloud: grey slab (top, extent, kappa), no condensation mask; per limb (evening = east) ---
-  - {name: log_10_p_top_slab_east, dist: uniform, low: -6, high: 2, transform: logit, init: -3.0}  # cloud top [bar]
-  - {name: log_10_p_top_slab_west, dist: uniform, low: -6, high: 2, transform: logit, init: -3.0}  # cloud top [bar]
-  - {name: log_10_dp_slab_east, dist: uniform, low: -6, high: 2, transform: logit, init: 0.0}  # slab extent [bar]; P_bot = P_top + dP (clipped at p_bot)
-  - {name: log_10_dp_slab_west, dist: uniform, low: -6, high: 2, transform: logit, init: 0.0}  # slab extent [bar]; P_bot = P_top + dP (clipped at p_bot)
-  - {name: log_10_k_cld_grey_east, dist: uniform, low: -6, high: 6, transform: logit, init: -1.4}  # grey opacity [cm^2 per g of atmosphere]
-  - {name: log_10_k_cld_grey_west, dist: uniform, low: -6, high: 6, transform: logit, init: -1.4}  # grey opacity [cm^2 per g of atmosphere]
+  # Clouds of each limb
+  - {name: log_10_p_top_slab_east, dist: uniform, low: -6, high: 2, transform: logit, init: -3.0}  # log10 pressure at the top of the slab [bar]
+  - {name: log_10_p_top_slab_west, dist: uniform, low: -6, high: 2, transform: logit, init: -3.0}  # log10 pressure at the top of the slab [bar]
+  - {name: log_10_dp_slab_east, dist: uniform, low: -6, high: 2, transform: logit, init: 0.0}  # log10 pressure range of the slab [bar], P_bot = P_top + dP
+  - {name: log_10_dp_slab_west, dist: uniform, low: -6, high: 2, transform: logit, init: 0.0}  # log10 pressure range of the slab [bar], P_bot = P_top + dP
+  - {name: log_10_k_cld_grey_east, dist: uniform, low: -6, high: 6, transform: logit, init: -1.4}  # log10 grey opacity [cm2 g-1]
+  - {name: log_10_k_cld_grey_west, dist: uniform, low: -6, high: 6, transform: logit, init: -1.4}  # log10 grey opacity [cm2 g-1]
 
 sampling:
+  engine: nautilus  # checkpoint is nautilus_checkpoint.hdf5
 
-  engine: nautilus             # checkpoints to nautilus_checkpoint.hdf5; resubmit to resume
-
-  # NUTS / HMC settings
+  # NUTS
   nuts:
     backend: numpyro
     warmup: 100
@@ -106,17 +98,17 @@ sampling:
     seed: 42
     chains: 1
 
-  # JAXNS settings
+  # JAXNS
   jaxns:
     max_samples: 100000
     num_live_points: 1000
     s: 4
     k: 0
     c: null
-    allocation_target: uniform   # uniform, evidence_improving, posterior_improving
-    replacement_width: null      # parallel chains; null = 10 * free parameters
-    checkpoint_dir: null         # e.g. jaxns_checkpoint; resumes automatically if a checkpoint exists
-    checkpoint_cadence: 3600     # minimum seconds between saves, made at the end of a pass
+    allocation_target: uniform  # uniform | evidence_improving | posterior_improving
+    replacement_width: null  # parallel chains, null is 10 per parameter
+    checkpoint_dir: null  # e.g. jaxns_checkpoint, resumes from a checkpoint in this folder
+    checkpoint_cadence: 3600  # minimum time between checkpoints [s]
     verbose: true
 
     termination:
@@ -131,17 +123,17 @@ sampling:
     posterior_samples: 10000
     seed: 42
 
-  # BlackJAX nested sampling settings
+  # BlackJAX nested sampling
   blackjax_ns:
     num_live_points: 500
     num_inner_steps: 45
     num_delete: 250
-    batch_size: 32                   # Particles evaluated together; sets peak memory, not the result. 0 = all at once
+    batch_size: 32  # particles evaluated together, 0 is all of them
     dlogz_stop: 0.1
     seed: 42
     posterior_samples: 10000
 
-  # Dynesty settings
+  # Dynesty
   dynesty:
     nlive: 1500
     bound: multi
@@ -156,7 +148,7 @@ sampling:
     print_progress: true
     seed: 42
 
-  # UltraNest settings
+  # UltraNest
   ultranest:
     num_live_points: 1000
     min_num_live_points: 1000
@@ -167,7 +159,7 @@ sampling:
     log_dir: ultranest_run
     resume: false
 
-  # Nautilus settings
+  # Nautilus
   nautilus:
     n_live: 1000
     n_update: null
@@ -177,9 +169,9 @@ sampling:
     n_like_new_bound: null
     seed: 42
     filepath: nautilus_checkpoint.hdf5
-    resume: true            # continue from the checkpoint if one exists (resubmit after the 24 h limit)
+    resume: true  # continue from the checkpoint
 
-    f_live: 0.0952          # = dynesty dlogz 0.1
+    f_live: 0.0952
     n_shell: 1
     n_eff: 10000
     n_like_max: null
@@ -188,7 +180,7 @@ sampling:
     equal_weight: true
     verbose: true
 
-  # PyMultiNest settings
+  # PyMultiNest
   pymultinest:
     n_live_points: 1000
     evidence_tolerance: 0.1
@@ -205,47 +197,47 @@ sampling:
     multimodal: true
     const_efficiency_mode: false
 
-  # nessai settings (normalising-flow proposals; needs the nessai extra)
+  # nessai
   nessai:
-    nlive: 2000                      # Number of live points
-    stopping: 0.1                    # dlogZ stopping criterion
+    nlive: 2000  # live points
+    stopping: 0.1  # remaining evidence
     seed: 42
-    output: nessai_run               # Output/checkpoint directory, relative to the output folder
-    resume: false                    # Continue from the checkpoint in output
-    checkpoint_interval: 600         # Seconds between checkpoints
-    pytorch_threads: 1               # CPU threads for flow training
-    plot: false                      # Write nessai's diagnostic plots to output
+    output: nessai_run  # output folder, relative to the output folder of the run
+    resume: false  # continue from the checkpoint
+    checkpoint_interval: 600  # time between checkpoints [s]
+    pytorch_threads: 1  # CPU threads of PyTorch
+    plot: false  # write the nessai plots
 
-  # BlackJAX persistent-sampling SMC settings
+  # BlackJAX persistent sampling (SMC)
   blackjax_smc:
-    num_particles: 1000              # Particles per temperature
-    num_mcmc_steps: 25               # Random-walk steps per particle per temperature
-    target_ess: 3.0                  # ESS target over all kept particles, as a multiple of num_particles
-    max_iterations: 200              # Upper limit on temperature steps; sets the stored array size
-    batch_size: 32                   # Particles per batch; lower it if memory runs out, 0 = all at once
+    num_particles: 1000  # particles per temperature
+    num_mcmc_steps: 25  # random walk steps per temperature
+    target_ess: 3.0  # effective sample size, as a multiple of num_particles
+    max_iterations: 200  # maximum number of temperatures
+    batch_size: 32  # particles evaluated together, 0 is all of them
     posterior_samples: 5000
     seed: 42
-    resume: false                    # Continue from checkpoint
+    resume: false  # continue from the checkpoint
     checkpoint: blackjax_smc_checkpoint.npz
-    checkpoint_interval: 600         # Seconds between checkpoints
+    checkpoint_interval: 600  # time between checkpoints [s]
 
-  # pocoMC settings (normalising-flow preconditioning; needs the pixi pocomc environment)
+  # pocoMC
   pocomc:
-    n_effective: 512                 # Effective sample size per temperature
-    n_active: 256                    # Particles moved per iteration
-    n_total: 4096                    # Effective samples to collect at the end
-    n_evidence: 4096                 # Importance samples for logZ
-    batch_size: 32                   # Likelihood batch; lower it if memory runs out, null = n_active
+    n_effective: 512  # effective sample size per temperature
+    n_active: 256  # particles moved per iteration
+    n_total: 4096  # effective samples at the end
+    n_evidence: 4096  # samples for ln Z
+    batch_size: 32  # particles evaluated together, null is n_active
     posterior_samples: 5000
     seed: 42
-    output: pocomc_run               # State directory, relative to the output folder
-    resume: false                    # Continue from the newest state in output
-    save_every: 5                    # Iterations between state files
-    pytorch_threads: 1               # CPU threads for flow training
-    progress: false                  # tqdm bar; keep false for batch jobs
+    output: pocomc_run  # output folder, relative to the output folder of the run
+    resume: false  # continue from the last state
+    save_every: 5  # iterations between state files
+    pytorch_threads: 1  # CPU threads of PyTorch
+    progress: false  # progress bar
 
 runtime:
-  platform: cpu                 # cpu | cuda | rocm (GPU: pixi run -e cuda / -e rocm)
+  platform: cpu  # cpu | cuda | rocm
   rocm_visible_devices: "0"
   preallocate: false
   mem_fraction: 1.0

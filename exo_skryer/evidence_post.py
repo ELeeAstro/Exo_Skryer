@@ -1,26 +1,10 @@
-"""
-evidence_post.py
-================
+"""Evidence from the posterior samples of one or more runs.
 
-Evidence from posterior samples, independently of the sampler that drew them.
-
-A proposal q is fitted to the pooled samples of one or more runs:
-
-- ``importance`` draws fresh points from q and reweights them by p/q. It only
-  needs q to cover the posterior, so pooling runs that reached different regions
-  also corrects their mode weights.
-- ``bridge`` and ``harmonic`` assume the samples are true posterior draws, so
-  they run on each source alone. ``harmonic`` is the sensitive check: a source
-  with wrong mode weights gives a value that disagrees with ``importance``.
-  ``bridge`` leans on q, so it barely reacts to the same error.
-
-Run after one or more retrievals of the same YAML setup::
+A proposal q is fitted to the pooled samples. ``importance`` reweights draws from q by p/q. ``bridge`` and
+``harmonic`` use each run alone and need true posterior draws (``harmonic`` needs the pixi ``evidence`` environment).
 
     python -m exo_skryer.evidence_post --config retrieval_config.yaml \\
-        --posterior nessai=run1/posterior.nc --posterior nautilus=run2/posterior.nc \\
-        --split R_p=1.345
-
-The ``harmonic`` method needs the pixi ``evidence`` environment.
+        --posterior nessai=run1/posterior.nc --posterior nautilus=run2/posterior.nc --split R_p=1.345
 """
 
 from __future__ import annotations
@@ -44,13 +28,13 @@ __all__ = [
     "pareto_k",
 ]
 
-_FLOORED = -1e29  # below this, ln L hit its floor (LOG_FLOOR, or -1e30 in float32)
+_FLOORED = -1e29  # ln L below this is the floor
 _PARETO_K_LIMIT = 0.7
 
 
 @dataclass
 class MixtureProposal:
-    """Mixture of multivariate-t components, with a broad defensive component."""
+    """Mixture of multivariate t distributions, with one broad component."""
 
     log_weights: np.ndarray
     components: List[Any]
@@ -67,11 +51,13 @@ class MixtureProposal:
     ) -> "MixtureProposal":
         from sklearn.mixture import GaussianMixture
 
+        # Gaussian mixture of the samples, as proposal
         gmm = GaussianMixture(n_components, covariance_type="full", reg_covar=1e-6, random_state=seed).fit(u)
         components = [
             sps.multivariate_t(loc=mean, shape=inflate * cov, df=df)
             for mean, cov in zip(gmm.means_, gmm.covariances_)
         ]
+        # Wide Student t, so that the tails are covered
         components.append(sps.multivariate_t(loc=u.mean(axis=0), shape=4.0 * np.cov(u, rowvar=False), df=df))
         weights = np.append((1.0 - defensive) * gmm.weights_, defensive)
         return cls(np.log(weights), components)
@@ -81,13 +67,14 @@ class MixtureProposal:
         return logsumexp(np.stack(terms), axis=0)
 
     def sample(self, n: int, rng: np.random.Generator) -> np.ndarray:
+        # Number of samples from each component
         counts = rng.multinomial(n, np.exp(self.log_weights - logsumexp(self.log_weights)))
         draws = [c.rvs(size=k, random_state=rng).reshape(k, -1) for c, k in zip(self.components, counts) if k]
         return rng.permutation(np.concatenate(draws))
 
 
 def pareto_k(log_w: np.ndarray) -> float:
-    """Generalised-Pareto tail index of the weights; above 0.7 the estimate is unreliable."""
+    """Generalised Pareto tail index of the weights, the evidence is unreliable above 0.7."""
     n_tail = int(min(0.2 * log_w.size, 3.0 * np.sqrt(log_w.size)))
     w = np.exp(np.sort(log_w) - np.max(log_w))
     threshold = w[-n_tail - 1]
@@ -100,7 +87,7 @@ def _ess(log_w: np.ndarray) -> float:
 
 
 def importance_evidence(log_w: np.ndarray) -> Dict[str, float]:
-    """Summarise importance weights log(p/q) of draws from q."""
+    """Evidence from the importance weights log(p/q) of draws from q."""
     n = log_w.size
     ess = _ess(log_w)
     return {
@@ -119,10 +106,11 @@ def bridge_evidence(
     max_iterations: int = 200,
     tol: float = 1e-8,
 ) -> float:
+    """ln Z from bridge sampling (Meng & Wong 1996).
+
+    log_ratio is log(p/q) at the posterior draws and at the draws from q, n_eff_post the number of independent draws.
     """
-    Meng & Wong optimal bridge, with log_ratio = log(p/q) at the posterior draws
-    and at the draws from q. n_eff_post counts the independent posterior draws.
-    """
+    # Iterate until the evidence no longer changes
     n_q = log_ratio_q.size
     log_s1 = np.log(n_eff_post / (n_eff_post + n_q))
     log_s2 = np.log(n_q / (n_eff_post + n_q))
@@ -144,13 +132,15 @@ def harmonic_evidence(
     epochs: int = 20,
     seed: int = 0,
 ) -> Dict[str, float]:
-    """Learned harmonic mean from posterior draws, split into pseudo-chains."""
+    # Equal chains of shuffled samples
+    """Learned harmonic mean of the posterior draws, split into chains."""
     import harmonic as hm
 
     n_per_chain = u.shape[0] // n_chains
     order = np.random.default_rng(seed).permutation(u.shape[0])[: n_chains * n_per_chain]
     chains = hm.Chains(u.shape[1])
     chains.add_chains_3d(
+        # Train the flow on one half, evidence from the other
         u[order].reshape(n_chains, n_per_chain, -1),
         log_p[order].reshape(n_chains, n_per_chain),
     )
@@ -171,20 +161,21 @@ def evaluate_evidence(
     use_harmonic: bool = False,
     seed: int = 0,
 ) -> Tuple[Dict[str, Any], np.ndarray, np.ndarray]:
-    """
-    Estimate the evidence from sources {name: (n, d) u-space samples}.
+    """Evidence from samples {name: (n, d)} in u space.
 
-    logprob returns log(L * prior) in u-space for an (n, d) array. Returns
-    (report, u_q, log_w), with the proposal draws and their importance weights.
+    logprob gives log(L * prior) in u space for an (n, d) array. Returns the report, the draws from q and their
+    log weights.
     """
+    # Fit the proposal with half of the samples of each sampler
     rng = np.random.default_rng(seed)
 
-    # Each source gets an equal share of the fit, and keeps a held-out half.
+    # Same number of samples from each run, the other half is kept for bridge and harmonic
     fit_rows, held_out = [], {}
     n_fit = min(u.shape[0] // 2 for u in sources.values())
     for name, u in sources.items():
         shuffled = rng.permutation(u)
         fit_rows.append(shuffled[:n_fit])
+        # Importance sampling
         held_out[name] = shuffled[n_fit:]
     proposal = MixtureProposal.fit(np.concatenate(fit_rows), n_components=n_components, seed=seed)
 
@@ -194,6 +185,7 @@ def evaluate_evidence(
     report: Dict[str, Any] = {
         "importance": importance_evidence(log_w),
         "n_floored": int(np.sum(log_p_q < _FLOORED)),
+        # Bridge sampling with the other half
         "n_proposal": n_proposal,
         "sources": {},
     }
@@ -215,7 +207,7 @@ def evaluate_evidence(
 
 
 def weighted_fraction(values: np.ndarray, threshold: float, log_w: np.ndarray) -> Dict[str, float]:
-    """Importance-weighted posterior fraction below a threshold."""
+    """Weighted posterior fraction below a threshold."""
     w = np.exp(log_w - logsumexp(log_w))
     fraction = float(np.sum(w[values < threshold]))
     return {
@@ -225,7 +217,7 @@ def weighted_fraction(values: np.ndarray, threshold: float, log_w: np.ndarray) -
 
 
 def load_posterior(path: Path, names: Sequence[str]) -> np.ndarray:
-    """Read equal-weight samples of the named parameters from a posterior.nc."""
+    """Equal weight samples of the named parameters from posterior.nc."""
     import arviz as az
 
     data = az.from_netcdf(str(path))
@@ -234,6 +226,7 @@ def load_posterior(path: Path, names: Sequence[str]) -> np.ndarray:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> None:
+    """Command line: combine the posteriors of several samplers."""
     parser = argparse.ArgumentParser(description="Evidence from the posteriors of existing runs.")
     parser.add_argument("--config", required=True, type=Path, help="YAML setup shared by the runs")
     parser.add_argument("--posterior", required=True, action="append", metavar="NAME=PATH",
@@ -245,6 +238,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     parser.add_argument("--chunk", type=int, default=256, help="likelihood batch size")
     parser.add_argument("--harmonic", action="store_true", help="add the learned harmonic mean per source")
     parser.add_argument("--seed", type=int, default=0)
+    # Read the config, before JAX starts
     parser.add_argument("--output", type=Path, help="report path; default evidence_post.json beside the YAML")
     args = parser.parse_args(argv)
 
@@ -256,6 +250,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     cfg = read_yaml(config)
     apply_runtime_env(cfg)  # before JAX starts
 
+    # Forward model and likelihood
     from jax import config as jax_config
     jax_config.update("jax_enable_x64", True)
 
@@ -263,11 +258,13 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     from .run_retrieval import build_retrieval_inputs
 
     obs, fm = build_retrieval_inputs(cfg, exp_dir)
+    # Samples of each sampler
     target = build_target(cfg, obs, fm)
     logprob = batched(target.logprob_u, args.chunk, target.runtime)
 
     sources = {}
     for item in args.posterior:
+        # Evidence, and the share of the posterior below each split value
         name, path = item.split("=", 1)
         sources[name] = target.theta_to_u(load_posterior(Path(path), target.names))
 
@@ -279,6 +276,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     theta_q = target.u_to_theta(u_q)
     report["splits"] = {}
     for item in args.split:
+        # Print the results
         name, value = item.split("=", 1)
         report["splits"][item] = weighted_fraction(theta_q[:, target.names.index(name)], float(value), log_w)
 
@@ -291,6 +289,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         print(f"[evidence] {name}: bridge logZ {entry['bridge_logZ']:.3f}, {entry['n_unique']} unique draws")
         if "harmonic" in entry:
             print(f"[evidence] {name}: harmonic logZ {entry['harmonic']['logZ']:.3f} ± {entry['harmonic']['logZ_err']:.3f}")
+    # Save the report
     for item, entry in report["splits"].items():
         print(f"[evidence] fraction below {item}: {entry['fraction_below']:.3f} ± {entry['err']:.3f}")
 

@@ -1,7 +1,4 @@
-"""
-help_io.py
-==========
-"""
+"""Write the retrieval output: posterior, evidence and observed data."""
 
 from __future__ import annotations
 from pathlib import Path
@@ -10,7 +7,6 @@ import numpy as np
 import arviz as az
 import json
 
-# --------- internal: normalise shapes to (chains, draws) ----------
 
 __all__ = [
     "to_inferencedata",
@@ -20,8 +16,7 @@ __all__ = [
 
 
 def run_output_dir(config_path) -> Path:
-    """Output folder of a run: retrieval_config.yaml writes next to itself,
-    retrieval_<name>.yaml to <config dir>/<name>/ (several configs per setup folder)."""
+    """Output folder: next to retrieval_config.yaml, or <name>/ for retrieval_<name>.yaml."""
     config_path = Path(config_path).resolve()
     stem = config_path.stem
     if stem == "retrieval_config":
@@ -40,11 +35,9 @@ def _to_chains_draws(arr: np.ndarray) -> np.ndarray:
 
 
 def _is_fixed(p) -> bool:
-    # Fixed ≡ dist='delta' ('fixed' is deprecated in YAML configuration)
+    # dist: delta, or the old fixed: true
     return str(getattr(p, "dist", "")).lower() == "delta" or bool(getattr(p, "fixed", False))
 
-
-# --------- main: build InferenceData from samples_dict ---------
 
 def to_inferencedata(
     samples_dict: Dict[str, np.ndarray],
@@ -52,28 +45,23 @@ def to_inferencedata(
     include_fixed: bool = False,
     sample_stats: Dict[str, np.ndarray] | None = None,
 ) -> az.InferenceData:
-    """
-    Convert {param: array} mapping into ArviZ InferenceData.
+    """Convert samples to ArviZ InferenceData.
 
     Parameters
     ----------
     samples_dict : dict
-        Mapping name -> samples. Each value can be shaped (draws,) or (chains, draws).
-        Sampler output after JAX → NumPy conversion.
-    cfg : SimpleNamespace
-        Parsed YAML configuration. Expects `cfg.params` as a list of parameter objects
-        with at least attributes: `name`, `dist`, and optionally `init` / `value`.
-    include_fixed : bool, default False
-        If True, include delta/fixed parameters in the posterior group.
-        If False, skip them.
+        Samples of each parameter, (draws,) or (chains, draws).
+    cfg : namespace
+        Config with params.
+    include_fixed : bool
+        Include the delta parameters.
     sample_stats : dict, optional
-        Per-sample statistics (e.g. ``log_likelihood``), each shaped like the
-        posterior samples, written to the ``sample_stats`` group.
+        Values of each sample (e.g. ``log_likelihood``), same shape as the samples.
 
     Returns
     -------
     az.InferenceData
-        ArviZ InferenceData with a `posterior` group.
+        Posterior, and sample_stats if given.
     """
     posterior: Dict[str, np.ndarray] = {}
 
@@ -84,17 +72,17 @@ def to_inferencedata(
     for p in params_cfg:
         name = p.name
         if name not in samples_dict:
-            # If we want fixed params and they are not in samples_dict, fabricate them
+            # Fixed parameters may not be in the samples
             if include_fixed and _is_fixed(p):
                 val = getattr(p, "value", getattr(p, "init", None))
                 if val is not None:
-                    # minimal (1,1); ArviZ will handle broadcasting as needed
+
                     posterior[name] = np.asarray([[float(val)]], dtype=float)
             continue
 
+        # Samples as (chain, draw)
         arr = _to_chains_draws(np.asarray(samples_dict[name], dtype=float))
         if (not include_fixed) and _is_fixed(p):
-            # skip fixed/delta if requested
             continue
 
         posterior[name] = arr
@@ -102,6 +90,7 @@ def to_inferencedata(
     if not posterior:
         raise ValueError("No variables to export in posterior group.")
 
+    # Posterior and statistics of each sample
     groups = {"posterior": posterior}
     if sample_stats:
         shape = next(iter(posterior.values())).shape
@@ -114,16 +103,14 @@ def to_inferencedata(
         groups["sample_stats"] = stats
     idata = az.from_dict(groups)
 
-    # attach minimal attrs for chain/draw counts
+    # Number of chains and draws
     c, d = next(iter(posterior.values())).shape
     idata.attrs["chains"] = int(c)
     idata.attrs["draws"] = int(d)
 
-    # optional: store some config meta-info if present
-    # (customizable per implementation)
+    # Model name and sampler
     model_name = getattr(cfg, "model_name", None)
     if model_name is None:
-        # fall back to something from physics section if useful
         phys = getattr(cfg, "physics", None)
         if phys is not None:
             model_name = getattr(phys, "vert_stuct", "unknown_model")
@@ -132,7 +119,6 @@ def to_inferencedata(
 
     idata.attrs["model_name"] = model_name
 
-    # sampler engine can be stored if present
     sampling = getattr(cfg, "sampling", None)
     if sampling is not None:
         engine = getattr(sampling, "engine", None)
@@ -149,11 +135,8 @@ def save_inferencedata(
     make_summary_csv: bool = True,
     evidence: dict | None = None,
 ) -> Path:
-    """
-    Save an InferenceData object to NetCDF (and optionally summary CSV + evidence JSON).
-    """
-    # Attach evidence into attrs (if provided) *before* saving. NetCDF only takes
-    # numbers and strings, and a bad value here would lose a finished run.
+    """Write posterior.nc, and optionally arviz_summary.csv and evidence.json."""
+    # NetCDF attributes can only be numbers or strings
     if evidence is not None:
         for key, val in evidence.items():
             if val is None:
@@ -163,9 +146,11 @@ def save_inferencedata(
             except (TypeError, ValueError):
                 idata.attrs[key] = str(val)
 
+    # Save the posterior
     out_nc = outdir / f"{stem}.nc"
     idata.to_netcdf(out_nc)
 
+    # Summary table
     if make_summary_csv:
         summ = az.summary(
             idata,
@@ -176,7 +161,7 @@ def save_inferencedata(
         csv_path = outdir / "arviz_summary.csv"
         summ.to_csv(csv_path)
 
-    # Optional: also dump evidence to a small JSON for quick lookup
+    # Save the evidence
     if evidence is not None:
         evid_path = outdir / "evidence.json"
         with evid_path.open("w", encoding="utf-8") as f:
@@ -195,18 +180,10 @@ def save_observed_data_csv(
     offset_group: np.ndarray | None = None,
     stem: str = "observed_data",
 ) -> Path:
-    """
-    Save observed data as CSV with columns: lam,dlam,y,dy,response_mode,offset_group
-    Values are written with full float precision; NaNs are allowed.
-
-    Parameters
-    ----------
-    offset_group : np.ndarray | None
-        Optional instrument offset group labels for each data point.
-        If provided, adds 6th column to output CSV.
-    """
+    """Write the observed data to CSV: lam_um, dlam_um, depth, depth_sigma, response_mode and offset_group (if any)."""
     import csv
 
+    # Check the shapes
     lam  = np.asarray(lam)
     dlam = np.asarray(dlam)
     y    = np.asarray(y)
@@ -218,6 +195,7 @@ def save_observed_data_csv(
             f"{lam.shape}, {dlam.shape}, {y.shape}, {dy.shape}"
         )
 
+    # Response function of each bin
     if response_mode is not None:
         response_mode = np.asarray(response_mode)
         if response_mode.shape != lam.shape:
@@ -228,6 +206,7 @@ def save_observed_data_csv(
     else:
         response_mode = np.full(lam.shape, "", dtype=object)
 
+    # Offset group of each bin
     if offset_group is not None:
         offset_group = np.asarray(offset_group)
         if offset_group.shape != lam.shape:
@@ -235,13 +214,14 @@ def save_observed_data_csv(
                 "offset_group must match observed shapes; got "
                 f"{offset_group.shape} vs {lam.shape}"
             )
-        # Only include offset_group column if it has meaningful values (not all __no_offset__)
+        # Skip the column if no point has an offset group
         unique_groups = np.unique(offset_group)
         include_offset = not (len(unique_groups) == 1 and unique_groups[0] == "__no_offset__")
     else:
         offset_group = np.full(lam.shape, "", dtype=object)
         include_offset = False
 
+    # Write the file
     out = outdir / f"{stem}.csv"
     with out.open("w", newline="") as f:
         w = csv.writer(f)

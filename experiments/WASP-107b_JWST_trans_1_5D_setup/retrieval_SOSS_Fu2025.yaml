@@ -1,6 +1,5 @@
-# WASP-107b morning/evening (1.5D) limb retrieval: JWST NIRISS SOSS, Fu et al. 2025 (ApJL).
-# Setup 'SOSS_Fu2025', 16 free parameters, 33 + 33 data points.
-# Offsets [ppm] are added to the data of their group; groups fixed to 0 are the reference.
+# WASP-107b evening and morning limb spectra, JWST NIRISS SOSS, 1.5D. Data from Fu et al. (2025)
+# Offsets [ppm] are added to the data of their group
 
 data:
   obs: None
@@ -45,7 +44,7 @@ opac:
   cloud: None
 
 params:
-  # transit_1_5d: every name ends in _joint, _east (evening) or _west (morning).
+  # Parameter names end in _joint, _east (evening) or _west (morning)
   - { name: R_s_joint, dist: delta, value: 0.67, transform: identity, init: 0.67 }
   - { name: p_bot_joint, dist: delta, value: 100.0, transform: identity, init: 100.0 }
   - { name: p_top_joint, dist: delta, value: 1e-08, transform: identity, init: 1e-08 }
@@ -71,10 +70,10 @@ params:
 sampling:
   engine: nautilus
   nautilus:
-    filepath: nautilus_checkpoint.hdf5   # checkpoint in this run folder
-    resume: true            # continue from the checkpoint if one exists (resubmit after the 24 h limit)
+    filepath: nautilus_checkpoint.hdf5
+    resume: true  # continue from the checkpoint
     n_live: 1000
-    f_live: 0.0952        # = dynesty dlogz 0.1 (1 - exp(-0.1))
+    f_live: 0.0952
     n_shell: 1
     n_eff: 10000
     discard_exploration: false
@@ -83,7 +82,7 @@ sampling:
     seed: 42
 
 runtime:
-  platform: cpu                 # cpu | cuda | rocm (GPU: pixi run -e cuda / -e rocm)
+  platform: cpu  # cpu | cuda | rocm
   rocm_visible_devices: "0"
   preallocate: false
   mem_fraction: 1.0

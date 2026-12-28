@@ -1,27 +1,7 @@
-"""
-RT_alb_solvers.py
-=================
+"""Reflected light (albedo) solvers, not implemented yet.
 
-Reflected-light (albedo) radiative transfer solvers, to be selected with
-``physics.alb_scheme`` (planned). Mirrors ``RT_em_solvers``: every solver takes
-bottom-first layer optical properties and returns the reflected flux at the top of
-the atmosphere for a given illumination geometry.
-
-Planned solvers (stubs for now):
-
-- ``toon89``: Toon et al. (1989) two-stream solution for the shortwave (delta-Eddington /
-  hemispheric-mean closures), as in Exo-FMS sw_Toon89.
-- ``adding``: multi-stream doubling-adding method (e.g. Exo-FMS sw_adding / DISORT-like),
-  for accurate multiple scattering.
-
-Common signature (to be confirmed when implemented)::
-
-    solver(dtau_layers, ssa, g_phase, mu0, surface_albedo) -> (reflected_flux, layer_contrib)
-
-with ``dtau_layers``, ``ssa`` and ``g_phase`` of shape (nlay, nwl), bottom first, ``mu0`` the
-cosine of the stellar zenith angle, and the reflected flux normalised by the incident
-stellar flux (so a geometric albedo follows from the phase-angle integration).
-The entry points that call them are in ``RT_alb_core_os`` and ``RT_alb_core_ck``.
+Planned: ``toon89`` (two-stream, Toon et al. 1989) and ``adding`` (multi-stream doubling-adding).
+Inputs are layer properties (nlay, nwl), bottom first, output is the reflected flux relative to the incident flux.
 """
 
 from __future__ import annotations
