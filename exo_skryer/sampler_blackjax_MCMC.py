@@ -195,7 +195,10 @@ def _extract_params(cfg):
     for p in cfg.params:
         dist = str(getattr(p, "dist", "")).lower()
         if dist == "delta":
-            delta_dict[p.name] = float(getattr(p, "value", p.init))
+            value = getattr(p, "value", getattr(p, "init", None))
+            if value is None:
+                raise ValueError(f"delta param '{p.name}' needs 'value' or 'init'")
+            delta_dict[p.name] = float(value)
         elif is_sampled(p):
             sampled.append(p)
     return sampled, delta_dict

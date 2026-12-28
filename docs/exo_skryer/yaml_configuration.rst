@@ -605,7 +605,7 @@ A list with one entry per parameter:
      - ``identity`` or ``logit``, and ``log`` for NUTS with ``log_uniform``. Samplers that work on the unit cube do
        not use it
    * - ``init``
-     - starting value. Always give it, also for ``delta``
+     - starting value, not needed for ``delta``
    * - ``marginalise``
      - integrate ``c`` or an offset out of the likelihood, see below
 

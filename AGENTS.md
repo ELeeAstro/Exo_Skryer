@@ -214,7 +214,6 @@ Tell the user if their question depends on one of these.
 | Where | Problem |
 |---|---|
 | `mands` | slopes are per dex, so `a1` and `a2` are those of Madhusudhan & Seager (2009) divided by ln 10 |
-| `delta` parameters without `init` | the NUTS drivers stop with an error, also if `value` is given |
 | Priors | `log_uniform` is not available for `dynesty`, `pymultinest`, `ultranest`, `jaxns` and `blackjax_ns`. `beta` and `gamma` only for `blackjax_ns` |
 | `opac.ray: none`, `opac.cia: none` | lower case `none` stops with an error, use `null` or `None` |
 | `quench_approx` | the metallicity factor of the CO/CH4 and HCN timescales is fixed at 3, not `M_to_H`. Species without a timescale are not quenched, with no warning |
