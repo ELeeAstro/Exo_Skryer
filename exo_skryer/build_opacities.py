@@ -85,25 +85,19 @@ def _load_wavelength_file(path: Path) -> np.ndarray:
     with resolved.open("r", encoding="utf-8") as handle:
         first = handle.readline().strip()
 
-    # First line can be the number of wavelengths
-    try:
-        n_expected = int(first.split()[0])
-        has_header = True
-    except (ValueError, IndexError):
-        n_expected = None
-        has_header = False
+    # First line can be the number of wavelengths, a single integer
+    n_expected = int(first) if first.isdigit() else None
 
-    arr = np.loadtxt(resolved, comments="#", skiprows=1 if has_header else 0)
+    arr = np.loadtxt(resolved, comments="#", skiprows=0 if n_expected is None else 1, ndmin=2)
 
-    if arr.ndim == 1:
-        # One column
-        lam = np.asarray(arr, dtype=float)
-    else:
-        # Several columns: wavelength is the second
-        lam = np.asarray(arr[:, 1], dtype=float)
+    # One column, or the second of several
+    lam = np.asarray(arr[:, 0 if arr.shape[1] == 1 else 1], dtype=float)
 
     if n_expected is not None and lam.shape[0] != n_expected:
-        print(f"[warn] wavelength file {resolved} header says N={n_expected} but read {lam.shape[0]} rows.")
+        raise ValueError(
+            f"Wavelength file {resolved}: the first line gives {n_expected} wavelengths, but {lam.shape[0]} follow. "
+            "If the first line is a wavelength, write it with a decimal point."
+        )
 
     return lam
 
