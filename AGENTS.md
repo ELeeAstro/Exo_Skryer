@@ -223,7 +223,6 @@ Tell the user if their question depends on one of these.
 | `direct_nk` | single particle size only |
 | `eaa` | gradients are not finite for `ssa` = 1, hence the limit of 0.99 |
 | `dynesty` with `dynamic: true` | `maxiter` and `maxcall` are not used |
-| `blackjax_ns` | the default `dlogz_stop` of 0 runs far too long, set it |
 | `adding_doubling` | uses a deprecated JAX function (`jax.experimental.shard_map`) |
 | Refraction, reflected light | not connected to the forward model |
 | Emission in float32 | not tested on a GPU or in a retrieval |

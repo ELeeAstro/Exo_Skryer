@@ -726,7 +726,7 @@ Batches
   per parameter if not given.
 
 ``blackjax_ns``
-  Set ``dlogz_stop``, e.g. 0.1. The default of 0 runs far too long.
+  The run stops when :math:`\ln(1 + Z_{\rm live}/Z)` is below ``dlogz_stop``, 0.1 by default. It must be positive.
 
 ``blackjax_smc``
   ``target_ess`` is a multiple of ``num_particles``. The error of the evidence is a lower limit, repeat the run with

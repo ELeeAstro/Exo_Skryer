@@ -144,7 +144,7 @@ sampling:
     num_inner_steps: 50
     num_delete: 75
     batch_size: 32  # particles evaluated together, 0 is all of them
-    dlogz_stop: 0
+    dlogz_stop: 0.1
     seed: 42
 
   # Dynesty

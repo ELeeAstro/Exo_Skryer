@@ -192,7 +192,7 @@ sampling:
     num_inner_steps: 51
     num_delete: 88
     batch_size: 32  # particles evaluated together, 0 is all of them
-    dlogz_stop: -2
+    dlogz_stop: 0.1
     seed: 42
     posterior_samples: 10000
 

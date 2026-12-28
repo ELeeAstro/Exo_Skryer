@@ -164,7 +164,10 @@ def run_nested_blackjax(cfg, obs: dict, fm, exp_dir: Path) -> Tuple[Dict[str, np
     num_inner_steps = int(getattr(ns_cfg, "num_inner_steps", 20))
     num_delete = int(getattr(ns_cfg, "num_delete", max(1, num_live // 2)))
     seed = int(getattr(ns_cfg, "seed", 0))
-    dlogz_stop = float(getattr(ns_cfg, "dlogz_stop", 0.0))
+    # Stop when log(1 + Z_live / Z) is below this
+    dlogz_stop = float(getattr(ns_cfg, "dlogz_stop", 0.1))
+    if not dlogz_stop > 0.0:
+        raise ValueError(f"sampling.blackjax_ns.dlogz_stop must be positive, got {dlogz_stop}.")
     jit_enable = bool(getattr(ns_cfg, "jit", True))
     # Particles evaluated together, 0 is all of them
     batch_size = int(getattr(ns_cfg, "batch_size", 32))
