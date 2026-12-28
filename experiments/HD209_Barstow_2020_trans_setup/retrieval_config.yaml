@@ -188,7 +188,6 @@ easychem_jax:
     max_steps: 64
     tol: 1.0e-11
     throw: false
-    prefer_chord: true
 
 # FastChem grid
 fastchem_grid_jax:

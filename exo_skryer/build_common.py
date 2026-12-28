@@ -286,8 +286,17 @@ def select_model(cfg, geometry: str = "1d") -> ModelSpec:
         schemes={k: str(v).strip().lower() for k, v in schemes.items()},
         cache={kind: k.cache for kind, k in kernels.items() if k.cache},
         condensate=_parse_condensate(phys),
-        cond_width=float(getattr(phys, "cond_width", None) or 20.0),
+        cond_width=_parse_cond_width(phys),
     )
+
+
+def _parse_cond_width(phys) -> float:
+    """Width of the stability transition [K]."""
+    width = getattr(phys, "cond_width", None)
+    width = 20.0 if width in (None, "None", "none") else float(width)
+    if not width > 0.0:
+        raise ValueError(f"physics.cond_width must be positive, got {width}.")
+    return width
 
 
 def _parse_condensate(phys) -> Optional[str]:

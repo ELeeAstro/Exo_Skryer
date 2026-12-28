@@ -213,10 +213,8 @@ def init_session_state():
         'easychem_max_steps': 64,
         'easychem_tol': 1.0e-11,
         'easychem_throw': False,
-        'easychem_relax_limit': 0.75,
         'easychem_p0_bar': 1.0,
         'easychem_e_ref': 'H',
-        'easychem_prefer_chord': False,
         'fastchem_grid_solver_mode': 'vmap',
         'fastchem_grid_bounds_mode': 'clip',
         'atmodeller_solver_multistart': 10,
@@ -460,8 +458,6 @@ def build_config() -> dict:
                 'max_steps': int(st.session_state.get('easychem_max_steps', 64)),
                 'tol': float(st.session_state.get('easychem_tol', 1.0e-11)),
                 'throw': bool(st.session_state.get('easychem_throw', False)),
-                'relax_limit': float(st.session_state.get('easychem_relax_limit', 0.75)),
-                'prefer_chord': bool(st.session_state.get('easychem_prefer_chord', False)),
             },
             'p0_bar': float(st.session_state.get('easychem_p0_bar', 1.0)),
             'e_ref': st.session_state.get('easychem_e_ref', 'H'),
@@ -982,11 +978,9 @@ def render_chemistry_backend_section():
             st.number_input("Max steps", min_value=1, value=64, key="easychem_max_steps")
         with col2:
             st.number_input("Tolerance", value=1.0e-11, format="%.3e", key="easychem_tol")
-            st.number_input("Relax limit", min_value=0.0, max_value=1.0, value=0.75, key="easychem_relax_limit")
         with col3:
             st.checkbox("Throw on solver failure", key="easychem_throw",
                         help="Off: a failed layer rejects that point. On: stop the run (useful for debugging).")
-            st.checkbox("Prefer chord fallback", key="easychem_prefer_chord")
             st.number_input("P0 [bar]", min_value=0.0, value=1.0, key="easychem_p0_bar")
             st.text_input("Reference element", key="easychem_e_ref")
 

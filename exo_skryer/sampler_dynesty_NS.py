@@ -253,7 +253,12 @@ def run_nested_dynesty(
             update_interval=update_interval,
             rstate=rstate,
         )
-        sampler.run_nested(dlogz_init=dlogz, print_progress=print_progress)
+        sampler.run_nested(
+            dlogz_init=dlogz,
+            maxiter=maxiter,
+            maxcall=maxcall,
+            print_progress=print_progress,
+        )
     else:
         sampler = NestedSampler(
             loglike_fn,

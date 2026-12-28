@@ -17,7 +17,6 @@ EPS = 1e-300
 TRACE_FLOOR_FRAC = 1e-4
 MAX_STEPS_DEFAULT = 128
 TOL_DEFAULT = 5e-6
-RELAX_LIMIT_DEFAULT = 0.75
 SIZE_LIMIT = 18.420681
 PI_TOL = 1e-3
 ABUND_TOL = 1e-10
@@ -315,10 +314,8 @@ def _compute_lambda(
     n_spec: jnp.ndarray,
     n: jnp.ndarray,
     inp: EasyChemShortInputs,
-    relax_limit: float,
 ) -> jnp.ndarray:
     """Largest safe step."""
-    del relax_limit
     log_ratio = jnp.log(jnp.maximum(n_spec / jnp.maximum(n, EPS), EPS))
     dlogn = solution_vector[inp.n_elements]
 
@@ -403,7 +400,6 @@ def solve_one_TP(
     *,
     max_steps: int = MAX_STEPS_DEFAULT,
     tol: float = TOL_DEFAULT,
-    relax_limit: float = RELAX_LIMIT_DEFAULT,
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Equilibrium of one layer."""
     # Starting composition
@@ -434,7 +430,7 @@ def solve_one_TP(
                 """Update the composition."""
                 # Limited step in log space
                 delta_gas = _delta_log_n_gas(solution, mu_over_rt, A_species, inp)
-                lam = _compute_lambda(solution, delta_gas, n_spec, n, inp, relax_limit)
+                lam = _compute_lambda(solution, delta_gas, n_spec, n, inp)
                 n_spec_new = jnp.maximum(n_spec * jnp.exp(lam * delta_gas), EPS)
                 log_ns_new = jnp.log(n_spec_new)
                 pi_new = solution[: inp.n_elements]
@@ -474,7 +470,6 @@ def solve_profile_scan(
     state_init: tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray] | None = None,
     max_steps: int = MAX_STEPS_DEFAULT,
     tol: float = TOL_DEFAULT,
-    relax_limit: float = RELAX_LIMIT_DEFAULT,
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Equilibrium of all layers, each starting from the one before."""
     if state_init is None:
@@ -490,7 +485,6 @@ def solve_profile_scan(
             state_prev,
             max_steps=max_steps,
             tol=tol,
-            relax_limit=relax_limit,
         )
         # Solution is the start of the next layer
         ne = inp.n_elements
@@ -514,10 +508,9 @@ def solve_profile_vmap(
     *,
     max_steps: int = MAX_STEPS_DEFAULT,
     tol: float = TOL_DEFAULT,
-    relax_limit: float = RELAX_LIMIT_DEFAULT,
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     def solve_single(T, P):
         state0 = initial_guess_from_budgets(inp)
-        return solve_one_TP(T, P, inp, state0, max_steps=max_steps, tol=tol, relax_limit=relax_limit)
+        return solve_one_TP(T, P, inp, state0, max_steps=max_steps, tol=tol)
 
     return jax.vmap(solve_single)(T_profile, P_profile)

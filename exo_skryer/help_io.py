@@ -113,7 +113,7 @@ def to_inferencedata(
     if model_name is None:
         phys = getattr(cfg, "physics", None)
         if phys is not None:
-            model_name = getattr(phys, "vert_stuct", "unknown_model")
+            model_name = getattr(phys, "vert_Tp", "unknown_model")
         else:
             model_name = "unknown_model"
 

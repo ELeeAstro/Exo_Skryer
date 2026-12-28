@@ -251,16 +251,16 @@ def build_opacities(cfg, obs, exp_dir: Optional[Path] = None):
             load_line_registry(cfg, obs, lam_master=lam_master_cut, base_dir=exp_dir)
 
     # CIA and Rayleigh opacity
-    if opac_cfg is not None and getattr(opac_cfg, "cia", None) not in (None, "None"):
+    if opac_cfg is not None and getattr(opac_cfg, "cia", None) not in (None, "None", "none"):
         load_cia_registry(cfg, obs, lam_master=lam_master_cut, base_dir=exp_dir)
-    if opac_cfg is not None and getattr(opac_cfg, "ray", None) not in (None, "None"):
+    if opac_cfg is not None and getattr(opac_cfg, "ray", None) not in (None, "None", "none"):
         load_ray_registry(cfg, obs, lam_master=lam_master_cut)
     # H- opacity
     load_special_registry(cfg, obs, lam_master=lam_master_cut, base_dir=exp_dir)
 
     # Refractive index or optics grid of the cloud
     cloud_cfg = getattr(opac_cfg, "cloud", None) if opac_cfg is not None else None
-    if cloud_cfg not in (None, "None"):
+    if cloud_cfg not in (None, "None", "none"):
         entry = cloud_cfg[0] if isinstance(cloud_cfg, list) else cloud_cfg
         path = getattr(entry, "path", None)
         if path is not None:

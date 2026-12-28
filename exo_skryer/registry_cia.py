@@ -275,9 +275,9 @@ def load_cia_registry(cfg, obs, lam_master: Optional[np.ndarray] = None, base_di
     for index, spec in enumerate(cfg.opac.cia):
         name = getattr(spec, "species", spec)
         if name == "H-":
-            print("[warn] cfg.opac.cia includes 'H-': this is no longer treated as a CIA table.")
-            print("[warn] Enable H- continuum under cfg.opac.special instead (bf/ff handled as special opacity).")
-            continue
+            raise ValueError(
+                "opac.cia: H- is not a CIA table. Use an entry in opac.special: - {species: H-, bf: true, ff: false}"
+            )
 
         # Path relative to the YAML file
         cia_path = Path(spec.path).expanduser()

@@ -25,6 +25,7 @@ __all__ = [
     "Guillot",
     "Modified_Guillot",
     "MandS",
+    "Line",
     "picket_fence",
 ]
 

@@ -78,49 +78,24 @@ def _clear_cache() -> None:
     hminus_ff_log10_sigma_table.cache_clear()
 
 
-def _special_hminus_flags(cfg) -> Tuple[bool, bool, bool]:
-    """Flags (enabled, bf, ff) from opac.special, or from H- listed in opac.cia (bound-free only)."""
-    enabled = False
-    bf = True
-    ff = False
+def hminus_flags(cfg) -> Tuple[bool, bool]:
+    """Flags (bound-free, free-free) of the H- entry in opac.special, both False without it."""
+    special_cfg = getattr(getattr(cfg, "opac", None), "special", None)
+    if special_cfg in (None, "None", "none", False):
+        return False, False
 
-    # H- listed in opac.special
-    opac_cfg = getattr(cfg, "opac", None)
-    special_cfg = getattr(opac_cfg, "special", None) if opac_cfg is not None else None
-    if special_cfg not in (None, "None", "none", False):
-        enabled = True
-        source = "opac.special"
-        if not isinstance(special_cfg, bool):
-            try:
-                iterator = iter(special_cfg)
-            except TypeError:
-                iterator = iter((special_cfg,))
-            for item in iterator:
-                name = getattr(item, "species", item)
-                if str(name).strip() != "H-":
-                    continue
-                bf = bool(getattr(item, "bf", bf))
-                ff = bool(getattr(item, "ff", ff))
-                enabled = True
-                break
-        return enabled, bf, ff
-
-    # H- listed in opac.cia
-    cia_cfg = getattr(opac_cfg, "cia", None) if opac_cfg is not None else None
-    if cia_cfg not in (None, "None", "none", False):
-        try:
-            iterator = iter(cia_cfg)
-        except TypeError:
-            iterator = iter((cia_cfg,))
-        for item in iterator:
-            name = getattr(item, "species", item)
-            if str(name).strip() == "H-":
-                enabled = True
-                bf = True
-                ff = bool(getattr(item, "ff", ff))
-                break
-
-    return enabled, bf, ff
+    # H- is the only special opacity
+    bf = ff = False
+    for item in special_cfg if isinstance(special_cfg, (list, tuple)) else (special_cfg,):
+        name = str(getattr(item, "species", item)).strip()
+        if name != "H-":
+            raise ValueError(
+                f"opac.special: unknown entry {name!r}. H- is the only special opacity, and needs its own entry: "
+                "- {species: H-, bf: true, ff: false}"
+            )
+        bf = bool(getattr(item, "bf", True))
+        ff = bool(getattr(item, "ff", False))
+    return bf, ff
 
 
 def _build_hminus_temperature_grid() -> np.ndarray:
@@ -236,8 +211,8 @@ def load_special_registry(cfg, obs, lam_master: Optional[np.ndarray] = None, bas
     del obs, base_dir
 
     # Not used
-    enabled, bf_on, ff_on = _special_hminus_flags(cfg)
-    if not enabled:
+    bf_on, ff_on = hminus_flags(cfg)
+    if not (bf_on or ff_on):
         print("[special] No special opacity sources enabled; registry cleared.")
         reset_registry()
         return

@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Iterable, Any
 
 from .limb_asymmetry import is_internal_parameter_name, split_limb_tag
+from .registry_special import hminus_flags
 
 __all__ = [
     'infer_trace_species',
@@ -55,10 +56,6 @@ def _reuse_cache(name: str, loaded: bool, key: Any) -> bool:
     if loaded:
         print(f"[info] {name} cache loaded with other settings: reloading")
     return False
-
-def _grid_available(path: Path) -> bool:
-    """True if the grid file, or its .zarr.zip version, exists."""
-    return path.exists() or (path.suffix == ".npz" and path.with_name(path.name[:-4] + ".zarr.zip").exists())
 
 def _extract_species_list(block) -> list[str]:
     if not block:
@@ -129,49 +126,9 @@ def infer_trace_species(
 
     # H- opacity
     if special_opac_scheme_str.lower() not in ("none", "off", "false", "0"):
-        opac_cfg = getattr(cfg, "opac", None)
-        special_cfg = getattr(opac_cfg, "special", None) if opac_cfg is not None else None
-
-        hm_enabled = False
-        hm_bf = True
-        hm_ff = False
-
-        # H- in opac.special
-        if special_cfg not in (None, "None", "none", False):
-            hm_enabled = True
-            if not isinstance(special_cfg, bool):
-                try:
-                    iterator = iter(special_cfg)
-                except TypeError:
-                    iterator = iter((special_cfg,))
-                for item in iterator:
-                    name = getattr(item, "species", item)
-                    if str(name).strip() != "H-":
-                        continue
-                    hm_bf = bool(getattr(item, "bf", hm_bf))
-                    hm_ff = bool(getattr(item, "ff", hm_ff))
-                    hm_enabled = True
-                    break
-
-        # H- in opac.cia, bound-free only unless ff is set
-        if not hm_enabled:
-            cia_cfg = getattr(opac_cfg, "cia", None) if opac_cfg is not None else None
-            if cia_cfg not in (None, "None", "none", False):
-                try:
-                    iterator = iter(cia_cfg)
-                except TypeError:
-                    iterator = iter((cia_cfg,))
-                for item in iterator:
-                    name = getattr(item, "species", item)
-                    if str(name).strip() != "H-":
-                        continue
-                    hm_enabled = True
-                    hm_bf = True
-                    hm_ff = bool(getattr(item, "ff", hm_ff))
-                    break
-
+        need_bf, _need_ff = hminus_flags(cfg)
         # Species for bound-free
-        if hm_enabled and hm_bf:
+        if need_bf:
             _append_unique(required, "H-")
         # Electrons and H for free-free have their own parameters
 
@@ -219,27 +176,11 @@ def infer_active_opacity_species(cfg) -> tuple[str, ...]:
     # H- opacity
     special_mode = str(getattr(getattr(cfg, "physics", None), "opac_special", "none")).lower()
     if special_mode not in ("none", "off", "false", "0"):
-        special_cfg = getattr(getattr(cfg, "opac", None), "special", None)
-        hm_enabled = False
-        hm_bf = True
-        hm_ff = False
-        if special_cfg not in (None, "None", "none", False):
-            try:
-                iterator = iter(special_cfg) if not isinstance(special_cfg, bool) else iter(())
-            except TypeError:
-                iterator = iter((special_cfg,))
-            for item in iterator:
-                spec = str(getattr(item, "species", item))
-                if spec != "H-":
-                    continue
-                hm_enabled = True
-                hm_bf = bool(getattr(item, "bf", hm_bf))
-                hm_ff = bool(getattr(item, "ff", hm_ff))
-                break
         # Species for bound-free and free-free
-        if hm_enabled and hm_bf:
+        need_bf, need_ff = hminus_flags(cfg)
+        if need_bf:
             add("H-")
-        if hm_enabled and hm_ff:
+        if need_ff:
             add("H")
             add("e-")
 
@@ -252,25 +193,7 @@ def _special_hminus_requirements(cfg) -> tuple[bool, bool]:
     if special_mode in ("none", "off", "false", "0"):
         return False, False
 
-    # First H- entry in opac.special
-    need_bf = False
-    need_ff = False
-    special_cfg = getattr(getattr(cfg, "opac", None), "special", None)
-    if special_cfg not in (None, "None", "none", False):
-        try:
-            iterator = iter(special_cfg) if not isinstance(special_cfg, bool) else iter(())
-        except TypeError:
-            iterator = iter((special_cfg,))
-        for item in iterator:
-            spec = str(getattr(item, "species", item))
-            if spec != "H-":
-                continue
-            need_bf = bool(getattr(item, "bf", True))
-            need_ff = bool(getattr(item, "ff", False))
-            return need_bf, need_ff
-
-    # Bound-free only if no H- entry is given
-    return True, False
+    return hminus_flags(cfg)
 
 
 def infer_log10_vmr_keys(trace_species: tuple[str, ...]) -> tuple[str, ...]:
@@ -437,19 +360,7 @@ def prepare_chemistry_kernel(cfg, chemistry_kernel, opacity_schemes: dict):
             break
     # H- free-free
     if not need_atomic_h:
-        special_cfg = getattr(opac_cfg, "special", None) if opac_cfg is not None else None
-        if special_cfg not in (None, "None", "none", False):
-            try:
-                iterator = iter(special_cfg) if not isinstance(special_cfg, bool) else iter(())
-            except TypeError:
-                iterator = iter((special_cfg,))
-            for item in iterator:
-                spec = getattr(item, "species", item)
-                if str(spec).strip() != "H-":
-                    continue
-                if bool(getattr(item, "ff", False)):
-                    need_atomic_h = True
-                break
+        _need_bf, need_atomic_h = hminus_flags(cfg)
 
     # Constant VMR schemes need the H/H2 parameter
     if need_atomic_h:
@@ -524,9 +435,12 @@ def init_fastchem_grid(cfg: Any, exp_dir: Path) -> None:
         get_fastchem_grid_cache_info,
     )
 
+    from .chem_fastchem_grid_jax import grid_co_convention, resolve_grid_path
+
     # Load again only if the settings changed
     fc_cfg = getattr(cfg, "fastchem_grid_jax", None)
-    key = (_freeze(fc_cfg), tuple(infer_active_opacity_species(cfg) or ()), str(exp_dir))
+    key = (_freeze(fc_cfg), tuple(infer_active_opacity_species(cfg) or ()), str(exp_dir),
+           str(getattr(getattr(cfg, "physics", None), "co_convention", None)), tuple(sorted(_cfg_param_base_names(cfg))))
     if _reuse_cache("FastChem-grid", is_fastchem_grid_cache_loaded(), key):
         return
 
@@ -539,7 +453,7 @@ def init_fastchem_grid(cfg: Any, exp_dir: Path) -> None:
     # Find the grid, relative to the YAML file or the working folder
     grid_path_raw = getattr(fc_cfg, "grid_path", None)
     if not grid_path_raw:
-        raise ValueError("fastchem_grid_jax.grid_path is required and must point to a 5D NPZ grid.")
+        raise ValueError("fastchem_grid_jax.grid_path is required and must point to a .zarr.zip grid.")
 
     grid_path_obj = Path(str(grid_path_raw))
     if grid_path_obj.is_absolute():
@@ -548,12 +462,11 @@ def init_fastchem_grid(cfg: Any, exp_dir: Path) -> None:
         base_dir = Path.cwd() if exp_dir is None else Path(exp_dir)
         candidate_exp = (base_dir / grid_path_obj).resolve()
         candidate_repo = (Path.cwd() / grid_path_obj).resolve()
-        if _grid_available(candidate_exp):
+        if candidate_exp.exists():
             grid_path = candidate_exp
         else:
             grid_path = candidate_repo
-    if not _grid_available(grid_path):
-        raise FileNotFoundError(f"FastChem grid file not found: {grid_path}")
+    grid_path = resolve_grid_path(grid_path)
 
     # Points outside the grid are limited to its edge
     bounds_cfg = getattr(fc_cfg, "bounds", None)
@@ -591,11 +504,10 @@ def init_fastchem_grid(cfg: Any, exp_dir: Path) -> None:
             items = map_cfg.items()
         else:
             items = vars(map_cfg).items()
-        for key, val in items:
-            species_map_override[str(key)] = str(val)
+        for species, grid_species in items:
+            species_map_override[str(species)] = str(grid_species)
 
     # C/O convention of the grid against the config
-    from .chem_fastchem_grid_jax import grid_co_convention
     grid_conv = grid_co_convention(grid_path)
     cfg_conv = getattr(getattr(cfg, "physics", None), "co_convention", None)
     if grid_conv is not None and cfg_conv is not None and str(cfg_conv).strip().lower() != grid_conv:
@@ -723,10 +635,13 @@ def init_element_potentials(cfg: Any, exp_dir: Path) -> None:
     solver_cfg = getattr(ep_cfg, "solver", None)
     solver_kwargs = {}
     if solver_cfg is not None:
-        for key in ("mode", "max_steps", "tol", "throw", "relax_limit", "prefer_chord"):
-            val = getattr(solver_cfg, key, None)
+        for option in ("mode", "max_steps", "tol", "throw"):
+            val = getattr(solver_cfg, option, None)
             if val is not None:
-                solver_kwargs[key] = val
+                solver_kwargs[option] = val
+        for option in ("relax_limit", "prefer_chord"):
+            if hasattr(solver_cfg, option):
+                print(f"[warn] easychem_jax.solver.{option} is no longer an option and is ignored.")
 
     # NASA-9 folder, relative to the YAML file
     data_cfg = getattr(cfg, "data", None)
@@ -759,8 +674,7 @@ def init_element_potentials(cfg: Any, exp_dir: Path) -> None:
         f"mode={solver_kwargs.get('mode', 'scan')}, "
         f"max_steps={solver_kwargs.get('max_steps', 64)}, "
         f"tol={solver_kwargs.get('tol', 1.0e-11)}, "
-        f"throw={solver_kwargs.get('throw', False)}, "
-        f"relax_limit={solver_kwargs.get('relax_limit', 0.75)}"
+        f"throw={solver_kwargs.get('throw', False)}"
     )
     # Load the thermochemical data
     load_element_potentials_cache(

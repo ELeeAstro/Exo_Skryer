@@ -252,58 +252,45 @@ def _make_interpolator(axes, values, interp: str):
 
 
 def resolve_grid_path(grid_path: str | Path) -> Path:
-    """Path of a FastChem grid. The .zarr.zip version next to a .npz is used if it exists."""
+    """Path of a FastChem grid, .zarr.zip or .zarr."""
     path = Path(grid_path).expanduser().resolve()
     if path.suffix == ".npz":
-        zpath = path.with_name(path.name[:-4] + ".zarr.zip")
-        if zpath.exists():
-            print(f"[FastChem] using {zpath.name} (zarr version of {path.name})")
-            return zpath
+        raise ValueError(f"FastChem grids in .npz are not supported, switch to the .zarr.zip version: {path}")
     if not path.exists():
         raise FileNotFoundError(f"FastChem grid file not found: {path}")
     return path
 
 
+def _open_group(path: Path):
+    """Open a .zarr.zip or .zarr grid."""
+    import zarr
+    from zarr.storage import ZipStore
+    return zarr.open_group(store=ZipStore(path, mode="r") if path.name.endswith(".zip") else str(path), mode="r")
+
+
 def _open_grid(path: Path):
-    """Array keys, and functions to read an array and the mixing ratios, for .npz or .zarr(.zip)."""
-    # zarr
-    if path.name.endswith(".zarr.zip") or path.suffix == ".zarr":
-        import zarr
-        from zarr.storage import ZipStore
-        group = zarr.open_group(store=ZipStore(path, mode="r") if path.name.endswith(".zip") else str(path), mode="r")
-        keys = set(group.array_keys())
+    """Array keys, and functions to read an array and the mixing ratios."""
+    group = _open_group(path)
+    keys = set(group.array_keys())
 
-        def get(key):
-            return group[key][:]
-
-        def get_vmr(key, indices):
-            if indices is None:
-                return group[key][:]
-            arr = group[key]
-            return arr.get_orthogonal_selection((slice(None),) * (arr.ndim - 1) + (list(indices),))
-        return keys, get, get_vmr
-
-    # npz
-    data = np.load(path, allow_pickle=False)
+    def get(key):
+        return group[key][:]
 
     def get_vmr(key, indices):
-        arr = data[key]
-        return arr if indices is None else arr[..., list(indices)]
-    return set(data.files), (lambda key: data[key]), get_vmr
+        if indices is None:
+            return group[key][:]
+        arr = group[key]
+        return arr.get_orthogonal_selection((slice(None),) * (arr.ndim - 1) + (list(indices),))
+    return keys, get, get_vmr
 
 
-def grid_co_convention(npz_path: "str | Path") -> "str | None":
+def grid_co_convention(grid_path: "str | Path") -> "str | None":
     """C/O convention of a grid, co_total (kind MH_COtot) or o_fixed, None for [C/H], [O/H] grids."""
-    path = resolve_grid_path(npz_path)
+    path = resolve_grid_path(grid_path)
     keys, _, _ = _open_grid(path)
     if all(k in keys for k in _REQUIRED_KEYS_LOG10_CH_OH):
         return None
-    kind = None
-    if path.name.endswith(".zarr.zip") or path.suffix == ".zarr":
-        import zarr
-        from zarr.storage import ZipStore
-        group = zarr.open_group(store=ZipStore(path, mode="r") if path.name.endswith(".zip") else str(path), mode="r")
-        kind = group.attrs.get("kind")
+    kind = _open_group(path).attrs.get("kind")
     return "co_total" if kind == "MH_COtot" else "o_fixed"
 
 
@@ -363,15 +350,15 @@ def _fill_failed_points(log10_vmr: np.ndarray, log10_mmw: np.ndarray, name: str)
           "from their nearest valid neighbour")
 
 
-def load_fastchem_grid(npz_path: str | Path, indices: list[int] | None = None,
+def load_fastchem_grid(grid_path: str | Path, indices: list[int] | None = None,
                        interp: str = "pchip") -> FastChemGridModel:
-    """Load a FastChem grid (.npz or .zarr.zip).
+    """Load a FastChem grid (.zarr.zip or .zarr).
 
     Layouts: (T, p, [M/H], C/O) or (T, p, [M/H], [C/H], [O/H]).
 
     Parameters
     ----------
-    npz_path : path
+    grid_path : path
         Grid file.
     indices : list of int, optional
         Species to load, all if None.
@@ -382,7 +369,7 @@ def load_fastchem_grid(npz_path: str | Path, indices: list[int] | None = None,
     if interp not in INTERP_METHODS:
         raise ValueError(f"FastChem grid interpolation must be one of {INTERP_METHODS}, got {interp!r}.")
     # Which kind of grid it is
-    path = resolve_grid_path(npz_path)
+    path = resolve_grid_path(grid_path)
     keys, get, get_vmr = _open_grid(path)
 
     has_ch_oh = all(k in keys for k in _REQUIRED_KEYS_LOG10_CH_OH)

@@ -214,19 +214,14 @@ Tell the user if their question depends on one of these.
 | Where | Problem |
 |---|---|
 | Priors | `log_uniform` is not available for `dynesty`, `pymultinest`, `ultranest`, `jaxns` and `blackjax_ns`. `beta` and `gamma` only for `blackjax_ns` |
-| `opac.ray: none`, `opac.cia: none` | lower case `none` stops with an error, use `null` or `None` |
-| `easychem_jax` | `relax_limit` and `prefer_chord` are read but not used |
-| FastChem grids | `.npz` grids have no record of their C/O convention and are taken as `o_fixed` |
 | CIA and H- | zero below the lowest temperature of the table, held at the edge above the highest |
 | H- bound-free | no stimulated emission |
 | Rayleigh scattering | no H2O |
 | `direct_nk` | single particle size only |
 | `eaa` | gradients are not finite for `ssa` = 1, hence the limit of 0.99 |
-| `dynesty` with `dynamic: true` | `maxiter` and `maxcall` are not used |
 | `adding_doubling` | uses a deprecated JAX function (`jax.experimental.shard_map`) |
 | Refraction, reflected light | not connected to the forward model |
 | Emission in float32 | not tested on a GPU or in a retrieval |
-| Chemistry caches | FastChem and easychem setup is repeated when a model is built again, as the cache key is overwritten. Speed only |
 | Web app | no 2D, 3D or `emission_1_5d`, no `file` or `optics_grid` schemes, no emission precision |
 
 None of these are decided: do not fix them as part of another change.

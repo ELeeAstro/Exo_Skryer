@@ -276,7 +276,6 @@ def load_element_potentials_cache(
         "max_steps": 64,
         "tol": 1.0e-11,
         "throw": False,
-        "relax_limit": 0.75,
     }
     _EP_SOLVER_CFG = {**solver_defaults, **(solver_kwargs or {})}
     _EP_SOLVER_CFG["mode"] = str(_EP_SOLVER_CFG.get("mode", "scan")).lower()
@@ -703,16 +702,15 @@ def CE_easychem_jax(
     max_steps = int(_EP_SOLVER_CFG.get("max_steps", 64))
     tol = float(_EP_SOLVER_CFG.get("tol", 1.0e-11))
     throw = bool(_EP_SOLVER_CFG.get("throw", False))
-    relax_limit = float(_EP_SOLVER_CFG.get("relax_limit", 0.75))
 
     # Solve all layers
     if mode == "vmap":
         _packed_prof, y_prof, _n_prof, result_prof = solve_profile_vmap(
-            T_lay, p_bar, inp, max_steps=max_steps, tol=tol, relax_limit=relax_limit
+            T_lay, p_bar, inp, max_steps=max_steps, tol=tol
         )
     else:
         _packed_prof, y_prof, _n_prof, result_prof = solve_profile_scan(
-            T_lay, p_bar, inp, state_init=None, max_steps=max_steps, tol=tol, relax_limit=relax_limit
+            T_lay, p_bar, inp, state_init=None, max_steps=max_steps, tol=tol
         )
 
     # NaN if a layer did not converge
