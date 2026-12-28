@@ -139,6 +139,8 @@ _FC_GRID_SPECIES_IDX: jnp.ndarray | None = None
 _FC_GRID_SOLVER_MODE: str = "vmap"
 _FC_GRID_UNMAPPED: tuple[str, ...] = ()
 _FC_QUENCH_SPECIES: tuple[str, ...] = ()
+# Species with a chemical timescale
+_QUENCH_TIMESCALE_SPECIES = ("CO", "CH4", "CO2", "NH3", "HCN")
 
 
 def load_fastchem_grid_cache(
@@ -208,6 +210,12 @@ def load_quench_approx_cache(
     global _FC_QUENCH_SPECIES
     if not quench_species:
         raise ValueError("quench_approx.quench_species must be a non-empty list.")
+    unknown = [sp for sp in quench_species if sp not in _QUENCH_TIMESCALE_SPECIES]
+    if unknown:
+        raise ValueError(
+            f"quench_approx has no chemical timescale for {unknown}. "
+            f"Available species: {list(_QUENCH_TIMESCALE_SPECIES)}."
+        )
     _FC_QUENCH_SPECIES = tuple(quench_species)
 
 
@@ -724,11 +732,12 @@ def CE_easychem_jax(
     vmr_arr = y_prof / jnp.maximum(y_sum, 1e-300)
     vmr_arr = jnp.where(failed[:, None], jnp.nan, vmr_arr)
     return {sp: vmr_arr[:, i] for i, sp in enumerate(_EP_SPECIES)}
-def _chemical_timescale(species: str, T_K: jnp.ndarray, p_bar: jnp.ndarray) -> jnp.ndarray:
-    """Chemical timescale [s] (Zahnle & Marley 2014), 0 for species that are not quenched."""
+
+
+def _chemical_timescale(species: str, T_K: jnp.ndarray, p_bar: jnp.ndarray, m: jnp.ndarray) -> jnp.ndarray:
+    """Chemical timescale [s] (Zahnle & Marley 2014), m is the metallicity relative to solar."""
+    # CO and CH4
     if species == "CO" or species == "CH4":
-        # m = metallicity relative to solar
-        m = 3.0
         tq1 = 1.5e-6 * (p_bar ** -1.0) * (m ** -0.7) * jnp.exp(42000.0 / T_K)
         tq2 = 40.0 * (p_bar ** -2.0) * jnp.exp(25000.0 / T_K)
         return 1.0 / (1.0 / tq1 + 1.0 / tq2)
@@ -739,14 +748,13 @@ def _chemical_timescale(species: str, T_K: jnp.ndarray, p_bar: jnp.ndarray) -> j
 
     # HCN
     if species == "HCN":
-        m = 3.0
         return 1.5e-4 * (p_bar ** -1.0) * (m ** -0.7) * jnp.exp(36000.0 / T_K)
 
     # CO2
     if species == "CO2":
         return 1.0e-10 * (p_bar ** -0.5) * jnp.exp(38000.0 / T_K)
 
-    return jnp.zeros_like(T_K)
+    raise ValueError(f"No chemical timescale for species '{species}'.")
 
 
 def _mixing_timescale(
@@ -816,6 +824,7 @@ def _co2_quench_special(
     p_lay_bar: jnp.ndarray,
     vmr: Dict[str, jnp.ndarray],
     tau_mix: jnp.ndarray,
+    m: jnp.ndarray,
 ) -> jnp.ndarray:
     """Quenched CO2 profile (Wogan et al. 2025).
 
@@ -832,12 +841,12 @@ def _co2_quench_special(
     )
 
     # CO quench point
-    tau_chem_co = _chemical_timescale("CO", T_lay, p_lay_bar)
+    tau_chem_co = _chemical_timescale("CO", T_lay, p_lay_bar, m)
     has_co_quench, s_co = _quench_position(tau_chem_co, tau_mix)
     s_co = jnp.where(has_co_quench, s_co, -1.0)
 
     # CO2 quench point
-    tau_chem_co2 = _chemical_timescale("CO2", T_lay, p_lay_bar)
+    tau_chem_co2 = _chemical_timescale("CO2", T_lay, p_lay_bar, m)
     has_co2_quench, s_co2 = _quench_position(tau_chem_co2, tau_mix)
 
     f_CO2_frozen = _log_interp_at(f_CO2_keq, s_co2)
@@ -889,6 +898,8 @@ def quench_approx(
     # Kzz from a profile file or the parameter
     Kzz = params["Kzz_lay"] if "Kzz_lay" in params else 10.0 ** params["log_10_Kzz"]
     g = 10.0 ** params["log_10_g"]
+    # Metallicity relative to solar
+    m = 10.0 ** params["M_to_H"]
     p_lay_bar = p_lay / bar
 
     # Chemical equilibrium
@@ -911,14 +922,14 @@ def quench_approx(
     vmr_out = {}
     for sp, vmr_prof in vmr_eq.items():
         if sp in _FC_QUENCH_SPECIES:
-            tau_chem = _chemical_timescale(sp, T_lay, p_lay_bar)
+            tau_chem = _chemical_timescale(sp, T_lay, p_lay_bar, m)
             vmr_out[sp] = _apply_quench_single(vmr_prof, tau_chem, tau_mix)
         else:
             vmr_out[sp] = vmr_prof
 
     # CO2 depends on the quenched CO
     if "CO2" in _FC_QUENCH_SPECIES and {"CO", "H2O", "H2", "CO2"}.issubset(vmr_out.keys()):
-        vmr_out["CO2"] = _co2_quench_special(T_lay, p_lay_bar, vmr_out, tau_mix)
+        vmr_out["CO2"] = _co2_quench_special(T_lay, p_lay_bar, vmr_out, tau_mix, m)
 
     # Mean molecular weight of the grid, corrected for the quenched species
     quenched = [sp for sp in _FC_QUENCH_SPECIES if sp in vmr_out]

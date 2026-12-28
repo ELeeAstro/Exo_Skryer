@@ -215,7 +215,6 @@ Tell the user if their question depends on one of these.
 |---|---|
 | Priors | `log_uniform` is not available for `dynesty`, `pymultinest`, `ultranest`, `jaxns` and `blackjax_ns`. `beta` and `gamma` only for `blackjax_ns` |
 | `opac.ray: none`, `opac.cia: none` | lower case `none` stops with an error, use `null` or `None` |
-| `quench_approx` | the metallicity factor of the CO/CH4 and HCN timescales is fixed at 3, not `M_to_H`. Species without a timescale are not quenched, with no warning |
 | `easychem_jax` | `relax_limit` and `prefer_chord` are read but not used |
 | FastChem grids | `.npz` grids have no record of their C/O convention and are taken as `o_fixed` |
 | CIA and H- | zero below the lowest temperature of the table, held at the edge above the highest |

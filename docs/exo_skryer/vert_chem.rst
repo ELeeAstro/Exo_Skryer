@@ -388,7 +388,8 @@ timescale is equal to the mixing timescale
    \tau_{\rm mix} = \frac{H^{2}}{K_{\rm zz}}
 
 The chemical timescales are from Zahnle & Marley (2014), for CO, CH\ :sub:`4`, CO\ :sub:`2`, NH\ :sub:`3` and HCN. Other
-species in the list are not quenched. The metallicity factor in the timescales is fixed, it does not follow ``M_to_H``.
+species in the list give an error. The timescales of CO, CH\ :sub:`4` and HCN scale with metallicity as
+:math:`m^{-0.7}`, with :math:`m = 10^{\rm [M/H]}` from ``M_to_H``.
 
 Above the quench point of CO, CO\ :sub:`2` follows the equilibrium with the quenched CO up to its own quench point
 (Wogan et al. 2025).
