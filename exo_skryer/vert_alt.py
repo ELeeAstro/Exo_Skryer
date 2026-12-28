@@ -57,7 +57,8 @@ def hypsometric_variable_g(
 
     dlnp = jnp.log(p_lev[:-1] / p_lev[1:])
 
-    # The step in 1/r of each layer is exact: 1/r_j = 1/R0 - sum_{i<j} dlnp_i / A_i, A_i = mu_i amu g_ref R0^2 / (kb T_i)
+    # The step in 1/r of each layer is exact: 1/r_j = 1/R0 - sum_{i<j} dlnp_i / A_i,
+    # A_i = mu_i amu g_ref R0^2 / (kb T_i)
     inv_A = (kb * T_lay) / (mu_lay * amu * g_ref * R0 * R0)              # (nlay,)
     seg = dlnp * inv_A  # step in 1/r of each layer
     C = jnp.concatenate([jnp.zeros((1,), dtype=seg.dtype), jnp.cumsum(seg)])   # (nlev,)

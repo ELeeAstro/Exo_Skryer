@@ -9,7 +9,10 @@ import functools
 from typing import Optional, Literal
 
 
-__all__ = ['positive_floor', 'safe_sqrt', 'pchip_1d', 'pchip_node_slopes', 'hermite_weights', 'interp_table_axis', 't_interp_scheme', 'cloud_interp_scheme', 'latin_hypercube', 'simpson', 'simpson_padded']
+__all__ = [
+    'positive_floor', 'safe_sqrt', 'pchip_1d', 'pchip_node_slopes', 'hermite_weights', 'interp_table_axis',
+    't_interp_scheme', 'cloud_interp_scheme', 'latin_hypercube', 'simpson', 'simpson_padded',
+]
 
 T_INTERP_SCHEMES = ("linear", "pchip")  # the index is stored in the state
 
@@ -30,7 +33,7 @@ def cloud_interp_scheme(state) -> str:
 
 
 def t_interp_scheme(state) -> str:
-    """Name of the temperature interpolation scheme. ``state`` holds an integer, as strings are not valid in a pytree."""
+    """Name of the temperature interpolation scheme, ``state`` holds an integer as pytrees cannot have strings."""
     return T_INTERP_SCHEMES[int(state.get("opac_T_interp", 0))]
 
 

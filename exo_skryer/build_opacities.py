@@ -133,7 +133,9 @@ def read_master_wl(cfg, obs, exp_dir: Optional[Path] = None) -> np.ndarray:
     # Otherwise the wavelengths of the data
     if master is None:
         if "wl" not in obs:
-            raise KeyError("Could not determine master wavelength grid: cfg.opac.wl_master not set and obs['wl'] missing.")
+            raise KeyError(
+                "Could not determine master wavelength grid: cfg.opac.wl_master not set and obs['wl'] missing."
+            )
         print("[master_wl] using obs['wl'] as master grid")
         master = np.asarray(obs["wl"], dtype=float)
 
@@ -203,7 +205,9 @@ def master_wavelength() -> np.ndarray:
 def master_wavelength_cut() -> np.ndarray:
     """Cut master wavelength grid [um], the model grid."""
     if _MASTER_WL_CUT is None:
-        raise RuntimeError("Cut master wavelength grid not initialised; call build_opacities() or init_cut_master_wl().")
+        raise RuntimeError(
+            "Cut master wavelength grid not initialised; call build_opacities() or init_cut_master_wl()."
+        )
     return _MASTER_WL_CUT
 
 

@@ -20,7 +20,9 @@ def zero_ray_opacity(state: Dict[str, jnp.ndarray], params: Dict[str, jnp.ndarra
     return jnp.zeros(shape)
 
 
-def compute_ray_opacity(state: Dict[str, jnp.ndarray], opac: Dict[str, jnp.ndarray], params: Dict[str, jnp.ndarray]) -> jnp.ndarray:
+def compute_ray_opacity(
+    state: Dict[str, jnp.ndarray], opac: Dict[str, jnp.ndarray], params: Dict[str, jnp.ndarray]
+) -> jnp.ndarray:
     """Rayleigh scattering mass opacity, summed over species.
 
     k_ray = sum_i vmr_i sigma_i n / rho

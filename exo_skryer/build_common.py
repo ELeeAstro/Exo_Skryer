@@ -331,9 +331,15 @@ def validate_model(cfg, spec: ModelSpec, opac_cache: Mapping[str, jnp.ndarray]) 
     names = _param_names(cfg)
     transit = spec.rt_scheme.startswith("transit")
     # f_cloud needs one column per sector
-    if transit and spec.geometry not in ("1d", "1_5d", "1_5d_map") and any(split_limb_tag(n)[0] == "f_cloud" for n in names):
-        raise ValueError(f"f_cloud (partial cloud cover) needs one column per sector (transit_1d / 1_5d / 1_5d_map), not "
-                         f"{spec.rt_scheme}: let the cloud vary through the column parameters (or physics.maps).")
+    if (
+        transit
+        and spec.geometry not in ("1d", "1_5d", "1_5d_map")
+        and any(split_limb_tag(n)[0] == "f_cloud" for n in names)
+    ):
+        raise ValueError(
+            f"f_cloud (partial cloud cover) needs one column per sector (transit_1d / 1_5d / 1_5d_map), not "
+            f"{spec.rt_scheme}: let the cloud vary through the column parameters (or physics.maps)."
+        )
     # strat_rcb parameters
     if spec.schemes.get("vert_Tp") == "strat_rcb":
         from .vert_Tp import STRAT_RCB_PARAMS
@@ -409,12 +415,16 @@ def validate_model(cfg, spec: ModelSpec, opac_cache: Mapping[str, jnp.ndarray]) 
             limb = {n for n in names if split_limb_tag(n)[1] in ("east", "west")}
             if limb:
                 if spec.geometry not in ("1_5d_map", "3d"):
-                    raise ValueError(f"_east / _west parameters {sorted(limb)} need transit_1_5d_map / transit_2d / transit_3d.")
+                    raise ValueError(
+                        f"_east / _west parameters {sorted(limb)} need transit_1_5d_map / transit_2d / transit_3d."
+                    )
                 for b in sorted({split_limb_tag(n)[0] for n in limb}):
                     if not {f"{b}_east", f"{b}_west"} <= set(names):
                         raise ValueError(f"Per-limb parameter {b}: give both {b}_east and {b}_west.")
                     if b.startswith(("delta_", "frac_")):
-                        raise ValueError(f"Per-limb parameters are absolute ({b}): give {b.split('_', 1)[1]}_east / _west.")
+                        raise ValueError(
+                            f"Per-limb parameters are absolute ({b}): give {b.split('_', 1)[1]}_east / _west."
+                        )
                     other = [n for n in names if n not in limb and split_limb_tag(n)[0] == b]
                     if other:
                         raise ValueError(f"{b} is given per limb (_east / _west) and also as {other}: use one.")
@@ -455,18 +465,28 @@ def validate_model(cfg, spec: ModelSpec, opac_cache: Mapping[str, jnp.ndarray]) 
                 if any(split_limb_tag(n)[0] == "f_cloud" for n in names) or "f_cloud" in maps:
                     raise ValueError("physics.T_field_cloud: cold sets the cloud cover: remove f_cloud.")
                 if "cloud" in maps and spec.geometry == "1_5d_map":
-                    raise ValueError("physics.T_field_cloud: cold and physics.maps.cloud both set the limb cloud: use one.")
+                    raise ValueError(
+                        "physics.T_field_cloud: cold and physics.maps.cloud both set the limb cloud: use one."
+                    )
                 if str(getattr(cfg.physics, "iceberg_cloud", False)).strip().lower() in ("true", "1", "yes", "on"):
                     raise ValueError("physics.T_field_cloud and physics.iceberg_cloud both place the cloud: use one.")
             elif "T_c" in field_names:
-                raise ValueError("T_c is the cold-trap temperature of physics.T_field_cloud: cold; set it or remove T_c.")
+                raise ValueError(
+                    "T_c is the cold-trap temperature of physics.T_field_cloud: cold; set it or remove T_c."
+                )
             # Parameters given as spherical harmonic fields
             from .shallow_water import sh_field_names
             for tgt, pre in sw.sh_fields:
-                if tgt.startswith("log_10_f_") or tgt.startswith("T_") or tgt in ("log_10_p_strat", "log_10_p_rcb", "kappa_ad"):
-                    raise ValueError(f"physics.sh_fields.{tgt}: in two_profile mode the T-p and chemistry come from the "
-                                     "mixed _day / _night profiles; only column parameters (cloud, f_cloud in transit_1_5d_map) can be "
-                                     "SH fields. Use T_field_mode: isothermal for chemistry fields.")
+                if (
+                    tgt.startswith("log_10_f_")
+                    or tgt.startswith("T_")
+                    or tgt in ("log_10_p_strat", "log_10_p_rcb", "kappa_ad")
+                ):
+                    raise ValueError(
+                        f"physics.sh_fields.{tgt}: in two_profile mode the T-p and chemistry come from the "
+                        "mixed _day / _night profiles; only column parameters (cloud, f_cloud in transit_1_5d_map) can "
+                        "be SH fields. Use T_field_mode: isothermal for chemistry fields."
+                    )
                 if tgt == "f_cloud" and spec.geometry != "1_5d_map":
                     raise ValueError("physics.sh_fields.f_cloud needs one column per sector (transit_1_5d_map).")
                 given = [n for n in names if split_limb_tag(n)[0] == tgt]
@@ -512,14 +532,18 @@ def validate_model(cfg, spec: ModelSpec, opac_cache: Mapping[str, jnp.ndarray]) 
                 if str(getattr(cfg.physics, "iceberg_cloud", False)).strip().lower() in ("true", "1", "yes", "on"):
                     raise ValueError("physics.T_field_cloud and physics.iceberg_cloud both place the cloud: use one.")
             elif "T_c" in names:
-                raise ValueError("T_c is the cold-trap temperature of physics.T_field_cloud: cold; set it or remove T_c.")
+                raise ValueError(
+                    "T_c is the cold-trap temperature of physics.T_field_cloud: cold; set it or remove T_c."
+                )
             # Parameters given as spherical harmonic fields
             from .shallow_water import sh_field_names
             for tgt, pre in sw.sh_fields:
                 if tgt == "f_cloud" and spec.geometry != "1_5d_map":
                     raise ValueError("physics.sh_fields.f_cloud needs one column per sector (transit_1_5d_map).")
                 if tgt in names:
-                    raise ValueError(f"physics.sh_fields sets {tgt} per column from its SH field: remove the {tgt} parameter.")
+                    raise ValueError(
+                        f"physics.sh_fields sets {tgt} per column from its SH field: remove the {tgt} parameter."
+                    )
                 if tgt == sw.target or (tgt == "f_cloud" and sw.cloud == "cold"):
                     raise ValueError(f"physics.sh_fields.{tgt} clashes with the T field / T_field_cloud.")
                 own = sh_field_names(pre)

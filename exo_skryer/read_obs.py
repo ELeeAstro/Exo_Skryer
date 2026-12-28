@@ -220,7 +220,11 @@ def _load_covariance(path_obj: Path) -> np.ndarray:
         from astropy.io import fits
         with fits.open(path_obj) as hdul:
             for hdu in hdul:
-                if hdu.data is not None and getattr(hdu.data, "ndim", 0) == 2 and hdu.data.shape[0] == hdu.data.shape[1]:
+                if (
+                    hdu.data is not None
+                    and getattr(hdu.data, "ndim", 0) == 2
+                    and hdu.data.shape[0] == hdu.data.shape[1]
+                ):
                     return np.asarray(hdu.data, dtype=np.float64)
         raise ValueError(f"[error] No square image extension in '{path_obj}'.")
     return np.loadtxt(path_obj, comments="#")

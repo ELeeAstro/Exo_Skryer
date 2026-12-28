@@ -219,7 +219,9 @@ def split_limb_parameter_dict(
         elif tag in per:
             per[tag][base] = value
         else:
-            raise ValueError(f"Parameter '{name}' is missing an explicit _joint/{'/'.join('_' + t for t in anchors)} tag.")
+            raise ValueError(
+                f"Parameter '{name}' is missing an explicit _joint/{'/'.join('_' + t for t in anchors)} tag."
+            )
 
     # Add the offsets, starting from the column with a value
     targets = {_offset_split(k)[1] for t in anchors for k in per[t] if _offset_split(k)[0] is not None}

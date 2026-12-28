@@ -600,7 +600,9 @@ def optics_grid_cloud(
     return k_ext, ssa, g
 
 
-def zero_cloud_opacity(state: Dict[str, jnp.ndarray], params: Dict[str, jnp.ndarray]) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+def zero_cloud_opacity(
+    state: Dict[str, jnp.ndarray], params: Dict[str, jnp.ndarray]
+) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Zero cloud opacity, ssa and g (nlay, nwl), when clouds are off."""
     del params
     shape = (state["nlay"], state["nwl"])
@@ -610,7 +612,9 @@ def zero_cloud_opacity(state: Dict[str, jnp.ndarray], params: Dict[str, jnp.ndar
     return k_cld, ssa, g
 
 
-def grey_const_cloud(state: Dict[str, jnp.ndarray], params: Dict[str, jnp.ndarray]) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+def grey_const_cloud(
+    state: Dict[str, jnp.ndarray], params: Dict[str, jnp.ndarray]
+) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Grey opacity in every layer, pure absorption.
 
     Parameters
@@ -629,7 +633,9 @@ def grey_const_cloud(state: Dict[str, jnp.ndarray], params: Dict[str, jnp.ndarra
     return k_cld, ssa, g
 
 
-def grey_profile_cloud(state: Dict[str, jnp.ndarray], params: Dict[str, jnp.ndarray]) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+def grey_profile_cloud(
+    state: Dict[str, jnp.ndarray], params: Dict[str, jnp.ndarray]
+) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Grey opacity inside the vertical cloud profile.
 
     Parameters
@@ -654,7 +660,9 @@ def grey_profile_cloud(state: Dict[str, jnp.ndarray], params: Dict[str, jnp.ndar
     return k_cld, ssa, g
 
 
-def grey_qc_cloud(state: Dict[str, jnp.ndarray], params: Dict[str, jnp.ndarray]) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+def grey_qc_cloud(
+    state: Dict[str, jnp.ndarray], params: Dict[str, jnp.ndarray]
+) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Grey opacity that follows the condensate profile, k_cld = 10^log_10_k_cld_grey q_c.
 
     The opacity and q_c are degenerate, so fix one of them.
@@ -677,7 +685,9 @@ def grey_qc_cloud(state: Dict[str, jnp.ndarray], params: Dict[str, jnp.ndarray])
     return k_cld, ssa, g
 
 
-def deck_and_powerlaw(state: Dict[str, jnp.ndarray], params: Dict[str, jnp.ndarray]) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+def deck_and_powerlaw(
+    state: Dict[str, jnp.ndarray], params: Dict[str, jnp.ndarray]
+) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Grey opacity plus a power law in wavelength in every layer, pure absorption.
 
     k = 10^log_10_k_cld_grey + 10^log_10_k_cld_Ray (wl / wl_ref_cld)^-alpha_cld [cm2 g-1]
@@ -738,7 +748,9 @@ def _poseidon_haze_deck(state: Dict[str, jnp.ndarray], params: Dict[str, jnp.nda
 PRT_WL_0 = 0.35  # petitRADTRANS power-law reference wavelength [um]
 
 
-def prt_deck_powerlaw(state: Dict[str, jnp.ndarray], params: Dict[str, jnp.ndarray]) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+def prt_deck_powerlaw(
+    state: Dict[str, jnp.ndarray], params: Dict[str, jnp.ndarray]
+) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """petitRADTRANS power law and opaque deck [cm2 g-1], pure extinction.
 
     Power law, every layer: k = 10^log_10_kappa_0 (wl / 0.35 um)^gamma_scat.

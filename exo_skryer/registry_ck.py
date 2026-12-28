@@ -105,7 +105,8 @@ def has_ck_data() -> bool:
 def _load_ck_h5(index: int, spec, path: str, obs: dict, use_full_grid: bool = False) -> CKRegistryEntry:
     """Read a petitRADTRANS k-table (.h5), cut to the observed bins.
 
-    Contents: p [bar], t [K], bin_centers [cm-1], kcoeff [cm2] (nP, nT, nwl, ng), ngauss, weights and samples (g-points).
+    Contents: p [bar], t [K], bin_centers [cm-1], kcoeff [cm2] (nP, nT, nwl, ng), ngauss, weights and samples
+    (g-points).
     """
 
     name = getattr(spec, "species", f"ck_{index}")
@@ -429,9 +430,13 @@ def _rectangularize_entries(entries: List[CKRegistryEntry]) -> Tuple[CKRegistryE
         current_temperatures, current_pressures, wavelength_count, current_g = xs.shape
 
         if wavelength_count != expected_wavelengths:
-            raise ValueError(f"Species {entry.name} has λ grid length {wavelength_count}, expected {expected_wavelengths}.")
+            raise ValueError(
+                f"Species {entry.name} has λ grid length {wavelength_count}, expected {expected_wavelengths}."
+            )
         if current_pressures != max_pressures:
-            raise ValueError(f"Species {entry.name} has nP={current_pressures}, expected {max_pressures} for common grid.")
+            raise ValueError(
+                f"Species {entry.name} has nP={current_pressures}, expected {max_pressures} for common grid."
+            )
 
         # Pad in temperature
         pad_temperatures = max_temperatures - current_temperatures
@@ -556,7 +561,10 @@ def load_ck_registry(cfg, obs, lam_master: Optional[np.ndarray] = None, base_dir
     g_points_mb = _CK_G_POINTS_CACHE.size * _CK_G_POINTS_CACHE.itemsize / 1024**2
     g_weights_mb = _CK_G_WEIGHTS_CACHE.size * _CK_G_WEIGHTS_CACHE.itemsize / 1024**2
     total_mb = sigma_mb + temp_mb + g_points_mb + g_weights_mb
-    print(f"[CK] Estimated device memory: {total_mb:.1f} MB (σ: {sigma_mb:.1f} MB, T: {temp_mb:.2f} MB, g: {g_points_mb:.2f} MB, w: {g_weights_mb:.2f} MB)")
+    print(
+        f"[CK] Estimated device memory: {total_mb:.1f} MB (σ: {sigma_mb:.1f} MB, T: {temp_mb:.2f} MB, "
+        f"g: {g_points_mb:.2f} MB, w: {g_weights_mb:.2f} MB)"
+    )
 
     # Species names and the common g-points
     _CK_SPECIES_NAMES = tuple(entry.name for entry in rectangularized_entries)

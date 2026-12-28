@@ -20,7 +20,9 @@ import jax.numpy as jnp
 from jax.scipy.special import log_ndtr, logsumexp
 
 from .aux_functions import positive_floor
-from .likelihood_marginalise import CMarginal, _log_interval_masses, _refine_peak, _s2, is_marginalised, loglike_marginal_c
+from .likelihood_marginalise import (
+    CMarginal, _log_interval_masses, _refine_peak, _s2, is_marginalised, loglike_marginal_c,
+)
 from .limb_asymmetry import parse_offset_group_name
 
 __all__ = ["LOG_FLOOR", "log_floor", "OFFSET_VECTOR_KEY", "OFFSET_UNIT", "OffsetMarginal", "apply_offsets",
@@ -249,7 +251,8 @@ def loglike_offsets_marginal(r: jnp.ndarray, s2: jnp.ndarray, om: OffsetMarginal
     b0 = -sum w r, the integral is ln L at r + a* plus:
 
     - normal N(m, sig^2): a* = (b0 + m/sig^2) / (A0 + 1/sig^2), -(a* - m)^2 / (2 sig^2) - ln(A sig^2) / 2
-    - uniform [lo, hi]: a* = b0 / A0, ln(2 pi / A0) / 2 - ln(hi - lo) + ln[Phi((hi - a*) sqrt A0) - Phi((lo - a*) sqrt A0)]
+    - uniform [lo, hi]: a* = b0 / A0, ln(2 pi / A0) / 2 - ln(hi - lo)
+      + ln[Phi((hi - a*) sqrt A0) - Phi((lo - a*) sqrt A0)]
     """
     xp = _xp(r)
     # Conditional peak and width of each offset
@@ -333,8 +336,10 @@ def make_data_loglike(
                 return _finite(logsumexp(_log_interval_masses(lp, c_spec.h, jnp)))
 
             if jitter_key not in theta_map:
-                raise ValueError(f"'{jitter_key}' is neither sampled, fixed nor defaulted. If it has `marginalise: true`, "
-                                 "build the likelihood with marginal_specs(cfg, obs) so that it is integrated out.")
+                raise ValueError(
+                    f"'{jitter_key}' is neither sampled, fixed nor defaulted. If it has `marginalise: true`, "
+                    "build the likelihood with marginal_specs(cfg, obs) so that it is integrated out."
+                )
             c = theta_map[jitter_key]  # log10 of the added uncertainty
             # Offsets integrated out
             if o_spec is not None:

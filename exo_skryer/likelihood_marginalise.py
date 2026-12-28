@@ -222,7 +222,9 @@ def postprocess_marginal_c(cfg, obs: dict, fm: Callable, samples: Dict[str, np.n
     bs = max(1, min(int(batch_size), n_s))
     rng = np.random.default_rng(seed)
     c_grid = spec.c_grid; h = spec.h; dy2 = dy ** 2
-    out = {k: np.empty(n_s) for k in ("c", "log_likelihood", "c_hat", "log_likelihood_profile", "log_likelihood_marginal")}
+    out = {
+        k: np.empty(n_s) for k in ("c", "log_likelihood", "c_hat", "log_likelihood_profile", "log_likelihood_marginal")
+    }
     # Residuals in batches of a fixed size, repeat the last sample to fill
     for s0 in range(0, n_s, bs):
         rows = theta[s0:s0 + bs]; m = rows.shape[0]
@@ -241,7 +243,9 @@ def postprocess_marginal_c(cfg, obs: dict, fm: Callable, samples: Dict[str, np.n
         k = np.array([rng.choice(c_grid.size - 1, p=pi) for pi in p])  # interval
         # Position in the interval, inverse CDF of exp(linear)
         d = lp[np.arange(m), k + 1] - lp[np.arange(m), k]; u = rng.uniform(size=m)
-        frac = np.where(np.abs(d) > 1e-6, np.log1p(u * np.expm1(np.clip(d, -700, 700))) / np.where(np.abs(d) > 1e-6, d, 1.0), u)
+        frac = np.where(
+            np.abs(d) > 1e-6, np.log1p(u * np.expm1(np.clip(d, -700, 700))) / np.where(np.abs(d) > 1e-6, d, 1.0), u
+        )
         c_draw = np.clip(c_grid[k] + h * np.clip(frac, 0.0, 1.0), spec.low, spec.high)
         c_hat = _refine_peak(c_grid, ll)
         # Store the draw and its log-likelihood

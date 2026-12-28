@@ -113,9 +113,6 @@ def infer_trace_species(
     # Species of the CIA pairs, H2, He and H are the background gas
     if cia_opac_scheme_str.lower() in ("os", "ck"):
         for cia_name in _extract_species_list(getattr(cfg.opac, "cia", None)):
-            if cia_name == "H-":
-                # H- is a special opacity, not a CIA pair
-                continue
             parts = cia_name.split("-")
             if len(parts) == 2:
                 # H2, He and H are not trace species
@@ -166,8 +163,6 @@ def infer_active_opacity_species(cfg) -> tuple[str, ...]:
     cia_mode = str(getattr(getattr(cfg, "physics", None), "opac_cia", "none")).lower()
     if cia_mode in ("os", "ck"):
         for cia_name in _extract_species_list(getattr(cfg.opac, "cia", None)):
-            if cia_name == "H-":
-                continue
             parts = cia_name.split("-")
             if len(parts) == 2:
                 add(parts[0])
@@ -355,7 +350,7 @@ def prepare_chemistry_kernel(cfg, chemistry_kernel, opacity_schemes: dict):
     cia_names = _extract_species_list(getattr(opac_cfg, "cia", None) if opac_cfg is not None else None)
     for name in cia_names:
         parts = str(name).strip().split("-")
-        if len(parts) == 2 and "H" in parts and "H-" not in parts:
+        if len(parts) == 2 and "H" in parts:
             need_atomic_h = True
             break
     # H- free-free
@@ -439,8 +434,13 @@ def init_fastchem_grid(cfg: Any, exp_dir: Path) -> None:
 
     # Load again only if the settings changed
     fc_cfg = getattr(cfg, "fastchem_grid_jax", None)
-    key = (_freeze(fc_cfg), tuple(infer_active_opacity_species(cfg) or ()), str(exp_dir),
-           str(getattr(getattr(cfg, "physics", None), "co_convention", None)), tuple(sorted(_cfg_param_base_names(cfg))))
+    key = (
+        _freeze(fc_cfg),
+        tuple(infer_active_opacity_species(cfg) or ()),
+        str(exp_dir),
+        str(getattr(getattr(cfg, "physics", None), "co_convention", None)),
+        tuple(sorted(_cfg_param_base_names(cfg))),
+    )
     if _reuse_cache("FastChem-grid", is_fastchem_grid_cache_loaded(), key):
         return
 
@@ -864,9 +864,12 @@ def init_chemulator(cfg: Any, exp_dir: Path) -> None:
     print(f"[info]   S/O: {'S_to_O parameter' if 'S_to_O' in param_names else info['s_to_o']}, "
           f"N/O: {'N_to_O parameter' if 'N_to_O' in param_names else info['n_to_o']}")
     dom = info["domain"]
-    print(f"[info]   Domain: T={dom['temperature'][0]:.0f}-{dom['temperature'][1]:.0f} K, "
-          f"P={dom['pressure'][0]:.0e}-{dom['pressure'][1]:.0e} bar, [M/H]={dom['metallicity'][0]}-{dom['metallicity'][1]}, "
-          f"C/O={dom['c_to_o'][0]:.3f}-{dom['c_to_o'][1]:.2f}")
+    print(
+        f"[info]   Domain: T={dom['temperature'][0]:.0f}-{dom['temperature'][1]:.0f} K, "
+        f"P={dom['pressure'][0]:.0e}-{dom['pressure'][1]:.0e} bar, "
+        f"[M/H]={dom['metallicity'][0]}-{dom['metallicity'][1]}, "
+        f"C/O={dom['c_to_o'][0]:.3f}-{dom['c_to_o'][1]:.2f}"
+    )
     print(f"[info]   Species list: {list(info['species_out'])}")
     if info["unmapped_species"]:
         print(f"[warn]   Not in the Chemulator model (skipped): {list(info['unmapped_species'])}")

@@ -110,8 +110,10 @@ def _report(ds, p_ref=(1e-3, 1e-2, 1e-1)):
     for pr in p_ref:
         i = int(np.argmin(np.abs(np.log10(p) - np.log10(pr))))
         q = {L: np.percentile(ds[f"T_{L}"].values[:, i], [16, 50, 84]) for L in LIMBS}
-        print(f"  T at {p[i]:.1e} bar: " + "  ".join(f"{L} {q[L][1]:.0f} (+{q[L][2]-q[L][1]:.0f}/-{q[L][1]-q[L][0]:.0f})"
-                                                    for L in LIMBS))
+        print(
+            f"  T at {p[i]:.1e} bar: "
+            + "  ".join(f"{L} {q[L][1]:.0f} (+{q[L][2] - q[L][1]:.0f}/-{q[L][1] - q[L][0]:.0f})" for L in LIMBS)
+        )
     for L in LIMBS:
         v = ds[f"p_cld_top_{L}"].values
         ok = np.isfinite(v)

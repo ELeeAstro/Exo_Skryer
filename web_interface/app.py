@@ -161,7 +161,10 @@ def _ck_mix_options(rt_scheme) -> list:
     return CK_MIX_OPTIONS
 
 # Samplers
-SAMPLING_ENGINES = ["jaxns", "dynesty", "blackjax_ns", "nuts", "ultranest", "nautilus", "pymultinest", "nessai", "blackjax_smc", "pocomc"]
+SAMPLING_ENGINES = [
+    "jaxns", "dynesty", "blackjax_ns", "nuts", "ultranest", "nautilus", "pymultinest", "nessai", "blackjax_smc",
+    "pocomc",
+]
 
 # Platforms
 RUNTIME_PLATFORMS = ["cpu", "cuda", "rocm"]
@@ -370,11 +373,18 @@ def build_config() -> dict:
         'cloud_dist': st.session_state.get('cloud_dist', 'mono'),
         'rt_scheme': st.session_state.get('rt_scheme', 'emission_1d'),
         # Emission
-        'em_scheme': st.session_state.get('em_scheme', 'eaa') if st.session_state.get('rt_scheme') == 'emission_1d' else None,
-        'emission_mode': st.session_state.get('emission_mode', 'planet') if st.session_state.get('rt_scheme') == 'emission_1d' else None,
+        'em_scheme': st.session_state.get('em_scheme', 'eaa')
+        if st.session_state.get('rt_scheme') == 'emission_1d'
+        else None,
+        'emission_mode': st.session_state.get('emission_mode', 'planet')
+        if st.session_state.get('rt_scheme') == 'emission_1d'
+        else None,
         # 1D schemes only
-        'contri_func': (st.session_state.get('contri_func', False)
-                        if st.session_state.get('rt_scheme') not in MULTID_SCHEMES else False),
+        'contri_func': (
+            st.session_state.get('contri_func', False)
+            if st.session_state.get('rt_scheme') not in MULTID_SCHEMES
+            else False
+        ),
         # Transmission
         'refraction': "None" if st.session_state.get('rt_scheme') in TRANSIT_SCHEMES else None,
     }
@@ -387,7 +397,10 @@ def build_config() -> dict:
             config['physics']['sector_loop'] = st.session_state.sector_loop
         if st.session_state.get('iceberg_cloud', False):
             config['physics']['iceberg_cloud'] = True
-    if st.session_state.get('vert_chem') in CO_BACKENDS and st.session_state.get('co_convention', 'o_fixed') != 'o_fixed':
+    if (
+        st.session_state.get('vert_chem') in CO_BACKENDS
+        and st.session_state.get('co_convention', 'o_fixed') != 'o_fixed'
+    ):
         config['physics']['co_convention'] = st.session_state.co_convention
     # Remove empty values
     config['physics'] = {k: v for k, v in config['physics'].items() if v is not None}
@@ -669,7 +682,9 @@ def build_config() -> dict:
         if st.session_state.get('ultranest_use_stepsampler'):
             ultranest_config['use_stepsampler'] = True
             ultranest_config['stepsampler_nsteps'] = st.session_state.get('ultranest_stepsampler_nsteps', 30)
-            ultranest_config['stepsampler_direction'] = st.session_state.get('ultranest_stepsampler_direction', 'mixture')
+            ultranest_config['stepsampler_direction'] = st.session_state.get(
+                'ultranest_stepsampler_direction', 'mixture'
+            )
 
         config['sampling']['ultranest'] = ultranest_config
     elif engine == 'pymultinest':
@@ -693,7 +708,9 @@ def build_config() -> dict:
         if st.session_state.get('pymultinest_mode_tolerance'):
             pymultinest_config['mode_tolerance'] = st.session_state.get('pymultinest_mode_tolerance')
         if st.session_state.get('pymultinest_importance_nested_sampling') is not None:
-            pymultinest_config['importance_nested_sampling'] = st.session_state.get('pymultinest_importance_nested_sampling')
+            pymultinest_config['importance_nested_sampling'] = st.session_state.get(
+                'pymultinest_importance_nested_sampling'
+            )
         if st.session_state.get('pymultinest_multimodal') is not None:
             pymultinest_config['multimodal'] = st.session_state.get('pymultinest_multimodal')
         if st.session_state.get('pymultinest_const_efficiency_mode') is not None:
@@ -813,9 +830,12 @@ def render_physics_section():
             if rt in MULTID_SCHEMES:
                 st.selectbox("Sector loop", SECTOR_LOOP_OPTIONS, key="sector_loop",
                              help="vmap: all sectors at once (default); map: one at a time, less memory.")
-            st.checkbox("Iceberg clouds (iceberg_cloud)", key="iceberg_cloud",
-                        help="Cloud in an azimuthal wedge: f_cld, phi_0_cld, theta_0_cld (_joint when tagged). "
-                             "Needs vert_cloud/opac_cloud or the grey deck (log_10_k_cld, log_10_p_cld); not with f_cloud.")
+            st.checkbox(
+                "Iceberg clouds (iceberg_cloud)",
+                key="iceberg_cloud",
+                help="Cloud in an azimuthal wedge: f_cld, phi_0_cld, theta_0_cld (_joint when tagged). "
+                "Needs vert_cloud/opac_cloud or the grey deck (log_10_k_cld, log_10_p_cld); not with f_cloud.",
+            )
 
         # Emission options
         if st.session_state.rt_scheme == "emission_1d":
@@ -937,9 +957,13 @@ def render_opac_section():
     if special_on:
         col_bf, col_ff = st.columns(2)
         with col_bf:
-            st.checkbox("H- bound-free (bf)", value=st.session_state.get("special_hminus_bf", True), key="special_hminus_bf")
+            st.checkbox(
+                "H- bound-free (bf)", value=st.session_state.get("special_hminus_bf", True), key="special_hminus_bf"
+            )
         with col_ff:
-            st.checkbox("H- free-free (ff)", value=st.session_state.get("special_hminus_ff", True), key="special_hminus_ff")
+            st.checkbox(
+                "H- free-free (ff)", value=st.session_state.get("special_hminus_ff", True), key="special_hminus_ff"
+            )
 
     # n,k file
     opac_cloud_sel = st.session_state.get('opac_cloud', 'None')
@@ -1109,7 +1133,9 @@ def render_params_section():
 
     # Chemistry parameters
     chem_backend = st.session_state.get("vert_chem", "constant_vmr")
-    if chem_backend in {"ce", "rate_ce", "fastchem_grid_jax", "chemulator", "easychem_jax", "atmodeller", "quench_approx"}:
+    if chem_backend in {
+        "ce", "rate_ce", "fastchem_grid_jax", "chemulator", "easychem_jax", "atmodeller", "quench_approx",
+    }:
         st.markdown("**Chemistry parameters**")
         # Priors on [M/H] and C/O
         col_a, col_b = st.columns(2)
@@ -1249,9 +1275,15 @@ def render_params_section():
         st.selectbox("Jitter c", ["marginalised", "sampled"], key="jitter_mode",
                      help="log10 of the error inflation.")
     with col_j2:
-        jm_opts = ["additive", "multiplicative"] if st.session_state.get("jitter_mode") == "marginalised" else ["additive"]
-        st.selectbox("Noise model", jm_opts, key="jitter_model",
-                     help="additive: dy^2 + 10^(2c) (Line et al. 2015). multiplicative: (10^c dy)^2, marginalised only.")
+        jm_opts = (
+            ["additive", "multiplicative"] if st.session_state.get("jitter_mode") == "marginalised" else ["additive"]
+        )
+        st.selectbox(
+            "Noise model",
+            jm_opts,
+            key="jitter_model",
+            help="additive: dy^2 + 10^(2c) (Line et al. 2015). multiplicative: (10^c dy)^2, marginalised only.",
+        )
     # c is log10 of an uncertainty (additive) or of a factor (multiplicative)
     jmodel = st.session_state.get("jitter_model", "additive")
     c_lo0, c_hi0 = (-1.0, 1.5) if jmodel == "multiplicative" else (-10.0, -2.0)
@@ -1415,9 +1447,13 @@ def render_sampling_section():
                 st.number_input("dlogZ", min_value=0.001, value=0.1, format="%.4f", key="jaxns_dlogz")
             with col2:
                 st.number_input("Term max samples", min_value=1000, value=100000, key="jaxns_term_max_samples")
-                st.number_input("Evidence uncert (optional)", min_value=0.0, value=0.0, format="%.4f", key="jaxns_evidence_uncert")
+                st.number_input(
+                    "Evidence uncert (optional)", min_value=0.0, value=0.0, format="%.4f", key="jaxns_evidence_uncert"
+                )
             with col3:
-                st.number_input("Max likelihood evals (optional)", min_value=0, value=0, key="jaxns_max_num_likelihood_evaluations")
+                st.number_input(
+                    "Max likelihood evals (optional)", min_value=0, value=0, key="jaxns_max_num_likelihood_evaluations"
+                )
                 st.number_input("rtol (optional)", min_value=0.0, value=0.0, format="%.6f", key="jaxns_rtol")
 
         with st.expander("Advanced Settings"):
@@ -1430,8 +1466,12 @@ def render_sampling_section():
                                 help="Parallel chains; 0 = 10 x free parameters")
             with col2:
                 st.number_input("Random seed", min_value=0, value=42, key="jaxns_seed")
-                st.text_input("Checkpoint directory (optional)", value="", key="jaxns_checkpoint_dir",
-                              help="Relative to the experiment directory. A checkpoint found here is resumed automatically.")
+                st.text_input(
+                    "Checkpoint directory (optional)",
+                    value="",
+                    key="jaxns_checkpoint_dir",
+                    help="Relative to the experiment directory. A checkpoint found here is resumed automatically.",
+                )
                 st.number_input("Checkpoint cadence (s)", min_value=1, value=3600, key="jaxns_checkpoint_cadence",
                                 help="Minimum seconds between saves")
 
@@ -1453,11 +1493,17 @@ def render_sampling_section():
         with st.expander("Advanced Settings"):
             col1, col2 = st.columns(2)
             with col1:
-                st.number_input("Max iterations (optional)", min_value=0, value=0, key="dynesty_maxiter", help="0 = unlimited")
-                st.number_input("Max function calls (optional)", min_value=0, value=0, key="dynesty_maxcall", help="0 = unlimited")
+                st.number_input(
+                    "Max iterations (optional)", min_value=0, value=0, key="dynesty_maxiter", help="0 = unlimited"
+                )
+                st.number_input(
+                    "Max function calls (optional)", min_value=0, value=0, key="dynesty_maxcall", help="0 = unlimited"
+                )
                 st.number_input("Bootstrap (optional)", min_value=0, value=0, key="dynesty_bootstrap")
             with col2:
-                st.number_input("Enlarge factor (optional)", min_value=0.0, value=0.0, format="%.2f", key="dynesty_enlarge")
+                st.number_input(
+                    "Enlarge factor (optional)", min_value=0.0, value=0.0, format="%.2f", key="dynesty_enlarge"
+                )
                 st.number_input("Update interval (optional)", min_value=0, value=0, key="dynesty_update_interval")
                 st.number_input("Random seed", min_value=0, value=42, key="dynesty_seed")
 
@@ -1498,7 +1544,9 @@ def render_sampling_section():
                 st.checkbox("Write checkpoints", value=True, key="nessai_checkpointing")
                 st.number_input("Checkpoint interval (s)", min_value=1, value=600, key="nessai_checkpoint_interval")
             with col2:
-                st.number_input("Max iterations (optional)", min_value=0, value=0, key="nessai_max_iteration", help="0 = unlimited")
+                st.number_input(
+                    "Max iterations (optional)", min_value=0, value=0, key="nessai_max_iteration", help="0 = unlimited"
+                )
                 st.selectbox("Log level", ["INFO", "DEBUG", "WARNING", "ERROR"], key="nessai_log_level")
                 st.checkbox("Write diagnostic plots", value=False, key="nessai_plot")
 
@@ -1509,7 +1557,9 @@ def render_sampling_section():
         with col1:
             st.number_input("Particles", min_value=50, value=1000, key="blackjax_smc_num_particles")
             st.number_input("MCMC steps per temperature", min_value=1, value=25, key="blackjax_smc_num_mcmc_steps")
-            st.number_input("Target ESS (multiple of particles)", min_value=0.1, value=3.0, key="blackjax_smc_target_ess")
+            st.number_input(
+                "Target ESS (multiple of particles)", min_value=0.1, value=3.0, key="blackjax_smc_target_ess"
+            )
         with col2:
             st.number_input("Posterior samples", min_value=100, value=5000, key="blackjax_smc_posterior_samples")
             st.number_input("Random seed", min_value=0, value=42, key="blackjax_smc_seed")
@@ -1526,7 +1576,9 @@ def render_sampling_section():
             with col2:
                 st.text_input("Checkpoint file", value="blackjax_smc_checkpoint.npz", key="blackjax_smc_checkpoint",
                               help="Relative to the experiment directory")
-                st.number_input("Checkpoint interval (s)", min_value=1, value=600, key="blackjax_smc_checkpoint_interval")
+                st.number_input(
+                    "Checkpoint interval (s)", min_value=1, value=600, key="blackjax_smc_checkpoint_interval"
+                )
 
     elif engine == "pocomc":
         # pocoMC
@@ -1585,7 +1637,9 @@ def render_sampling_section():
         with st.expander("Advanced Settings"):
             col1, col2 = st.columns(2)
             with col1:
-                st.number_input("Max iterations (optional)", min_value=0, value=0, key="ultranest_max_iters", help="0 = unlimited")
+                st.number_input(
+                    "Max iterations (optional)", min_value=0, value=0, key="ultranest_max_iters", help="0 = unlimited"
+                )
                 st.text_input("Run directory", value="ultranest_run", key="ultranest_log_dir",
                               help="Relative paths are resolved from the experiment directory")
             with col2:
@@ -1605,8 +1659,17 @@ def render_sampling_section():
             col1, col2 = st.columns(2)
             with col1:
                 st.number_input("N live points", min_value=50, value=1000, key="pymultinest_n_live_points")
-                st.number_input("Evidence tolerance", min_value=0.01, value=0.1, format="%.2f", key="pymultinest_evidence_tolerance")
-                st.number_input("Sampling efficiency", min_value=0.01, max_value=1.0, value=0.3, format="%.2f", key="pymultinest_sampling_efficiency")
+                st.number_input(
+                    "Evidence tolerance", min_value=0.01, value=0.1, format="%.2f", key="pymultinest_evidence_tolerance"
+                )
+                st.number_input(
+                    "Sampling efficiency",
+                    min_value=0.01,
+                    max_value=1.0,
+                    value=0.3,
+                    format="%.2f",
+                    key="pymultinest_sampling_efficiency",
+                )
             with col2:
                 st.checkbox("Verbose", value=True, key="pymultinest_verbose")
                 st.checkbox("Resume", key="pymultinest_resume")
@@ -1618,8 +1681,12 @@ def render_sampling_section():
             with col1:
                 st.text_input("Output file prefix", value="pymultinest_", key="pymultinest_outputfiles_basename",
                               help="Relative paths are resolved from the experiment directory")
-                st.number_input("N iter before update (optional)", min_value=0, value=0, key="pymultinest_n_iter_before_update")
-                st.number_input("Null log evidence (optional)", value=0.0, format="%.2e", key="pymultinest_null_log_evidence")
+                st.number_input(
+                    "N iter before update (optional)", min_value=0, value=0, key="pymultinest_n_iter_before_update"
+                )
+                st.number_input(
+                    "Null log evidence (optional)", value=0.0, format="%.2e", key="pymultinest_null_log_evidence"
+                )
                 st.number_input("Max modes (optional)", min_value=0, value=0, key="pymultinest_max_modes")
                 st.number_input("Mode tolerance (optional)", value=0.0, format="%.2e", key="pymultinest_mode_tolerance")
             with col2:
@@ -1637,7 +1704,9 @@ def render_sampling_section():
                 st.number_input("N live points", min_value=50, value=2000, key="nautilus_n_live")
                 st.number_input("Split threshold", min_value=10, value=100, key="nautilus_split_threshold")
                 st.number_input("N networks", min_value=1, value=4, key="nautilus_n_networks")
-                st.number_input("f_live", min_value=0.001, max_value=1.0, value=0.01, format="%.4f", key="nautilus_f_live")
+                st.number_input(
+                    "f_live", min_value=0.001, max_value=1.0, value=0.01, format="%.4f", key="nautilus_f_live"
+                )
             with col2:
                 st.number_input("N shell", min_value=1, value=1, key="nautilus_n_shell")
                 st.checkbox("Discard exploration", key="nautilus_discard_exploration")
@@ -1651,13 +1720,37 @@ def render_sampling_section():
             with col1:
                 st.text_input("Checkpoint filepath", value="nautilus_checkpoint.hdf5", key="nautilus_filepath")
                 st.number_input("Random seed", min_value=0, value=42, key="nautilus_seed")
-                st.number_input("N update (optional)", min_value=0, value=0, key="nautilus_n_update", help="0 = default")
+                st.number_input(
+                    "N update (optional)", min_value=0, value=0, key="nautilus_n_update", help="0 = default"
+                )
                 st.number_input("N batch (optional)", min_value=0, value=0, key="nautilus_n_batch", help="0 = default")
             with col2:
-                st.number_input("N like new bound (optional)", min_value=0, value=0, key="nautilus_n_like_new_bound", help="0 = default")
-                st.number_input("N eff (optional)", min_value=0.0, value=0.0, format="%.1f", key="nautilus_n_eff", help="0 = default")
-                st.number_input("N like max (optional)", min_value=0, value=0, key="nautilus_n_like_max", help="0 = default")
-                st.number_input("Timeout seconds (optional)", min_value=0.0, value=0.0, format="%.1f", key="nautilus_timeout", help="0 = no timeout")
+                st.number_input(
+                    "N like new bound (optional)",
+                    min_value=0,
+                    value=0,
+                    key="nautilus_n_like_new_bound",
+                    help="0 = default",
+                )
+                st.number_input(
+                    "N eff (optional)",
+                    min_value=0.0,
+                    value=0.0,
+                    format="%.1f",
+                    key="nautilus_n_eff",
+                    help="0 = default",
+                )
+                st.number_input(
+                    "N like max (optional)", min_value=0, value=0, key="nautilus_n_like_max", help="0 = default"
+                )
+                st.number_input(
+                    "Timeout seconds (optional)",
+                    min_value=0.0,
+                    value=0.0,
+                    format="%.1f",
+                    key="nautilus_timeout",
+                    help="0 = no timeout",
+                )
 
 
 def render_runtime_section():

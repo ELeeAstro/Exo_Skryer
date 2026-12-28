@@ -171,7 +171,9 @@ def build_prior_transform_ultranest(cfg) -> Tuple[Callable[[np.ndarray], np.ndar
     return prior_transform, param_names
 
 
-def build_loglikelihood_ultranest(cfg, obs: dict, fm: Callable, param_names: List[str]) -> Callable[[np.ndarray], float]:
+def build_loglikelihood_ultranest(
+    cfg, obs: dict, fm: Callable, param_names: List[str]
+) -> Callable[[np.ndarray], float]:
     """Log likelihood function for UltraNest."""
 
     offset_param_names, offset_group_idx, has_offsets = _extract_offset_params(cfg, obs)

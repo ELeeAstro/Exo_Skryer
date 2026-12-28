@@ -112,7 +112,10 @@ def compute_emission_spectrum_1d_ck(
         be_internal = jnp.zeros_like(be_levels[-1])
 
     if contri_func:
-        def _olr_for_components(components: Mapping[str, jnp.ndarray], k_tot_local: jnp.ndarray) -> Tuple[jnp.ndarray, jnp.ndarray]:
+
+        def _olr_for_components(
+            components: Mapping[str, jnp.ndarray], k_tot_local: jnp.ndarray
+        ) -> Tuple[jnp.ndarray, jnp.ndarray]:
             # Single scattering albedo, asymmetry and optical depth
             ssa_ck, g_ck = _compute_scattering_properties(
                 components,
@@ -149,7 +152,10 @@ def compute_emission_spectrum_1d_ck(
             )
             return olr_out, contrib_out
     else:
-        def _olr_for_components(components: Mapping[str, jnp.ndarray], k_tot_local: jnp.ndarray) -> Tuple[jnp.ndarray, jnp.ndarray]:
+
+        def _olr_for_components(
+            components: Mapping[str, jnp.ndarray], k_tot_local: jnp.ndarray
+        ) -> Tuple[jnp.ndarray, jnp.ndarray]:
             # Single scattering albedo, asymmetry and optical depth
             ssa_ck, g_ck = _compute_scattering_properties(
                 components,

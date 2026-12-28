@@ -214,8 +214,8 @@ LINE_CACHE = ("line_sigma_cube", "line_log10_pressure_grid", "line_log10_tempera
 CK_CACHE = ("ck_sigma_cube", "ck_log10_pressure_grid", "ck_log10_temperature_grids",
             "g_points", "g_weights")
 CIA_CACHE = ("cia_master_wavelength", "cia_pair_species_i", "cia_pair_species_j",
-             "cia_retained_sigma_cube", "cia_retained_log10_temperature_grids",
-             "cia_retained_temperature_grids")
+             "cia_sigma_cube", "cia_log10_temperature_grids",
+             "cia_temperature_grids")
 RAY_CACHE = ("ray_master_wavelength", "ray_sigma_linear_table")
 CLOUD_NK_CACHE = ("cloud_nk_n", "cloud_nk_k")
 

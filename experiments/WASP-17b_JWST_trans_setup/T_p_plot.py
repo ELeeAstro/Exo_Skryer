@@ -164,7 +164,6 @@ def plot_Tp_band(
         sys.path.insert(0, str(repo_root))
 
     from exo_skryer import kernel_registry as KR
-    from exo_skryer import vert_Tp as vs_mod
 
     try:
         from exo_skryer.data_constants import G, M_jup, R_jup

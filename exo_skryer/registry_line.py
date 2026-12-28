@@ -165,7 +165,8 @@ def _load_line_zarr(index: int, path: str, target_wavelengths: np.ndarray) -> Li
     n_temperatures, n_pressures, native_wl_count = xs_array.shape
     if native_wavelengths.size != native_wl_count:
         raise ValueError(
-            f"Wavelength grid length {native_wavelengths.size} does not match cross-section axis {native_wl_count} in {path}."
+            f"Wavelength grid length {native_wavelengths.size} does not match cross-section axis "
+            f"{native_wl_count} in {path}."
         )
 
     # Check the model grid
@@ -242,7 +243,8 @@ def _load_line_npz(index: int, path: str, target_wavelengths: np.ndarray) -> Lin
     n_temperatures, n_pressures, native_wl_count = xs.shape
     if native_wavelengths.size != native_wl_count:
         raise ValueError(
-            f"Wavelength grid length {native_wavelengths.size} does not match cross-section axis {native_wl_count} in {path}."
+            f"Wavelength grid length {native_wavelengths.size} does not match cross-section axis "
+            f"{native_wl_count} in {path}."
         )
 
     # Check the model grid
@@ -299,9 +301,13 @@ def _rectangularize_entries(entries: List[LineRegistryEntry]) -> Tuple[LineRegis
         xs = entry.cross_sections
         current_temperatures, current_pressures, wavelength_count = xs.shape
         if wavelength_count != expected_wavelengths:
-            raise ValueError(f"Species {entry.name} has λ grid length {wavelength_count}, expected {expected_wavelengths}.")
+            raise ValueError(
+                f"Species {entry.name} has λ grid length {wavelength_count}, expected {expected_wavelengths}."
+            )
         if current_pressures != max_pressures:
-            raise ValueError(f"Species {entry.name} has nP={current_pressures}, expected {max_pressures} for common grid.")
+            raise ValueError(
+                f"Species {entry.name} has nP={current_pressures}, expected {max_pressures} for common grid."
+            )
         # Pad in temperature
         pad_temperatures = max_temperatures - current_temperatures
         if pad_temperatures > 0:
@@ -398,7 +404,10 @@ def load_line_registry(cfg, obs, lam_master: Optional[np.ndarray] = None, base_d
     wl_mb = _LINE_WAVELENGTH_CACHE.size * _LINE_WAVELENGTH_CACHE.itemsize / 1024**2
     p_mb = _LINE_PRESSURE_CACHE.size * _LINE_PRESSURE_CACHE.itemsize / 1024**2
     total_mb = sigma_mb + temp_mb + wl_mb + p_mb
-    print(f"[Line] Estimated device memory: {total_mb:.1f} MB (σ: {sigma_mb:.1f} MB, T: {temp_mb:.2f} MB, λ: {wl_mb:.2f} MB, P: {p_mb:.2f} MB)")
+    print(
+        f"[Line] Estimated device memory: {total_mb:.1f} MB (σ: {sigma_mb:.1f} MB, T: {temp_mb:.2f} MB, "
+        f"λ: {wl_mb:.2f} MB, P: {p_mb:.2f} MB)"
+    )
 
     # Species names
     _LINE_SPECIES_NAMES = tuple(entry.name for entry in rectangularized_entries)

@@ -234,7 +234,10 @@ def main() -> None:
         samples_dict, evidence_info = run_smc_pocomc(cfg, obs, fm_fnc, exp_dir)
 
     else:
-        raise ValueError(f"Unknown sampling.engine: {engine!r}. Options: nuts, jaxns, blackjax_ns, blackjax_smc, ultranest, dynesty, pymultinest, nautilus, nessai, pocomc")
+        raise ValueError(
+            f"Unknown sampling.engine: {engine!r}. Options: "
+            "nuts, jaxns, blackjax_ns, blackjax_smc, ultranest, dynesty, pymultinest, nautilus, nessai, pocomc"
+        )
 
     print(f"[info] Finished Sampling")
 

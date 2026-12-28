@@ -47,6 +47,9 @@ def build_forward_model(
     elif rt_scheme.startswith("albedo"):
         from .build_model_alb import build_forward_model_alb as build
     else:
-        raise ValueError(f"Unknown physics.rt_scheme '{rt_scheme}'. "
-                         "Options: transit_1d | transit_1_5d | transit_1_5d_map | transit_2d | transit_3d | emission_1d | emission_1_5d | albedo_1d (planned)")
+        raise ValueError(
+            f"Unknown physics.rt_scheme '{rt_scheme}'. "
+            "Options: transit_1d | transit_1_5d | transit_1_5d_map | transit_2d | transit_3d | "
+            "emission_1d | emission_1_5d | albedo_1d (planned)"
+        )
     return build(cfg, obs, stellar_flux=stellar_flux, return_highres=return_highres, exp_dir=exp_dir)

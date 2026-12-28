@@ -103,7 +103,9 @@ def madt(n: jnp.ndarray, k: jnp.ndarray, x: jnp.ndarray) -> Tuple[jnp.ndarray, j
     Q_abs_closed = 1.0 + 2.0 * (exp_zb / z_big) + 2.0 * ((exp_zb - 1.0) / (z_big * z_big))
     zs = jnp.where(small, z_safe, 0.0)
     c = _MADT_QABS_SERIES
-    Q_abs_series = zs * (c[0] + zs * (c[1] + zs * (c[2] + zs * (c[3] + zs * (c[4] + zs * (c[5] + zs * (c[6] + zs * c[7])))))))
+    Q_abs_series = zs * (
+        c[0] + zs * (c[1] + zs * (c[2] + zs * (c[3] + zs * (c[4] + zs * (c[5] + zs * (c[6] + zs * c[7]))))))
+    )
     Q_abs_madt = jnp.where(small, Q_abs_series, Q_abs_closed)
 
     # Correction for internal reflection
@@ -144,8 +146,9 @@ def madt(n: jnp.ndarray, k: jnp.ndarray, x: jnp.ndarray) -> Tuple[jnp.ndarray, j
     return Q_ext_madt, Q_sca_madt, g_madt
 
 
-def lxmie(n: jnp.ndarray, k: jnp.ndarray, x: jnp.ndarray,
-          nmax: int = 4096, cf_max_terms: int = 4096, cf_eps: float = 1e-10) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+def lxmie(
+    n: jnp.ndarray, k: jnp.ndarray, x: jnp.ndarray, nmax: int = 4096, cf_max_terms: int = 4096, cf_eps: float = 1e-10
+) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Full Mie theory with LX-MIE (Kitzmann & Heng 2018).
 
     Parameters

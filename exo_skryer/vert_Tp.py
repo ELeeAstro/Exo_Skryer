@@ -66,7 +66,7 @@ def isothermal(p_lev: jnp.ndarray, params: Dict[str, jnp.ndarray]) -> Tuple[jnp.
     return T_lev, T_lay
 
 def Barstow(p_lev: jnp.ndarray, params: Dict[str, jnp.ndarray]) -> Tuple[jnp.ndarray, jnp.ndarray]:
-    """Barstow et al. (2020) profile: isothermal at ``T_strat`` [K] above 0.1 bar, adiabat to 1 bar, isothermal below."""
+    """Barstow et al. (2020): isothermal at ``T_strat`` [K] above 0.1 bar, adiabat to 1 bar, isothermal below."""
     T_strat = params["T_strat"]
     kappa = 2.0 / 7.0
     p1 = 0.1 * bar

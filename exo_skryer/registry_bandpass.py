@@ -126,7 +126,8 @@ def _clear_cache():
 
 def reset_bandpass_registry():
     """Reset the registry and caches."""
-    global _BAND_ENTRIES, _BAND_WL_PAD_CACHE, _BAND_W_PAD_CACHE, _BAND_IDX_PAD_CACHE, _BAND_COEFF_PAD_CACHE, _BAND_NORM_CACHE, _BAND_VALID_LENS_CACHE, _BAND_BOXCAR_CACHE
+    global _BAND_ENTRIES, _BAND_WL_PAD_CACHE, _BAND_W_PAD_CACHE, _BAND_IDX_PAD_CACHE
+    global _BAND_COEFF_PAD_CACHE, _BAND_NORM_CACHE, _BAND_VALID_LENS_CACHE, _BAND_BOXCAR_CACHE
     _BAND_ENTRIES = ()
     _BAND_WL_PAD_CACHE = None
     _BAND_W_PAD_CACHE = None
@@ -205,7 +206,8 @@ def load_bandpass_registry(
     cut_grid : `~numpy.ndarray`
         Cut master wavelength grid [um].
     """
-    global _BAND_ENTRIES, _BAND_WL_PAD_CACHE, _BAND_W_PAD_CACHE, _BAND_IDX_PAD_CACHE, _BAND_COEFF_PAD_CACHE, _BAND_NORM_CACHE, _BAND_VALID_LENS_CACHE, _BAND_BOXCAR_CACHE
+    global _BAND_ENTRIES, _BAND_WL_PAD_CACHE, _BAND_W_PAD_CACHE, _BAND_IDX_PAD_CACHE
+    global _BAND_COEFF_PAD_CACHE, _BAND_NORM_CACHE, _BAND_VALID_LENS_CACHE, _BAND_BOXCAR_CACHE
 
     # Model grid and data
     wl_hi = np.asarray(cut_grid, dtype=float)
@@ -237,7 +239,9 @@ def load_bandpass_registry(
             filter_wl, filter_throughput = get_filter_data(final_method)
 
         # Index range in the model grid, a Gaussian extends beyond the bin edges
-        win_lo, win_hi = (low, high) if sigma is None else (center - GAUSS_NSIGMA * sigma, center + GAUSS_NSIGMA * sigma)
+        win_lo, win_hi = (
+            (low, high) if sigma is None else (center - GAUSS_NSIGMA * sigma, center + GAUSS_NSIGMA * sigma)
+        )
         start_idx = np.searchsorted(wl_hi, win_lo, side="left")
         end_idx = np.searchsorted(wl_hi, win_hi, side="right")
 
@@ -375,8 +379,16 @@ def load_bandpass_registry(
     idx_mb = _BAND_IDX_PAD_CACHE.size * _BAND_IDX_PAD_CACHE.itemsize / 1024**2
     coeff_mb = _BAND_COEFF_PAD_CACHE.size * _BAND_COEFF_PAD_CACHE.itemsize / 1024**2
     total_device_mb = idx_mb + coeff_mb
-    total_host_mb = wl_mb + w_mb + norms_np.size * norms_np.itemsize / 1024**2 + valid_lens_np.size * valid_lens_np.itemsize / 1024**2
-    print(f"[Bandpass] Estimated device memory: {total_device_mb:.3f} MB (idx: {idx_mb:.3f}, coeff: {coeff_mb:.3f}); host legacy cache: {total_host_mb:.3f} MB")
+    total_host_mb = (
+        wl_mb
+        + w_mb
+        + norms_np.size * norms_np.itemsize / 1024**2
+        + valid_lens_np.size * valid_lens_np.itemsize / 1024**2
+    )
+    print(
+        f"[Bandpass] Estimated device memory: {total_device_mb:.3f} MB (idx: {idx_mb:.3f}, coeff: {coeff_mb:.3f}); "
+        f"host legacy cache: {total_host_mb:.3f} MB"
+    )
 
     # Arrays are read again at the next use
     _clear_cache()

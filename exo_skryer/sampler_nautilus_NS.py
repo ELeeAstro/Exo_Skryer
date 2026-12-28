@@ -119,8 +119,10 @@ def build_loglikelihood_nautilus(cfg, obs: dict, fm: Callable, param_names: List
     o_spec = offset_marginal_spec(cfg, obs)  # integrated out, else None
     # Parameters that are integrated out
     if c_spec is not None:
-        print(f"[Nautilus] {c_spec.name} ({c_spec.model} jitter) marginalised on a {c_spec.c_grid.size}-point grid over "
-              f"[{c_spec.low:g}, {c_spec.high:g}] (not sampled)")
+        print(
+            f"[Nautilus] {c_spec.name} ({c_spec.model} jitter) marginalised on a {c_spec.c_grid.size}-point grid over "
+            f"[{c_spec.low:g}, {c_spec.high:g}] (not sampled)"
+        )
     if o_spec is not None:
         print(f"[Nautilus] offsets {', '.join(o_spec.names)} marginalised analytically (not sampled)")
 
@@ -283,7 +285,10 @@ def run_nested_nautilus(
     print(f"[Nautilus] n_shell: {n_shell}")
     print(f"[Nautilus] checkpoint_file: {filepath_use}")
     print(f"[Nautilus] resume: {resume}")
-    print(f"[Nautilus] vectorized: {vectorized}" + (f" (batch_size {batch_size}, n_batch {n_batch})" if vectorized else ""))
+    print(
+        f"[Nautilus] vectorized: {vectorized}"
+        + (f" (batch_size {batch_size}, n_batch {n_batch})" if vectorized else "")
+    )
     print(f"[Nautilus] sampler pool: {pool_sampler or 'none (single process)'}")
 
     # Set up the sampler, from the checkpoint if resume is true
@@ -313,7 +318,8 @@ def run_nested_nautilus(
     # Likelihood calls in the checkpoint
     n_like_resumed = int(getattr(sampler, "n_like", 0) or 0)
     resumed = bool(resume and checkpoint_existed and n_like_resumed > 0)
-    print(f"[Nautilus] {'resumed from checkpoint at ' + format(n_like_resumed, ',') + ' calls' if resumed else 'fresh start'}")
+    start = f"resumed from checkpoint at {n_like_resumed:,} calls" if resumed else "fresh start"
+    print(f"[Nautilus] {start}")
 
     # Run
     run_kwargs: Dict[str, Any] = dict(

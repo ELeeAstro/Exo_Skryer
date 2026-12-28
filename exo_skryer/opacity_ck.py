@@ -76,7 +76,9 @@ def _get_ck_quadrature(opac: Dict[str, jnp.ndarray]) -> tuple[jnp.ndarray, jnp.n
     return opac["g_points"], opac["g_weights"]
 
 
-def zero_ck_opacity(state: Dict[str, jnp.ndarray], opac: Dict[str, jnp.ndarray], params: Dict[str, jnp.ndarray]) -> jnp.ndarray:
+def zero_ck_opacity(
+    state: Dict[str, jnp.ndarray], opac: Dict[str, jnp.ndarray], params: Dict[str, jnp.ndarray]
+) -> jnp.ndarray:
     """Zero correlated-k opacity (nlay, nwl, ng), when line opacities are off."""
     layer_pressures = state["p_lay"]
     wavelengths = state["wl"]
@@ -89,7 +91,9 @@ def zero_ck_opacity(state: Dict[str, jnp.ndarray], opac: Dict[str, jnp.ndarray],
     return jnp.zeros((layer_count, wavelength_count, n_g))
 
 
-def compute_ck_opacity(state: Dict[str, jnp.ndarray], opac: Dict[str, jnp.ndarray], params: Dict[str, jnp.ndarray]) -> jnp.ndarray:
+def compute_ck_opacity(
+    state: Dict[str, jnp.ndarray], opac: Dict[str, jnp.ndarray], params: Dict[str, jnp.ndarray]
+) -> jnp.ndarray:
     """Correlated-k mass opacity, with the species mixed by RORR or PRAS.
 
     Parameters

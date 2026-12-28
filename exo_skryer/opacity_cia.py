@@ -21,7 +21,9 @@ def zero_cia_opacity(state: Dict[str, jnp.ndarray], params: Dict[str, jnp.ndarra
     """Zero CIA opacity (nlay, nwl), when CIA is off."""
     shape = (state["nlay"], state["nwl"])
     return jnp.zeros(shape)
-def compute_cia_opacity(state: Dict[str, jnp.ndarray], opac: Dict[str, jnp.ndarray], params: Dict[str, jnp.ndarray]) -> jnp.ndarray:
+def compute_cia_opacity(
+    state: Dict[str, jnp.ndarray], opac: Dict[str, jnp.ndarray], params: Dict[str, jnp.ndarray]
+) -> jnp.ndarray:
     """CIA mass opacity, summed over pairs.
 
     k_cia = sum_ij vmr_i vmr_j sigma_ij(T) n^2 / rho
@@ -58,9 +60,9 @@ def compute_cia_opacity(state: Dict[str, jnp.ndarray], opac: Dict[str, jnp.ndarr
         return zero_cia_opacity(state, params)
 
     # Tables and the layer temperatures
-    sigma_cube = opac["cia_retained_sigma_cube"]  # (npairs, nT, nwl) in log10
-    log_temperature_grids = opac["cia_retained_log10_temperature_grids"]
-    temperature_grids = opac["cia_retained_temperature_grids"]
+    sigma_cube = opac["cia_sigma_cube"]  # (npairs, nT, nwl) in log10
+    log_temperature_grids = opac["cia_log10_temperature_grids"]
+    temperature_grids = opac["cia_temperature_grids"]
     pair_i = opac["cia_pair_species_i"]
     pair_j = opac["cia_pair_species_j"]
     log_t_layers = jnp.log10(layer_temperatures)

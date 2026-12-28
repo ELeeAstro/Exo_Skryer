@@ -46,7 +46,9 @@ def _interpolate_logsigma_1d(
     return jnp.where(below_min[:, None], tiny, s_interp)
 
 
-def compute_hminus_bf_opacity(state: Dict[str, jnp.ndarray], opac: Dict[str, jnp.ndarray], params: Dict[str, jnp.ndarray]) -> jnp.ndarray:
+def compute_hminus_bf_opacity(
+    state: Dict[str, jnp.ndarray], opac: Dict[str, jnp.ndarray], params: Dict[str, jnp.ndarray]
+) -> jnp.ndarray:
     """H- bound-free mass opacity, vmr(H-) sigma_bf n / rho. Zero without "H-" in vmr_lay.
 
     Parameters
@@ -104,7 +106,9 @@ def compute_hminus_bf_opacity(state: Dict[str, jnp.ndarray], opac: Dict[str, jnp
     return normalization[:, None] * sigma_values
 
 
-def compute_hminus_ff_opacity(state: Dict[str, jnp.ndarray], opac: Dict[str, jnp.ndarray], params: Dict[str, jnp.ndarray]) -> jnp.ndarray:
+def compute_hminus_ff_opacity(
+    state: Dict[str, jnp.ndarray], opac: Dict[str, jnp.ndarray], params: Dict[str, jnp.ndarray]
+) -> jnp.ndarray:
     """H- free-free mass opacity, vmr(e-) vmr(H) sigma_ff n^2 / rho.
 
     Parameters
@@ -179,7 +183,9 @@ def compute_hminus_ff_opacity(state: Dict[str, jnp.ndarray], opac: Dict[str, jnp
     return (vmr_e * vmr_h)[:, None] * jnp.exp(_LN10 * x)
 
 
-def compute_special_opacity(state: Dict[str, jnp.ndarray], opac: Dict[str, jnp.ndarray], params: Dict[str, jnp.ndarray]) -> jnp.ndarray:
+def compute_special_opacity(
+    state: Dict[str, jnp.ndarray], opac: Dict[str, jnp.ndarray], params: Dict[str, jnp.ndarray]
+) -> jnp.ndarray:
     """Sum of the H- bound-free and free-free mass opacity (nlay, nwl) [cm2 g-1]."""
     kappa = compute_hminus_bf_opacity(state, opac, params)
     kappa = kappa + compute_hminus_ff_opacity(state, opac, params)

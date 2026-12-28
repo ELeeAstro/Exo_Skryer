@@ -159,7 +159,9 @@ def sw_settings(cfg, geometry: str) -> Optional[SWSettings]:
                              "(default kelp); for independent limb columns use transit_1_5d.")
         return None
     if field not in ("shallow_water", "sw", "spherical_harmonic", "ylm", "kelp", "hml", "sh_positive"):
-        raise ValueError(f"physics.T_field must be shallow_water, spherical_harmonic, sh_positive, kelp or None, got {field!r}.")
+        raise ValueError(
+            f"physics.T_field must be shallow_water, spherical_harmonic, sh_positive, kelp or None, got {field!r}."
+        )
     if geometry not in ("1_5d_map", "3d"):
         raise NotImplementedError(f"physics.T_field: {field} needs rt_scheme transit_1_5d_map (one column per limb), "
                                   "transit_2d (orange slices) or transit_3d.")
@@ -191,14 +193,22 @@ def sw_settings(cfg, geometry: str) -> Optional[SWSettings]:
         floor = None  # T >= T_min by construction
     # Defaults: transit_1_5d_map 4 sub-bands over +-20 deg, transit_2d / 3d 8 slices over +-40 deg
     along = geometry == "3d"
-    s = SWSettings(model=model, n_phi=int(get("sw_n_phi", 4 if rt == "transit_3d" else 2)),
-                   n_slice_dn=int(get("n_slice_dn", 8 if along else 4)), beta_deg=float(get("sw_beta_dn", 80.0 if along else 40.0)),
-                   n_sub=int(get("sw_n_sub", 3)), nlat=int(get("sw_nlat", 61)), nlon=int(get("sw_nlon", 64)),
-                   nmax=int(get("sw_nmax", 6)), T_floor=floor,
-                   floor_softness=float(get("sh_floor_softness", 20.0)), mode=mode,
-                   target=str(get("T_field_target", "T_iso")).strip(),
-                   cloud=str(get("T_field_cloud", "none")).strip().lower(),
-                   cloud_width=float(get("T_field_cloud_width", 25.0)))
+    s = SWSettings(
+        model=model,
+        n_phi=int(get("sw_n_phi", 4 if rt == "transit_3d" else 2)),
+        n_slice_dn=int(get("n_slice_dn", 8 if along else 4)),
+        beta_deg=float(get("sw_beta_dn", 80.0 if along else 40.0)),
+        n_sub=int(get("sw_n_sub", 3)),
+        nlat=int(get("sw_nlat", 61)),
+        nlon=int(get("sw_nlon", 64)),
+        nmax=int(get("sw_nmax", 6)),
+        T_floor=floor,
+        floor_softness=float(get("sh_floor_softness", 20.0)),
+        mode=mode,
+        target=str(get("T_field_target", "T_iso")).strip(),
+        cloud=str(get("T_field_cloud", "none")).strip().lower(),
+        cloud_width=float(get("T_field_cloud_width", 25.0)),
+    )
     # Check the options
     if s.target not in TF_TARGETS:
         raise ValueError(f"physics.T_field_target must be one of {TF_TARGETS}, got {s.target!r}.")
@@ -214,7 +224,9 @@ def sw_settings(cfg, geometry: str) -> Optional[SWSettings]:
     if anchor not in SW_ANCHORS:
         raise ValueError(f"physics.sw_anchor must be one of {SW_ANCHORS}, got {anchor!r}.")
     if anchor != "nightside" and (model not in SW_MODELS or mode != "isothermal"):
-        raise ValueError(f"physics.sw_anchor: {anchor} is for T_field: shallow_water (ca / hp) in T_field_mode: isothermal.")
+        raise ValueError(
+            f"physics.sw_anchor: {anchor} is for T_field: shallow_water (ca / hp) in T_field_mode: isothermal."
+        )
     s = replace(s, anchor=anchor)
     # Parameters given as spherical harmonic fields
     fields = parse_sh_fields(phys)
@@ -226,8 +238,10 @@ def sw_settings(cfg, geometry: str) -> Optional[SWSettings]:
         raise ValueError(f"{rt} with a T_field needs an even physics.sw_n_phi "
                          "(sector edge at the pole between evening and morning).")
     if rt == "transit_2d" and s.n_phi != 2:
-        raise ValueError("transit_2d has one latitude bin per limb (physics.sw_n_phi: 2); latitude bins need "
-                         "transit_3d. (In transit_1_5d_map sw_n_phi only sets the latitude averaging of each limb column.)")
+        raise ValueError(
+            "transit_2d has one latitude bin per limb (physics.sw_n_phi: 2); latitude bins need "
+            "transit_3d. (In transit_1_5d_map sw_n_phi only sets the latitude averaging of each limb column.)"
+        )
     if rt == "transit_3d" and s.n_phi == 2:
         print("[info] transit_3d with sw_n_phi 2 (one latitude bin per limb) = transit_2d (orange slices).")
     if s.floor_softness <= 0.0:
@@ -459,8 +473,8 @@ def sh_field_function(prefix: str, params: Dict[str, jnp.ndarray]):
 
 
 def sh_derived(params, T_floor=None, softness: float = 20.0, nlat: int = 181):
-    """Temperatures [K] of the SH field: evening and morning at the equator and limb mean, pole, substellar, antistellar,
-    and the hotspot offset atan2(dT_EW, dT_DN) [deg]."""
+    """Temperatures [K] of the SH field: evening and morning at the equator and limb mean, pole, substellar,
+    antistellar, and the hotspot offset atan2(dT_EW, dT_DN) [deg]."""
     import numpy as np
     lat = np.linspace(-0.5 * np.pi, 0.5 * np.pi, nlat)
     c = sh_coeffs(params)
@@ -478,7 +492,9 @@ def terminator_limb_means(settings: SWSettings, params: Dict[str, jnp.ndarray], 
     Uniform in latitude. These can be compared between 1.5D, 2D and 3D, the SH coefficients cannot.
     """
     if settings.mode != "isothermal":
-        raise NotImplementedError("terminator_limb_means: T_field_mode isothermal only (two_profile mixes anchor profiles).")
+        raise NotImplementedError(
+            "terminator_limb_means: T_field_mode isothermal only (two_profile mixes anchor profiles)."
+        )
     # Points along the terminator
     lat = -0.5 * jnp.pi + (jnp.arange(nlat) + 0.5) * (jnp.pi / nlat)
     fns = {"T_field": field_function(settings, params, make_grid(settings.nlat, settings.nlon))[0]}
@@ -531,7 +547,7 @@ def T_kelp(lat, lon, params, T_floor=None, softness: float = 20.0):
     mt = a * mu
     H1, H2 = 2.0 * mt, 4.0 * mt ** 2 - 2.0
     ph = lon + 0.5 * jnp.pi - jnp.deg2rad(params["hotspot_offset"])
-    h = C / (w ** 2 * a ** 4 + 1.0) * jnp.exp(-0.5 * mt ** 2) * (mu * H1 * jnp.cos(ph) + a * w * (mt * H1 - H2) * jnp.sin(ph))
+    h = C / (w**2 * a**4 + 1.0) * jnp.exp(-0.5 * mt**2) * (mu * H1 * jnp.cos(ph) + a * w * (mt * H1 - H2) * jnp.sin(ph))
     T = params["T_eq_irr"] * (1.0 - g("A_B")) ** 0.25 * (1.0 + h)
     if T_floor is not None:
         T = T_floor + softness * jax.nn.softplus((T - T_floor) / softness)
@@ -567,7 +583,9 @@ def field_function(settings: SWSettings, params: Dict[str, jnp.ndarray], grid):
         def T_fn(la, lo):
             T = T0 * (1.0 + params["C_sw"] * (sample_field(S, grid, la, lo) - S_bar))
             if settings.T_floor is not None:
-                T = settings.T_floor + settings.floor_softness * jax.nn.softplus((T - settings.T_floor) / settings.floor_softness)
+                T = settings.T_floor + settings.floor_softness * jax.nn.softplus(
+                    (T - settings.T_floor) / settings.floor_softness
+                )
             return T
         return T_fn, T0 * (1.0 + params["C_sw"] * (S - S_bar))
     if settings.anchor == "terminator":
@@ -580,7 +598,9 @@ def field_function(settings: SWSettings, params: Dict[str, jnp.ndarray], grid):
         def T_fn(la, lo):
             T = params["T_term"] + params["dT_eq"] * (sample_field(S, grid, la, lo) - S_bar)
             if settings.T_floor is not None:
-                T = settings.T_floor + settings.floor_softness * jax.nn.softplus((T - settings.T_floor) / settings.floor_softness)
+                T = settings.T_floor + settings.floor_softness * jax.nn.softplus(
+                    (T - settings.T_floor) / settings.floor_softness
+                )
             return T
         return T_fn, params["T_term"] + params["dT_eq"] * (S - S_bar)
     # Shallow-water field, anchored at the nightside

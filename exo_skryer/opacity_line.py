@@ -23,7 +23,9 @@ def zero_line_opacity(state: Dict[str, jnp.ndarray], params: Dict[str, jnp.ndarr
     return jnp.zeros(shape)
 
 
-def compute_line_opacity(state: Dict[str, jnp.ndarray], opac: Dict[str, jnp.ndarray], params: Dict[str, jnp.ndarray]) -> jnp.ndarray:
+def compute_line_opacity(
+    state: Dict[str, jnp.ndarray], opac: Dict[str, jnp.ndarray], params: Dict[str, jnp.ndarray]
+) -> jnp.ndarray:
     """Line mass opacity, summed over species.
 
     k_line = sum_i vmr_i sigma_i(T, p) / (mu amu)

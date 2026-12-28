@@ -425,10 +425,16 @@ def _load_cloud(path: Path, cfg, wl: np.ndarray) -> None:
             n_clamp = int(np.sum((sg < s_ax[0]) | (sg > s_ax[-1])
                                  | (np.log10(r_g_um) < lr_ax[0]) | (np.log10(r_g_um) > lr_ax[-1])))
             if n_clamp:
-                print(f"[profile] {s}: {n_clamp} of {len(ps)} layers outside the optics grid "
-                      f"(r_g {10**lr_ax[0]:.3g}-{10**lr_ax[-1]:.3g} um, sigma {s_ax[0]:.3g}-{s_ax[-1]:.3g}); clamped to its edges")
+                print(
+                    f"[profile] {s}: {n_clamp} of {len(ps)} layers outside the optics grid "
+                    f"(r_g {10 ** lr_ax[0]:.3g}-{10 ** lr_ax[-1]:.3g} um, "
+                    f"sigma {s_ax[0]:.3g}-{s_ax[-1]:.3g}); clamped to its edges"
+                )
             if wl.min() < 10 ** lwl_ax[0] or wl.max() > 10 ** lwl_ax[-1]:
-                print(f"[warn] {s}: optics grid covers {10**lwl_ax[0]:.3g}-{10**lwl_ax[-1]:.3g} um; edge values used outside.")
+                print(
+                    f"[warn] {s}: optics grid covers {10 ** lwl_ax[0]:.3g}-{10 ** lwl_ax[-1]:.3g} um; "
+                    f"edge values used outside."
+                )
             x_wl = np.clip(np.log10(wl), lwl_ax[0], lwl_ax[-1])
             # Interpolate the grid
             f_r = PchipInterpolator(lr_ax, tab, axis=1)  # (3, nr, ns, nwl_tab)

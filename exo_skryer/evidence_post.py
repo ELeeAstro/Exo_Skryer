@@ -288,7 +288,10 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     for name, entry in report["sources"].items():
         print(f"[evidence] {name}: bridge logZ {entry['bridge_logZ']:.3f}, {entry['n_unique']} unique draws")
         if "harmonic" in entry:
-            print(f"[evidence] {name}: harmonic logZ {entry['harmonic']['logZ']:.3f} ± {entry['harmonic']['logZ_err']:.3f}")
+            print(
+                f"[evidence] {name}: harmonic logZ {entry['harmonic']['logZ']:.3f} "
+                f"± {entry['harmonic']['logZ_err']:.3f}"
+            )
     # Save the report
     for item, entry in report["splits"].items():
         print(f"[evidence] fraction below {item}: {entry['fraction_below']:.3f} ± {entry['err']:.3f}")
