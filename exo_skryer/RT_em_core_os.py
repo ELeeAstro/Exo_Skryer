@@ -137,7 +137,6 @@ def compute_emission_spectrum_1d_os(
     # Partial cloud cover, mix with the flux of the clear column
     if "f_cloud" in params and "cloud" in opacity_components:
         f_cloud = jnp.clip(params["f_cloud"], 0.0, 1.0)
-        k_tot_clear = k_tot_cloud - opacity_components["cloud"]
 
         # Same opacities without the cloud
         zeros = jnp.zeros_like(opacity_components["cloud"])
@@ -145,6 +144,7 @@ def compute_emission_spectrum_1d_os(
         opacity_clear["cloud"] = zeros
         opacity_clear["cloud_ssa"] = zeros
         opacity_clear["cloud_g"] = zeros
+        k_tot_clear = _sum_opacity_components_os(state, opacity_clear)
 
         # Flux of the clear column, and the average
         olr_clear, layer_contrib_clear = _olr_for_components(opacity_clear, k_tot_clear)
