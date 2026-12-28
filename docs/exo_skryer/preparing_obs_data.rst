@@ -62,7 +62,6 @@ The model spectrum is averaged over each bin with a response function:
 - Use a Gaussian when the spectrum is sampled more finely than its resolution.
 - Gaussians extend to 4 sigma on both sides of the centre. The model needs several wavelengths per sigma, there is a
   warning if it has fewer than 3.
-- With correlated-k tables the model only covers the bins, so the wings are cut at the ends of the data and at gaps.
 
 Limb spectra
 ------------

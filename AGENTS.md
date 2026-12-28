@@ -219,8 +219,6 @@ Tell the user if their question depends on one of these.
 | FastChem grids | `.npz` grids have no record of their C/O convention and are taken as `o_fixed` |
 | CIA and H- | zero below the lowest temperature of the table, held at the edge above the highest |
 | H- bound-free | no stimulated emission |
-| Correlated-k with a Gaussian response | the tables are cut at the bin edges, so the wings of the response are lost at the ends and at gaps |
-| Gaussian and filter responses | normalised with Simpson's rule but summed with the trapezium rule. 3% for 6 model points in the window, negligible for 20 |
 | Rayleigh scattering | no H2O |
 | `direct_nk` | single particle size only |
 | `eaa` | gradients are not finite for `ssa` = 1, hence the limit of 0.99 |

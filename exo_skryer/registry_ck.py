@@ -12,6 +12,8 @@ import numpy as np
 import h5py
 import zarr
 
+from .registry_bandpass import response_half_widths
+
 __all__ = [
     "runtime_cache",
     "CKRegistryEntry",
@@ -169,15 +171,16 @@ def _load_ck_h5(index: int, spec, path: str, obs: dict, use_full_grid: bool = Fa
     # (nP, nT, nwl, ng) to (nT, nP, nwl, ng)
     kcoeff_transposed = np.transpose(native_kcoeff, (1, 0, 2, 3))[:, :, sort_idx, :]
 
-    # Cut to the observed bins
+    # Cut to the response windows of the observed bins
     if use_full_grid:
         mask = np.ones_like(wavelengths, dtype=bool)
         print(f"[c-k] Using full wavelength grid for {name}: {len(wavelengths)} bins")
     else:
         wl_obs = np.asarray(obs["wl"], dtype=float)
         dwl_obs = np.asarray(obs["dwl"], dtype=float)
-        left_edges = wl_obs - dwl_obs
-        right_edges = wl_obs + dwl_obs
+        half = response_half_widths(wl_obs, dwl_obs, obs.get("response_mode"))
+        left_edges = wl_obs - half
+        right_edges = wl_obs + half
 
         mask = np.any(
             (wavelengths[None, :] >= left_edges[:, None]) & (wavelengths[None, :] <= right_edges[:, None]),
@@ -267,12 +270,13 @@ def _load_ck_zarr(index: int, spec, path: str, obs: dict, use_full_grid: bool = 
         raise ValueError(f"Invalid c-k table {path}: non-positive weight sum {wsum}.")
     g_weights = g_weights / wsum
 
-    # Keep only the wavelengths inside the data bins
+    # Cut to the response windows of the observed bins
     if not use_full_grid:
         wl_obs = np.asarray(obs["wl"], dtype=float)
         dwl_obs = np.asarray(obs["dwl"], dtype=float)
-        left_edges = wl_obs - dwl_obs
-        right_edges = wl_obs + dwl_obs
+        half = response_half_widths(wl_obs, dwl_obs, obs.get("response_mode"))
+        left_edges = wl_obs - half
+        right_edges = wl_obs + half
         mask = np.any(
             (wavelengths[None, :] >= left_edges[:, None]) & (wavelengths[None, :] <= right_edges[:, None]),
             axis=0,
@@ -358,12 +362,13 @@ def _load_ck_npz(index: int, spec, path: str, obs: dict, use_full_grid: bool = F
         raise ValueError(f"Invalid c-k table {path}: non-positive weight sum {wsum}.")
     g_weights = g_weights / wsum
 
-    # Keep only the wavelengths inside the data bins
+    # Cut to the response windows of the observed bins
     if not use_full_grid:
         wl_obs = np.asarray(obs["wl"], dtype=float)
         dwl_obs = np.asarray(obs["dwl"], dtype=float)
-        left_edges = wl_obs - dwl_obs
-        right_edges = wl_obs + dwl_obs
+        half = response_half_widths(wl_obs, dwl_obs, obs.get("response_mode"))
+        left_edges = wl_obs - half
+        right_edges = wl_obs + half
         mask = np.any(
             (wavelengths[None, :] >= left_edges[:, None]) & (wavelengths[None, :] <= right_edges[:, None]),
             axis=0,
