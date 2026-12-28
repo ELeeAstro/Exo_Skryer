@@ -550,22 +550,25 @@ is the grey limit.
 Madhusudhan & Seager (2009)
 ---------------------------
 
-Three regions, `Madhusudhan & Seager (2009) <https://ui.adsabs.harvard.edu/abs/2009ApJ...707...24M/abstract>`_, with
-:math:`x = \log_{10} p`:
+Three layers, `Madhusudhan & Seager (2009) <https://ui.adsabs.harvard.edu/abs/2009ApJ...707...24M/abstract>`_:
 
 .. math::
 
-   T(p) = \begin{cases}
-      T_{\rm ref} + \left(\frac{x - x_{0}}{a_{1}}\right)^{2} & p \le p_1 \\
-      T_{2} + \left(\frac{x - x_{2}}{a_{2}}\right)^{2} & p_1 < p \le p_3 \\
-      T_{3} & p > p_3
-   \end{cases}
+   \begin{aligned}
+   p_0 < p < p_1 &: \quad p = p_0 \, e^{a_1 (T - T_0)^{1/2}} \\
+   p_1 < p < p_3 &: \quad p = p_2 \, e^{a_2 (T - T_2)^{1/2}} \\
+   p > p_3 &: \quad T = T_3
+   \end{aligned}
 
-:math:`T_{\rm ref}` is the temperature at the top of the grid. :math:`T_{2}` and :math:`T_{3}` follow from continuity.
-The profile is inverted for :math:`p_2 > p_1`.
-
-The slopes are per dex in pressure, so ``a1`` and ``a2`` are those of Madhusudhan & Seager (2009) divided by
-:math:`\ln 10`.
+- ``T_ref`` is :math:`T_0`, the temperature at the top of the grid :math:`p_0`. :math:`T_2` and :math:`T_3` follow from
+  continuity.
+- ``a1`` and ``a2`` [K\ :sup:`-1/2`] are the :math:`\alpha_1` and :math:`\alpha_2` of the paper. Small values give a
+  steep change of temperature with pressure.
+- The profile is inverted for :math:`p_2 > p_1`. If the prior of ``log_10_P2`` is above that of ``log_10_P1``, all
+  profiles are inverted.
+- The kinks are smoothed over 0.7 dex in pressure, as in the paper.
+- Profiles with :math:`p_3 < p_1`, :math:`p_1` above the top of the grid or temperatures below zero are rejected by the
+  likelihood. NUTS needs a starting point that is not rejected.
 
 .. plot::
    :include-source:
@@ -581,24 +584,21 @@ The slopes are per dex in pressure, so ``a1`` and ``a2`` are those of Madhusudha
    p_top = np.log10(1e-6)
    p_lev = np.logspace(p_bot, p_top, nlev) * bar
 
-   # Example parameters
-   params = {
-       "a1": 0.51,
-       "a2": 0.51,
-       "log_10_P1": -4.0,
-       "log_10_P2": -2.0,
-       "log_10_P3": 1.0,
-       "T_ref": 1000.0
-   }
+   # Example parameters, without and with an inversion
+   params = {"a1": 0.6, "a2": 0.3, "log_10_P1": -1.0, "log_10_P2": -2.0, "log_10_P3": 1.0, "T_ref": 900.0}
+   params_inv = {"a1": 0.6, "a2": 0.3, "log_10_P1": -3.0, "log_10_P2": -1.0, "log_10_P3": 1.0, "T_ref": 1200.0}
    T_lev, T_lay = MandS(p_lev, params)
+   T_lev_inv, T_lay_inv = MandS(p_lev, params_inv)
 
    # Plot
    fig, ax = plt.subplots(figsize=(10, 5))
-   ax.semilogy(T_lev, p_lev/bar, c='mediumvioletred')
+   ax.semilogy(T_lev, p_lev/bar, c='mediumvioletred', label='no inversion')
+   ax.semilogy(T_lev_inv, p_lev/bar, c='darkorange', label='inversion')
    ax.set_xlabel('Temperature [K]', fontsize=16)
    ax.set_ylabel('pressure [bar]', fontsize=16)
    ax.set_title('Madhusudhan & Seager (2009) T-p Profile', fontsize=14)
    ax.tick_params(labelsize=14)
+   ax.legend(fontsize=12)
    ax.invert_yaxis()
    plt.tight_layout()
 
@@ -608,9 +608,9 @@ The slopes are per dex in pressure, so ``a1`` and ``a2`` are those of Madhusudha
      vert_Tp: mands
 
    params:
-     - { name: a1, dist: uniform, low: -2.0, high: 2.0, transform: logit, init: 0.5 }
-     - { name: a2, dist: uniform, low: -2.0, high: 2.0, transform: logit, init: -0.4 }
-     - { name: log_10_P1, dist: uniform, low: -4, high: 1, transform: logit, init: -2 }
-     - { name: log_10_P2, dist: uniform, low: -4, high: 1, transform: logit, init: -0.5 }
-     - { name: log_10_P3, dist: uniform, low: -4, high: 2, transform: logit, init: 1 }
-     - { name: T_ref, dist: uniform, low: 500.0, high: 3000.0, transform: logit, init: 800.0 }
+     - { name: a1, dist: uniform, low: 0.05, high: 4.6, transform: logit, init: 0.6 }
+     - { name: a2, dist: uniform, low: 0.05, high: 4.6, transform: logit, init: 0.3 }
+     - { name: log_10_P1, dist: uniform, low: -4, high: 1, transform: logit, init: -1 }
+     - { name: log_10_P2, dist: uniform, low: -4, high: 1, transform: logit, init: -2 }
+     - { name: log_10_P3, dist: uniform, low: -2, high: 2, transform: logit, init: 1 }
+     - { name: T_ref, dist: uniform, low: 500.0, high: 3000.0, transform: logit, init: 900.0 }

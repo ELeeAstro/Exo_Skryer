@@ -66,8 +66,8 @@ params:
     #- {name: log_10_p_t, dist: uniform, low: -7, high: 1, transform: logit, init: -2}
     #- {name: beta, dist: uniform, low: 0.01, high: 1.0, transform: logit, init: 0.5}
 
-  - { name: a1,        dist: uniform, low: 0.02, high: 2.00, transform: logit, init: 0.50 }
-  - { name: a2,        dist: uniform, low: 0.02, high: 2.00, transform: logit, init: 0.50 }
+  - { name: a1,        dist: uniform, low: 0.046, high: 4.60, transform: logit, init: 1.15 }
+  - { name: a2,        dist: uniform, low: 0.046, high: 4.60, transform: logit, init: 1.15 }
   - { name: log_10_P1, dist: uniform, low: -7.0, high: -3.0, transform: logit, init: -4.5 }  # [bar]
   - { name: log_10_P2, dist: uniform, low: -3.0, high: 0.0, transform: logit, init: -2.2 }  # [bar]
   - { name: log_10_P3, dist: uniform, low: 0.0, high:  3.0, transform: logit, init:  0.8 }  # [bar]

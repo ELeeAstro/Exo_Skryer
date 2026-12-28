@@ -239,46 +239,61 @@ def Modified_Guillot(p_lev: jnp.ndarray, params: Dict[str, jnp.ndarray]) -> Tupl
     return T_lev, T_lay
 
 
-def MandS(p_lev: jnp.ndarray, params: Dict[str, jnp.ndarray]) -> Tuple[jnp.ndarray, jnp.ndarray]:
-    """Madhusudhan & Seager (2009) three-region profile, with slopes per dex in pressure.
+# Width of the box-car in MandS [dex]
+_MS_SMOOTH_DEX = 0.7
 
-    T = T0 + ((log10 P - log10 P0) / a1)^2, so a1 and a2 are those of Madhusudhan & Seager (2009) divided by ln 10.
+
+def MandS(p_lev: jnp.ndarray, params: Dict[str, jnp.ndarray]) -> Tuple[jnp.ndarray, jnp.ndarray]:
+    """Three-layer profile of Madhusudhan & Seager (2009), Eqs. 1-2 with beta = 0.5.
+
+    - P0 < P < P1: P = P0 exp(a1 (T - T0)^0.5)
+    - P1 < P < P3: P = P2 exp(a2 (T - T2)^0.5), inverted for P2 > P1
+    - P > P3: T = T3
+
+    P0 is the top of the grid, T2 and T3 follow from continuity. The kinks are smoothed with a box-car of 0.7 dex,
+    10 of the 100 layers in the paper. NaN if P1 is above the grid, P3 < P1 or a temperature is not positive.
 
     Parameters
     ----------
     params : dict
-        ``a1``, ``a2`` [dex K^-1/2], ``log_10_P1``, ``log_10_P2``, ``log_10_P3`` [bar], ``T_ref`` [K] at the top.
+        ``a1``, ``a2`` [K^-1/2], ``log_10_P1``, ``log_10_P2``, ``log_10_P3`` [bar], ``T_ref`` [K], T0 in the paper.
     """
-    p_lev = jnp.asarray(p_lev)
+    # ln P [bar] of the levels and layer boundaries
+    ln10 = jnp.log(10.0)
+    x = jnp.log(jnp.asarray(p_lev) / bar)
+    x0 = jnp.min(x)
+    x1, x2, x3 = (params[k] * ln10 for k in ("log_10_P1", "log_10_P2", "log_10_P3"))
 
-    a1     = params["a1"]
-    a2     = params["a2"]
-    log_P1 = params["log_10_P1"]  # log10(bar)
-    log_P2 = params["log_10_P2"]
-    log_P3 = params["log_10_P3"]
-    T0     = params["T_ref"]
+    # T = T_ref + (ln(P / P_ref) / a)^2
+    T0 = params["T_ref"]
+    c1 = 1.0 / jnp.maximum(params["a1"] ** 2, 1e-24)
+    c2 = 1.0 / jnp.maximum(params["a2"] ** 2, 1e-24)
 
-    log_P  = jnp.log10(p_lev / bar)
-    log_P0 = jnp.min(log_P)  # top of the atmosphere
+    # Continuity at P1 and P3
+    T1 = T0 + c1 * (x1 - x0) ** 2
+    T2 = T1 - c2 * (x1 - x2) ** 2
+    T3 = T2 + c2 * (x3 - x2) ** 2
 
-    def inv_sq(lp, lp_ref, a):
-        a_safe = jnp.where(jnp.abs(a) > 1e-12, a, 1e-12)
-        return ((lp - lp_ref) / a_safe) ** 2
+    def T_integral(xx):
+        """Integral of T over ln P, from the top."""
+        y1 = jnp.clip(xx, x0, x1)
+        y2 = jnp.clip(xx, x1, x3)
+        layer_1 = T0 * (y1 - x0) + c1 * (y1 - x0) ** 3 / 3.0
+        layer_2 = T2 * (y2 - x1) + c2 * ((y2 - x2) ** 3 - (x1 - x2) ** 3) / 3.0
+        layer_3 = T3 * jnp.maximum(xx - x3, 0.0)
+        return layer_1 + layer_2 + layer_3
 
-    # Continuity at the boundaries
-    T1 = T0 + inv_sq(log_P1, log_P0, a1)
-    T2 = T1 - inv_sq(log_P1, log_P2, a2)
-    T3 = T2 + inv_sq(log_P3, log_P2, a2)
+    # Box-car average of the profile
+    half = 0.5 * _MS_SMOOTH_DEX * ln10
+    lo, hi = jnp.maximum(x - half, x0), x + half
+    T_lev = (T_integral(hi) - T_integral(lo)) / (hi - lo)
 
-    T_reg1 = T0 + inv_sq(log_P, log_P0, a1)   # P0 < P <= P1
-    T_reg2 = T2 + inv_sq(log_P, log_P2,  a2)  # P1 < P <= P3
-
-    in_reg1 = log_P <= log_P1
-    in_reg2 = (log_P > log_P1) & (log_P <= log_P3)
-
-    T_lev = jnp.where(in_reg1, T_reg1, jnp.where(in_reg2, T_reg2, T3))
+    # Reject profiles that are not possible
+    valid = (x1 >= x0) & (x3 >= x1) & jnp.all(T_lev > 0.0)
+    T_lev = jnp.where(valid, T_lev, jnp.nan)
     T_lay = 0.5 * (T_lev[:-1] + T_lev[1:])
     return T_lev, T_lay
+
 
 def Line(p_lev: jnp.ndarray,params: Dict[str, jnp.ndarray],) -> Tuple[jnp.ndarray, jnp.ndarray]:
     """Line et al. (2013) profile with two visible channels.
