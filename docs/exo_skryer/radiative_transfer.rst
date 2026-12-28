@@ -44,6 +44,6 @@ with ``rt_precision: float64``.
 Precision
 ---------
 
-``physics.rt_precision`` is ``float32`` or ``float64``. Transmission uses ``float32`` by default and emission
-``float64``. In emission ``float32`` is available for ``eaa``, ``dda`` and ``sh4``. The hydrostatic equilibrium, ray
-geometry, chemistry and likelihood are always in ``float64``.
+``physics.rt_precision`` is ``float32`` or ``float64``. ``float64`` is recommended for both. Transmission uses
+``float32`` by default and emission ``float64``. In emission ``float32`` is available for ``eaa``, ``dda`` and
+``sh4``. The hydrostatic equilibrium, ray geometry, chemistry and likelihood are always in ``float64``.

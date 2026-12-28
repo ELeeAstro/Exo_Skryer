@@ -29,9 +29,16 @@ Choosing a scheme:
 
 - first retrieval: `transit_1d` or `emission_1d` with correlated-k tables and `nautilus` or `dynesty`
 - separate evening and morning limb spectra: `transit_1_5d`
-- weak or no scattering in emission: `eaa`, the fastest solver
-- scattering clouds in emission: `dda` or `sh4`, with `adding_doubling` as a check
+- emission: `dda`, with `adding_doubling` as a check for scattering clouds. `eaa` only for weak or no scattering
 - chemical equilibrium: `fastchem_grid_jax` with a grid, or `chemulator`, which needs no other files
+
+Recommended settings, to set in the YAML file as they are not all the default of the code:
+
+| Option | Transmission | Emission |
+|---|---|---|
+| `physics.rt_precision` | `float64` | `float64` |
+| `physics.em_scheme` | - | `dda` |
+| `opac.ck_mix`, for correlated-k | `TRANS` | `RORR` or `PRAS`, as `TRANS` is only for transmission |
 
 ## Requirements
 

@@ -221,7 +221,7 @@ Tell the user if their question depends on one of these.
 | `eaa` | gradients are not finite for `ssa` = 1, hence the limit of 0.99 |
 | `adding_doubling` | uses a deprecated JAX function (`jax.experimental.shard_map`) |
 | Refraction, reflected light | not connected to the forward model |
-| Emission in float32 | not tested on a GPU or in a retrieval |
+| Emission in float32 | not tested in a retrieval |
 | Web app | no 2D, 3D or `emission_1_5d`, no `file` or `optics_grid` schemes, no emission precision |
 
 None of these are decided: do not fix them as part of another change.

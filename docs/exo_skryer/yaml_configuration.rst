@@ -157,9 +157,9 @@ Schemes
    * - ``emission_mode``
      - ``planet``, ``brown_dwarf``. See :doc:`RT_em`
    * - ``em_scheme``
-     - ``eaa`` (default), ``toon89``, ``dda``, ``sh4``, ``adding_doubling``. See :doc:`RT_em`
+     - ``eaa`` (default), ``toon89``, ``dda`` (recommended), ``sh4``, ``adding_doubling``. See :doc:`RT_em`
    * - ``rt_precision``
-     - ``float32``, ``float64``. See below
+     - ``float32``, ``float64`` (recommended). See below
    * - ``sector_loop``
      - ``vmap`` (default), ``map``. ``map`` calculates the sectors one after another, with less memory
    * - ``contri_func``
@@ -172,11 +172,11 @@ Any scheme can also be your own function, ``mypackage.module:function``.
 Precision
 ---------
 
-``rt_precision`` sets the precision of the opacities, optical depths and radiative transfer. ``float32`` is faster and
-needs about half the memory. The altitude, ray geometry, chemistry, ``RORR`` and ``PRAS`` mixing and likelihood are
-always in ``float64``.
+``rt_precision`` sets the precision of the opacities, optical depths and radiative transfer. ``float64`` is
+recommended for transmission and emission. ``float32`` needs about half the memory and is faster on a CPU. The
+altitude, ray geometry, chemistry, ``RORR`` and ``PRAS`` mixing and likelihood are always in ``float64``.
 
-- Transmission: ``float32`` is the default.
+- Transmission: ``float32`` is the default, set ``rt_precision: float64`` for the recommended precision.
 - Emission: ``float64`` is the default. ``float32`` is available for ``eaa``, ``dda`` and ``sh4``.
 
 Mass instead of gravity
@@ -470,7 +470,8 @@ opac
    * - ``ck``
      - ``true`` if the ``line`` tables are correlated-k, ``false`` for opacity sampling
    * - ``ck_mix``
-     - ``RORR`` (default), ``PRAS``, ``TRANS``. How the k-tables of the species are mixed, see below
+     - ``RORR`` (default), ``PRAS``, ``TRANS`` (recommended for transmission). How the k-tables of the species are
+       mixed, see below
    * - ``T_interp``
      - ``pchip`` (default), ``linear``. Interpolation of the tables in log T. It is linear in log p
    * - ``cloud_interp``
@@ -487,7 +488,8 @@ opac
      - list with the n,k file or optics table of the cloud, ``{path: <file>}``
 
 - ``pchip`` has a continuous gradient at the points of the tables, which helps samplers that use gradients.
-- ``TRANS`` is the fastest mixing and only for transmission. ``PRAS`` is for ``transit_1d`` and emission.
+- ``TRANS`` is the fastest mixing and recommended for transmission. It cannot be used for emission.
+  ``PRAS`` is for ``transit_1d`` and emission.
 - Line tables can be ``.zarr.zip``, ``.zarr`` or ``.npz``, and for correlated-k also ``.h5``.
 - With ``opac_cloud: file`` the ``cloud`` list has one entry for each species, see below.
 

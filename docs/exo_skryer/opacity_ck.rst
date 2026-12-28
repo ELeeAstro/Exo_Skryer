@@ -19,6 +19,7 @@ Correlated-k tables give the opacity distribution in each wavelength bin at the 
 - ``opac.ck`` must be ``True`` for ``opac_line: ck``.
 - All tables must have the same wavelengths and g points.
 - Species are mixed with ``opac.ck_mix``: :doc:`ck_mix_RORR`, :doc:`ck_mix_PRAS` or :doc:`ck_mix_TRANS`.
+  ``TRANS`` is recommended for transmission. Emission needs ``RORR`` or ``PRAS``.
 - Interpolation is linear in log p, and PCHIP in log T (``opac.T_interp``).
 - Tables are read from ``.zarr.zip``, ``.zarr``, ``.h5``, ``.hdf5`` and ``.npz``. See :doc:`dace_tools` to make them.
 - The resolution of the tables should be well above that of the data.

@@ -14,13 +14,13 @@ The emission solvers include thermal emission and multiple scattering in plane-p
      - Use
    * - ``eaa``
      - extended absorption approximation
-     - default and fastest, for weak scattering
+     - default, for weak or no scattering
    * - ``toon89``
      - two-stream with source function, Toon et al. (1989)
      - comparison with other codes
    * - ``dda``
      - four-stream discrete ordinates, adding method
-     - scattering clouds
+     - recommended, also for scattering clouds
    * - ``sh4``
      - four-stream spherical harmonics, Rooney et al. (2024)
      - scattering clouds
