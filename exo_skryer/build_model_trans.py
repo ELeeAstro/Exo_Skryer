@@ -45,21 +45,18 @@ from .build_common import (
     make_mu_kernel,
     make_opacity_fn,
     make_profile_fn,
+    parse_rt_precision,
     select_model,
     validate_model,
 )
 from .data_constants import bar
 from .instru_convolve import apply_response_functions_cached, get_bandpass_cache
 from .RT_trans_core_ck import column_dtau_ck, column_dtau_ck_trans, sector_dR2_ro, _get_ck_weights
-from .RT_trans_core_os import RT_PRECISIONS, column_dtau_os, sector_dR2
+from .RT_trans_core_os import column_dtau_os, sector_dR2
 from .RT_trans_geometry import SECTOR_LOOPS, azimuth_weights, insert_zone_edge
 from .trans_schemes import ColumnContext, select_column_scheme
 
 __all__ = ["build_forward_model_trans"]
-
-_PRECISION_ALIASES = {"f32": "float32", "single": "float32", "32": "float32",
-                      "f64": "float64", "double": "float64", "64": "float64"}
-
 
 def _flag(raw) -> bool:
     return str(raw).strip().lower() in ("true", "1", "yes", "on")
@@ -123,11 +120,7 @@ def build_forward_model_trans(
     if sector_loop not in SECTOR_LOOPS:
         raise ValueError(f"physics.sector_loop must be one of {SECTOR_LOOPS}, got {sector_loop!r}.")
     # Precision of the opacity sums and the RT: float32 (default) or float64 (physics.rt_precision).
-    raw_precision = str(getattr(cfg.physics, "rt_precision", "float32")).strip().lower()
-    rt_precision = _PRECISION_ALIASES.get(raw_precision, raw_precision)
-    if rt_precision not in RT_PRECISIONS:
-        raise ValueError(f"physics.rt_precision must be float32 or float64 (or f32/f64, single/double, "
-                         f"32/64), got {raw_precision!r}.")
+    rt_precision = parse_rt_precision(cfg, "float32")
 
     nlay = int(getattr(cfg.physics, "nlay", 99))
     # Diagnostics only: limb-average band full width [deg], capped at the scheme's band (None: scheme's).

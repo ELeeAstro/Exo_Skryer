@@ -36,8 +36,10 @@ from .build_common import (
     make_opacity_fn,
     check_model_traces,
     attach_runtime,
+    parse_rt_precision,
 )
 from .instru_convolve import apply_response_functions_cached, get_bandpass_cache
+from .RT_em_solvers import FLOAT32_EM_SCHEMES
 from .limb_asymmetry import ANCHOR_TAGS, stack_anchor_params
 
 __all__ = ['build_forward_model_em']
@@ -98,6 +100,13 @@ def build_forward_model_em(
         if not {"F_star", "F_star_joint"} & {p.name for p in cfg.params}:
             raise ValueError("Planet emission mode requires either stellar_flux input or parameter 'F_star'.")
 
+    # Precision of the opacity sums, Planck function and solver (physics.rt_precision).
+    low = parse_rt_precision(cfg, "float64") == "float32"
+    em_scheme = str(getattr(cfg.physics, "em_scheme", "eaa")).strip().lower()
+    if low and em_scheme not in FLOAT32_EM_SCHEMES:
+        raise ValueError(f"physics.rt_precision: float32 is not accurate enough with em_scheme '{em_scheme}'; "
+                         f"use float64, or em_scheme eaa, dda or sh4.")
+
     nlay = int(getattr(cfg.physics, "nlay", 99))
     wl_hi = jnp.asarray(np.asarray(XS.master_wavelength_cut(), dtype=float))
     has_stellar_flux = jnp.asarray(1 if stellar_flux is not None else 0, dtype=jnp.int32)
@@ -120,9 +129,15 @@ def build_forward_model_em(
         state["stellar_flux"] = stellar_flux_runtime
         state["has_stellar_flux"] = has_stellar_flux_runtime
 
+        if low:
+            state["opac_float32"] = 1                  # opacity sums in float32 (aux_functions.opac_dtype)
         components = opacities(state, full_params, opac)
+        rt_state = state
+        if low:
+            rt_state = {**state, **{k: state[k].astype(jnp.float32) for k in ("wl", "T_lev", "rho_lay", "dz")}}
+            components = {k: v.astype(jnp.float32) for k, v in components.items()}
         # RT kernels return (spectrum, contrib_func); contrib_func is zeros when off.
-        D_hires, contrib_func = spec.rt(state, full_params, components, opac)
+        D_hires, contrib_func = spec.rt(rt_state, full_params, components, opac)
         return D_hires, contrib_func, state, components
 
     def diagnostics(state, components):

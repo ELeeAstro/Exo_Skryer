@@ -154,6 +154,21 @@ def _scheme_name(phys, key: str, default=None, required: bool = False) -> str:
     return str(raw).strip().lower()
 
 
+_PRECISION_ALIASES = {"f32": "float32", "single": "float32", "32": "float32",
+                      "f64": "float64", "double": "float64", "64": "float64"}
+
+
+def parse_rt_precision(cfg, default: str) -> str:
+    """``physics.rt_precision`` as "float32" or "float64"; ``default`` when it is not set."""
+    raw = getattr(cfg.physics, "rt_precision", None)
+    raw = str(default if raw is None else raw).strip().lower()
+    precision = _PRECISION_ALIASES.get(raw, raw)
+    if precision not in ("float32", "float64"):
+        raise ValueError(f"physics.rt_precision must be float32 or float64 (or f32/f64, single/double, "
+                         f"32/64), got {raw!r}.")
+    return precision
+
+
 def _parse_ck_mix(cfg) -> CkMix:
     raw = str(getattr(cfg.opac, "ck_mix", "RORR")).strip().upper()
     try:

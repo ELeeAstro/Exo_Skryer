@@ -151,7 +151,7 @@ def compute_emission_spectrum_1d_os(
         layer_contrib_flux = layer_contrib_cloud
 
     s_dilute = jnp.asarray(params.get("s_dilute", 1.0))
-    top_flux = s_dilute * olr
+    top_flux = s_dilute * jnp.asarray(olr, dtype=float)     # scaled in float64: R^2 F_star nears the float32 range
     if state.get("is_brown_dwarf", False):
         R0 = jnp.asarray(state["R0"], dtype=top_flux.dtype)
         D = params["D"]

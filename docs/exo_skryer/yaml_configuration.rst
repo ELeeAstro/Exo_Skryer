@@ -650,6 +650,12 @@ determines which retrieval parameters (in ``params``) you must provide.
   * ``float32`` is faster and needs about half the memory; the contraction uses
     ``Precision.HIGHEST``, so GPUs do not drop to TF32.
 
+``physics.rt_precision`` (emission)
+  For ``emission_1d`` / ``emission_1_5d`` the default is ``float64``, unlike transit. ``float32`` (same
+  aliases) runs the opacity sums, the Planck function and the solver in single precision; the
+  atmosphere, chemistry, RORR/PRAS mixing, flux scaling and instrument binning stay in ``float64``.
+  It is available for ``em_scheme`` ``eaa``, ``dda`` and ``sh4``; the other schemes raise an error.
+
 ``physics.emission_mode``
   Only relevant for ``physics.rt_scheme: emission_1d`` / ``emission_1_5d``.
 

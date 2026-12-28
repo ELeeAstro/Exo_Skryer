@@ -32,7 +32,7 @@ import jax.numpy as jnp
 from jax import lax
 
 __all__ = ["solve_alpha_eaa", "solve_toon89", "solve_dda", "solve_adding_doubling",
-           "make_adding_doubling_solver", "solve_sh4", "get_emission_solver"]
+           "make_adding_doubling_solver", "solve_sh4", "get_emission_solver", "FLOAT32_EM_SCHEMES"]
 
 
 
@@ -318,6 +318,8 @@ _W = (0.5, 0.5)
 _NMOM = 4
 _W_MAX = 1.0 - 1.0e-6
 _DTAU_MIN = 1.0e-10
+# float32 only: thinner layers are taken as isothermal in Eu - Ed, an O(dtau^2) term below round-off
+_DTAU_SLOPE_F32 = 3.0e-4
 
 
 def _phase_products() -> Tuple[np.ndarray, np.ndarray]:
@@ -357,8 +359,8 @@ def _sub(A, B):
 
 
 def _phase_matrix(chi, PP):
-    """Quadrature-weighted phase matrix sum_l chi_l PP[l, i, j]."""
-    return tuple(sum(chi[l] * PP[l, i, j] for l in range(_NMOM)) for i in range(2) for j in range(2))
+    """Quadrature-weighted phase matrix sum_l chi_l PP[l, i, j] (Python floats keep the dtype of chi)."""
+    return tuple(sum(chi[l] * float(PP[l, i, j]) for l in range(_NMOM)) for i in range(2) for j in range(2))
 
 
 def _layer_rt(dtau, w0, B_top, B_bot, chi):
@@ -366,71 +368,72 @@ def _layer_rt(dtau, w0, B_top, B_bot, chi):
 
     Returns R, T (2x2), equal from either side, and the thermal sources Eu
     (emitted up at the top) and Ed (emitted down at the bottom), (2,).
+
+    Written without differences of nearly equal numbers in thin layers. With the modes'
+    X = Gp + Gm, Y = Gm - Gp, E = exp(-k dtau) and F = 1 - E (expm1):
+      S1 = 1 - (R + T) = Y F (Gm + Gp E)^-1,   S2 = 1 + (R - T) = X F (Gm F + Y E)^-1
+      Eu + Ed = (B_top + B_bot) S1 1,          Eu - Ed = dB (2 S2 d / dtau - 2 + S2 1)
     """
     tiny = jnp.finfo(dtau.dtype).tiny
     thin = dtau <= _DTAU_MIN
     dtau = jnp.where(thin, 1.0, dtau)
     r0, r1 = 1.0 / _MU[0], 1.0 / _MU[1]
-    Ws = _phase_matrix(chi, _PP_S)
-    Wd = _phase_matrix(chi, _PP_D)
-
-    # mu dI+/dtau = alpha I+ - beta I-,  dI-/dtau = beta I+ - alpha I-
+    Ws, Wd = _phase_matrix(chi, _PP_S), _phase_matrix(chi, _PP_D)
     al = ((1.0 - w0 * Ws[0]) * r0, -w0 * Ws[1] * r0, -w0 * Ws[2] * r1, (1.0 - w0 * Ws[3]) * r1)
     bt = (w0 * Wd[0] * r0, w0 * Wd[1] * r0, w0 * Wd[2] * r1, w0 * Wd[3] * r1)
+    # mu dI+/dtau = alpha I+ - beta I-,  dI-/dtau = beta I+ - alpha I-
     amb, apb = _sub(al, bt), _add(al, bt)
     Q = _mm(apb, amb)
-
-    # Eigenvalues k^2 of Q; smaller root via det/lam1 to avoid cancellation
     tr = Q[0] + Q[3]
     det = Q[0] * Q[3] - Q[1] * Q[2]
-    lam1 = 0.5 * (tr + jnp.sqrt(jnp.maximum(tr**2 - 4.0 * det, tiny)))
+    # Eigenvalues k^2 of Q; smaller root via det/lam1 to avoid cancellation
+    lam1 = 0.5 * (tr + jnp.sqrt(jnp.maximum((Q[0] - Q[3]) ** 2 + 4.0 * Q[1] * Q[2], tiny)))
     k1 = jnp.sqrt(lam1)
     k2 = jnp.sqrt(jnp.maximum(det / lam1, tiny))
 
-    # Decaying modes: I+ = Gp e^{-k tau}, I- = Gm e^{-k tau}, Gp/Gm = (X -/+ Y)/2, Y = (alpha-beta) X/k
+    # Mode vectors X (unit norm) and Y = (alpha - beta) X / k
     def mode(k):
         lam = k * k
-        v1 = (Q[1], lam - Q[0])
-        v2 = (lam - Q[3], Q[2])
+        v1, v2 = (Q[1], lam - Q[0]), (lam - Q[3], Q[2])
         n1, n2 = v1[0]**2 + v1[1]**2, v2[0]**2 + v2[1]**2
         use1 = n1 >= n2
-        s1 = 1.0 / jnp.sqrt(jnp.maximum(n1, tiny))
-        s2 = 1.0 / jnp.sqrt(jnp.maximum(n2, tiny))
+        s1, s2 = 1.0 / jnp.sqrt(jnp.maximum(n1, tiny)), 1.0 / jnp.sqrt(jnp.maximum(n2, tiny))
         X = (jnp.where(use1, v1[0] * s1, v2[0] * s2), jnp.where(use1, v1[1] * s1, v2[1] * s2))
         Y = _mv(amb, X)
-        return ((X[0] - Y[0] / k) * 0.5, (X[1] - Y[1] / k) * 0.5), ((X[0] + Y[0] / k) * 0.5, (X[1] + Y[1] / k) * 0.5)
+        return X, (Y[0] / k, Y[1] / k)
 
-    (gp1, gm1), (gp2, gm2) = mode(k1), mode(k2)
-    Gp = (gp1[0], gp2[0], gp1[1], gp2[1])  # columns are the modes
-    Gm = (gm1[0], gm2[0], gm1[1], gm2[1])
-    e1, e2 = jnp.exp(-k1 * dtau), jnp.exp(-k2 * dtau)
-    GpE = (Gp[0] * e1, Gp[1] * e2, Gp[2] * e1, Gp[3] * e2)
-    GmE = (Gm[0] * e1, Gm[1] * e2, Gm[2] * e1, Gm[3] * e2)
+    (x1, y1), (x2, y2) = mode(k1), mode(k2)
+    # Columns are the modes; decaying modes I+ = Gp e^{-k tau}, I- = Gm e^{-k tau}
+    X = (x1[0], x2[0], x1[1], x2[1])
+    Y = (y1[0], y2[0], y1[1], y2[1])
+    Gp = tuple(0.5 * (a - b) for a, b in zip(X, Y))
+    Gm = tuple(0.5 * (a + b) for a, b in zip(X, Y))
+    F1, F2 = -jnp.expm1(-k1 * dtau), -jnp.expm1(-k2 * dtau)
+    col = lambda A, a, b: (A[0] * a, A[1] * b, A[2] * a, A[3] * b)
+    E1, E2 = 1.0 - F1, 1.0 - F2
+    S1 = _mm(col(Y, F1, F2), _inv(_add(Gm, col(Gp, E1, E2))))
+    S2 = _mm(col(X, F1, F2), _inv(_add(col(Gm, F1, F2), col(Y, E1, E2))))
+    I = (1.0, 0.0, 0.0, 1.0)
+    R = tuple(0.5 * (b - a) for a, b in zip(S1, S2))
+    T = tuple(i - 0.5 * (a + b) for i, a, b in zip(I, S1, S2))
 
-    # R + T = (Gp + Gm E)(Gm + Gp E)^-1,  R - T = (Gp - Gm E)(Gm - Gp E)^-1
-    P1 = _mm(_add(Gp, GmE), _inv(_add(Gm, GpE)))
-    P2 = _mm(_sub(Gp, GmE), _inv(_sub(Gm, GpE)))
-    R = tuple(0.5 * (a + b) for a, b in zip(P1, P2))
-    T = tuple(0.5 * (a - b) for a, b in zip(P1, P2))
-
-    # Thermal particular solution, B linear in tau: I+/- = B(tau) +/- d B1, (E - w (Ws - Wd)) d = mu
-    B1 = (B_bot - B_top) / dtau
+    # Thermal particular solution, B linear in tau: I+/- = B(tau) +/- d dB/dtau, (E - w (Ws - Wd)) d = mu
     Wm = _sub(Ws, Wd)
     d = _mv(_inv((1.0 - w0 * Wm[0], -w0 * Wm[1], -w0 * Wm[2], 1.0 - w0 * Wm[3])), _MU)
-    P2d = _mv(P2, d)
+    S2d = _mv(S2, d)
+    dB = B_bot - B_top
+    if dtau.dtype == jnp.float32:
+        dB = jnp.where(dtau < _DTAU_SLOPE_F32, 0.0, dB)
     Eu, Ed = [], []
     for i in range(2):
-        sum_o = (B_top + B_bot) * (1.0 - P1[2 * i] - P1[2 * i + 1])
-        dif_o = (B_top - B_bot) * (1.0 - P2[2 * i] - P2[2 * i + 1]) + 2.0 * B1 * (d[i] + P2d[i])
+        sum_o = (B_top + B_bot) * (S1[2 * i] + S1[2 * i + 1])
+        dif_o = dB * (2.0 * (S2d[i] / dtau) - 2.0 + S2[2 * i] + S2[2 * i + 1])
         Eu.append(0.5 * (sum_o + dif_o))
         Ed.append(0.5 * (sum_o - dif_o))
-
     # Optically negligible layers are transparent
     R = tuple(jnp.where(thin, 0.0, x) for x in R)
-    T = tuple(jnp.where(thin, i, x) for i, x in zip((1.0, 0.0, 0.0, 1.0), T))
-    Eu = tuple(jnp.where(thin, 0.0, x) for x in Eu)
-    Ed = tuple(jnp.where(thin, 0.0, x) for x in Ed)
-    return R, T, Eu, Ed
+    T = tuple(jnp.where(thin, i, x) for i, x in zip(I, T))
+    return (R, T, tuple(jnp.where(thin, 0.0, x) for x in Eu), tuple(jnp.where(thin, 0.0, x) for x in Ed))
 
 
 def solve_dda(
@@ -1249,7 +1252,16 @@ def solve_sh4(
     (the SDA layer R, T, which share SH4's eigen-solution) and then each layer's four
     coefficients from an independent 4 x 4 solve; "thomas" solves the block-tridiagonal system
     as the Fortran. Both give the same solution; "adding" has only two short 2 x 2 scans.
+
+    float32 inputs use :func:`_solve_sh4_f32`, the same method in a cancellation-free form.
     """
+    if jnp.asarray(be_levels).dtype == jnp.float32:
+        if top_iso or method != "adding":
+            raise ValueError("solve_sh4 in float32 supports only method='adding' with top_iso=False")
+        be32 = jnp.asarray(be_levels)
+        bi32 = jnp.broadcast_to(jnp.asarray(be_internal, jnp.float32), be32[0].shape)
+        return _solve_sh4_f32(be32, *(jnp.asarray(x, jnp.float32) for x in (dtau_layers, ssa, g_phase)),
+                              bi32, return_layer_contrib)
     be = jnp.asarray(be_levels)[::-1]
     dtype = be.dtype
     nlay = be.shape[0] - 1
@@ -1447,11 +1459,149 @@ def solve_sh4(
     return olr, contrib[::-1]
 
 
+def _sh4_slope(be, dtau):
+    """(iso mask, B0, B1, dB) for top-first levels."""
+    iso = dtau <= _DTAU_SLOPE_F32
+    dB = jnp.where(iso, 0.0, be[1:] - be[:-1])
+    return jnp.where(iso, 0.5 * (be[1:] + be[:-1]), be[:-1]), dB / jnp.where(iso, 1.0, dtau), dB
+
+
+def _sh4_h_up(x):
+    """1 - (1 + x) exp(-x)"""
+    s = x < 0.3
+    y = jnp.where(s, x, 0.0)
+    ser = y * y * (1/2 + y * (-1/3 + y * (1/8 + y * (-1/30 + y * (1/144 - y / 840)))))
+    z = jnp.where(s, 1.0, x)
+    return jnp.where(s, ser, 1.0 - (1.0 + z) * jnp.exp(-z))
+
+
+def _sh4_h_dn(x):
+    """x - 1 + exp(-x)"""
+    s = x < 0.3
+    y = jnp.where(s, x, 0.0)
+    ser = y * y * (1/2 + y * (-1/6 + y * (1/24 + y * (-1/120 + y * (1/720 - y / 5040)))))
+    z = jnp.where(s, 1.0, x)
+    return jnp.where(s, ser, z - 1.0 + jnp.exp(-z))
+
+
+def _sh4_exp_diff(lam, ru, dtau):
+    """(exp(-lam dtau) - exp(-ru dtau)) / (ru - lam), positive, regular at lam = ru"""
+    x = jnp.abs(ru - lam) * dtau
+    s = x < 1.0e-3
+    xs = jnp.where(s, 1.0, x)
+    phi = jnp.where(s, 1.0 - 0.5 * x + x * x / 6.0, -jnp.expm1(-xs) / xs)
+    return dtau * jnp.exp(-jnp.minimum(lam, ru) * dtau) * phi
+
+
+def _solve_sh4_f32(be_levels, dtau_layers, ssa, g_phase, be_internal, return_layer_contrib=False):
+    """:func:`solve_sh4` (adding, cold top) in a form that keeps its accuracy in float32.
+
+    The layer operators are built from S1 = 1 - (T + R) and S2 = 1 - (T - R), both formed with
+    expm1 rather than by subtraction, as in the dda ``_layer_rt``; the thermal sources and the
+    source-function integrals are written so that the large slope dB/dtau of thin layers never
+    has to cancel. Same inputs and outputs as :func:`solve_sh4`.
+    """
+    pi = float(np.pi)
+    mm, mv, inv = _sh4_mm2, _sh4_mv2, _sh4_inv2
+    be = be_levels[::-1]
+    w_in, g = jnp.clip(ssa[::-1], 0.0, 1.0), g_phase[::-1]
+    ff = (g * g) ** 2
+    ff = jnp.where((w_in > 0.0) & (ff > 1.0e-12) & (ff < 1.0 - 1.0e-12), ff, 0.0)
+    rf = 1.0 / (1.0 - ff)
+    w0 = jnp.minimum(w_in * (1.0 - ff) / (1.0 - w_in * ff), _W_MAX)
+    dtau = dtau_layers[::-1] * (1.0 - w_in * ff)
+    wm1, wm2, wm3 = 3.0 * (g - ff) * rf, 5.0 * (g**2 - ff) * rf, 7.0 * (g**3 - ff) * rf
+    a0, a1, a2, a3 = 1.0 - w0, 3.0 - w0 * wm1, 5.0 - w0 * wm2, 7.0 - w0 * wm3
+    B0, B1, dB = _sh4_slope(be, dtau)
+
+    beta = a0 * a1 + 4.0 * a0 * a3 / 9.0 + a2 * a3 / 9.0
+    gama = a0 * a1 * a2 * a3 / 9.0
+    disc = jnp.sqrt(jnp.maximum(beta**2 - 4.0 * gama, 0.0))
+    lam1, lam2 = jnp.sqrt(0.5 * (beta + disc)), jnp.sqrt(2.0 * gama / (beta + disc))
+    R1, R2 = -a0 / lam1, -a0 / lam2
+    Q1, Q2 = 0.5 * (a0 * a1 / lam1**2 - 1.0), 0.5 * (a0 * a1 / lam2**2 - 1.0)
+    L1, L2 = -1.5 / a3 * (a0 * a1 / lam1 - lam1), -1.5 / a3 * (a0 * a1 / lam2 - lam2)
+    # Even / odd parts of the hemispheric mode moments: Ap = ev + od (up), Am = ev - od (down)
+    ev = tuple(_TWO_PI * x for x in (0.5 + 0.625 * Q1, 0.5 + 0.625 * Q2, -0.125 + 0.625 * Q1, -0.125 + 0.625 * Q2))
+    od = tuple(_TWO_PI * x for x in (R1, R2, L1, L2))
+    Ap, Am = tuple(a + b for a, b in zip(ev, od)), tuple(a - b for a, b in zip(ev, od))
+    F1, F2 = -jnp.expm1(-lam1 * dtau), -jnp.expm1(-lam2 * dtau)
+    F, E = (F1, F2, F1, F2), (1.0 - F1, 1.0 - F2, 1.0 - F1, 1.0 - F2)
+    Si = inv(tuple(a + b * e for a, b, e in zip(Am, Ap, E)))
+    Di = inv(tuple(-2.0 * o + b * f for o, b, f in zip(od, Ap, F)))           # Am - Ap E
+    S1 = mm(tuple(-2.0 * o * f for o, f in zip(od, F)), Si)                    # 1 - (R + T)
+    S2 = mm(tuple(2.0 * e * f for e, f in zip(ev, F)), Di)
+    # X = T + R = (Am E + Ap)(Am + Ap E)^-1 = 1 - S1;  Y = T - R = (Am E - Ap)(Am - Ap E)^-1 = 1 - S2
+    I = (1.0, 0.0, 0.0, 1.0)
+    T = tuple(i - 0.5 * (a + b) for i, a, b in zip(I, S1, S2))
+    R = tuple(0.5 * (b - a) for a, b in zip(S1, S2))
+    # Particular solution: moments P(B) = 2 pi B (1/2, -1/8), slope part +/- v on the first moment
+    vt = _TWO_PI / a1
+    Bs = 2.0 * B0 + dB
+    cP = (pi, -0.25 * pi)
+    sm = [Bs * (S1[2*i] * cP[0] + S1[2*i+1] * cP[1]) for i in range(2)]
+    df = [2.0 * B1 * S2[2*i] * vt - dB * (2.0 * cP[i] - S2[2*i] * cP[0] - S2[2*i+1] * cP[1]) for i in range(2)]
+    Eu = tuple(0.5 * (a + b) for a, b in zip(sm, df))
+    Ed = tuple(0.5 * (a - b) for a, b in zip(sm, df))
+
+    one, zero = jnp.ones_like(be[0]), jnp.zeros_like(be[0])
+    ImI = lambda M: inv((1.0 - M[0], -M[1], -M[2], 1.0 - M[3]))
+    add2 = lambda a, b: tuple(x + y for x, y in zip(a, b))
+
+    def up(c, x):
+        Rb, Su = c
+        Rk, Tk, Euk, Edk = x
+        A = mm(Tk, ImI(mm(Rb, Rk)))
+        return (add2(Rk, mm(A, mm(Rb, Tk))), add2(Euk, mv(A, add2(Su, mv(Rb, Edk))))), (Rb, Su)
+    _, (Rb, Su) = lax.scan(up, ((one, zero, zero, one), (pi * be_internal, -0.25 * pi * be_internal)),
+                           (R, T, Eu, Ed), reverse=True)
+
+    def down(d, x):
+        Rk, Tk, Edk, Rbk, Suk = x
+        db = mv(ImI(mm(Rk, Rbk)), add2(add2(mv(Tk, d), mv(Rk, Suk)), Edk))
+        return db, (d, db)
+    _, (dt, db) = lax.scan(down, (zero, zero), (R, T, Ed, Rb, Su))
+    ub = add2(Su, mv(Rb, db))
+    s = mv(Si, tuple(dt[i] + ub[i] - cP[i] * Bs for i in range(2)))
+    q = mv(Di, tuple(dt[i] - ub[i] + cP[i] * dB + (2.0 * vt * B1 if i == 0 else 0.0) for i in range(2)))
+    X1, X2, X3, X4 = 0.5 * (s[0] + q[0]), 0.5 * (s[0] - q[0]), 0.5 * (s[1] + q[1]), 0.5 * (s[1] - q[1])
+
+    cc = w0 * wm1 / a1 * B1
+    cum = jnp.cumsum(dtau, axis=0)
+    above, below, tot = cum - dtau, cum[-1] - cum, cum[-1]
+    olr = zero
+    contrib = jnp.zeros_like(dtau)
+    for u, wq in zip(_SH4_U.tolist(), _SH4_WQ.tolist()):
+        ru = 1.0 / u
+        P2, P3 = 0.5 * (3 * u * u - 1), 0.5 * (5 * u**3 - 3 * u)
+        x = dtau * ru
+        om = -jnp.expm1(-x)
+        ea = [-jnp.expm1(-(ru + l) * dtau) / (ru + l) for l in (lam1, lam2)]
+        eb = [_sh4_exp_diff(l, ru, dtau) for l in (lam1, lam2)]
+        e = [1.0 + P2 * wm2 * q_ for q_ in (Q1, Q2)]
+        o = [u * wm1 * r + P3 * wm3 * l for r, l in ((R1, L1), (R2, L2))]
+        lin = cc * u * u * om
+        Au = w0 * (X1*(e[0]+o[0])*ea[0] + X2*(e[0]-o[0])*eb[0] + X3*(e[1]+o[1])*ea[1] + X4*(e[1]-o[1])*eb[1])
+        Ad = w0 * (X1*(e[0]-o[0])*eb[0] + X2*(e[0]+o[0])*ea[0] + X3*(e[1]-o[1])*eb[1] + X4*(e[1]+o[1])*ea[1])
+        su = _TWO_PI * ru * (Au + u * (B0 * om + B1 * u * _sh4_h_up(x)) + lin)
+        sd = _TWO_PI * ru * (Ad + u * (B0 * om + B1 * u * _sh4_h_dn(x)) - lin)
+        Ib = jnp.sum(sd * jnp.exp(-below * ru), axis=0) + _TWO_PI * be_internal
+        up_toa = su * jnp.exp(-above * ru)
+        olr = olr + wq * (Ib * jnp.exp(-tot * ru) + jnp.sum(up_toa, axis=0))
+        if return_layer_contrib:
+            contrib = contrib + wq * up_toa
+    return olr, contrib[::-1]
+
+
 # ---------------------------------------------------------------------------
 # Solver selection
 # ---------------------------------------------------------------------------
 
 solve_toon89_picaso = solve_toon89  # former name
+
+
+# Solvers whose float32 form keeps its accuracy (physics.rt_precision: float32)
+FLOAT32_EM_SCHEMES = ("eaa", "alpha_eaa", "dda", "4dda", "sh4")
 
 
 def get_emission_solver(name: str):

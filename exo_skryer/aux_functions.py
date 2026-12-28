@@ -27,7 +27,7 @@ def positive_floor(value: float, dtype) -> float:
 
 
 def opac_dtype(state):
-    """Dtype of the opacity sums: float32 when the transit RT runs in float32
+    """Dtype of the opacity sums: float32 when the RT runs in float32
     (``physics.rt_precision: float32`` sets the static ``opac_float32`` code in ``state``),
     since the RT then casts the optical depths to float32 anyway; float64 otherwise."""
     return jnp.float32 if int(state.get("opac_float32", 0)) else jnp.float64
