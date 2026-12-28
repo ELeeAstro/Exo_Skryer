@@ -52,9 +52,14 @@ def _sweep(I0: jnp.ndarray, T: jnp.ndarray, S: jnp.ndarray, reverse: bool = Fals
     return lax.scan(step, I0, (T, S), reverse=reverse)[0]
 
 
+def _tau_above(dtau: jnp.ndarray) -> jnp.ndarray:
+    """Optical depth above each layer (top-first), summed without subtracting the layer itself."""
+    return jnp.concatenate([jnp.zeros_like(dtau[:1]), jnp.cumsum(dtau[:-1], axis=0)], axis=0)
+
+
 def _layer_contrib(w_q, src_up: jnp.ndarray, dtau: jnp.ndarray, mu) -> jnp.ndarray:
     """Upward layer sources attenuated to TOA, quadrature summed: (nlay, nwl), top-first."""
-    tau_above = jnp.cumsum(dtau, axis=0) - dtau
+    tau_above = _tau_above(dtau)
     return jnp.einsum("m,lmw->lw", w_q, src_up * jnp.exp(-tau_above[:, None] / mu))
 
 
@@ -320,6 +325,8 @@ _W_MAX = 1.0 - 1.0e-6
 _DTAU_MIN = 1.0e-10
 # float32 only: thinner layers are taken as isothermal in Eu - Ed, an O(dtau^2) term below round-off
 _DTAU_SLOPE_F32 = 3.0e-4
+# float32 only: slowest-mode optical depth above which the layer transmission uses its product form
+_KTAU_THICK = 1.0
 
 
 def _phase_products() -> Tuple[np.ndarray, np.ndarray]:
@@ -363,6 +370,20 @@ def _phase_matrix(chi, PP):
     return tuple(sum(chi[l] * float(PP[l, i, j]) for l in range(_NMOM)) for i in range(2) for j in range(2))
 
 
+def _scale_cols(A, a, b):
+    """A diag(a, b)"""
+    return (A[0] * a, A[1] * b, A[2] * a, A[3] * b)
+
+
+def _thick_T(Gm, Gp, e1, e2):
+    """Layer transmission (Gm - Gp Gm^-1 Gp) E (Gm - Gp E Gm^-1 Gp E)^-1 of the decaying modes
+    (Gm along, Gp against the direction of incidence), E = diag(e1, e2): exponentially small with E."""
+    GG = _mm(_inv(Gm), Gp)
+    GpE = _scale_cols(Gp, e1, e2)
+    return _mm(_scale_cols(_sub(Gm, _mm(Gp, GG)), e1, e2),
+               _inv(_sub(Gm, _mm(GpE, _scale_cols(GG, e1, e2)))))
+
+
 def _layer_rt(dtau, w0, B_top, B_bot, chi):
     """Analytic 4-stream solution of each homogeneous layer (Exo-FMS layer_RT).
 
@@ -373,6 +394,9 @@ def _layer_rt(dtau, w0, B_top, B_bot, chi):
     X = Gp + Gm, Y = Gm - Gp, E = exp(-k dtau) and F = 1 - E (expm1):
       S1 = 1 - (R + T) = Y F (Gm + Gp E)^-1,   S2 = 1 + (R - T) = X F (Gm F + Y E)^-1
       Eu + Ed = (B_top + B_bot) S1 1,          Eu - Ed = dB (2 S2 d / dtau - 2 + S2 1)
+    In float32, T of thick layers comes from its product form (:func:`_thick_T`), so that an opaque layer
+    transmits nothing of the emission below it, and
+      Eu = B_top (1 - R 1) - B_bot T 1 + dB S2 d / dtau  (Ed with B_top, B_bot swapped).
     """
     tiny = jnp.finfo(dtau.dtype).tiny
     thin = dtau <= _DTAU_MIN
@@ -409,27 +433,36 @@ def _layer_rt(dtau, w0, B_top, B_bot, chi):
     Gp = tuple(0.5 * (a - b) for a, b in zip(X, Y))
     Gm = tuple(0.5 * (a + b) for a, b in zip(X, Y))
     F1, F2 = -jnp.expm1(-k1 * dtau), -jnp.expm1(-k2 * dtau)
-    col = lambda A, a, b: (A[0] * a, A[1] * b, A[2] * a, A[3] * b)
+    col = _scale_cols
     E1, E2 = 1.0 - F1, 1.0 - F2
     S1 = _mm(col(Y, F1, F2), _inv(_add(Gm, col(Gp, E1, E2))))
     S2 = _mm(col(X, F1, F2), _inv(_add(col(Gm, F1, F2), col(Y, E1, E2))))
     I = (1.0, 0.0, 0.0, 1.0)
     R = tuple(0.5 * (b - a) for a, b in zip(S1, S2))
     T = tuple(i - 0.5 * (a + b) for i, a, b in zip(I, S1, S2))
+    low = dtau.dtype == jnp.float32
+    if low:
+        thick = k2 * dtau > _KTAU_THICK
+        T = tuple(jnp.where(thick, a, b) for a, b in zip(_thick_T(Gm, Gp, jnp.exp(-k1 * dtau), jnp.exp(-k2 * dtau)), T))
 
     # Thermal particular solution, B linear in tau: I+/- = B(tau) +/- d dB/dtau, (E - w (Ws - Wd)) d = mu
     Wm = _sub(Ws, Wd)
     d = _mv(_inv((1.0 - w0 * Wm[0], -w0 * Wm[1], -w0 * Wm[2], 1.0 - w0 * Wm[3])), _MU)
     S2d = _mv(S2, d)
     dB = B_bot - B_top
-    if dtau.dtype == jnp.float32:
+    if low:
         dB = jnp.where(dtau < _DTAU_SLOPE_F32, 0.0, dB)
     Eu, Ed = [], []
     for i in range(2):
         sum_o = (B_top + B_bot) * (S1[2 * i] + S1[2 * i + 1])
         dif_o = dB * (2.0 * (S2d[i] / dtau) - 2.0 + S2[2 * i] + S2[2 * i + 1])
-        Eu.append(0.5 * (sum_o + dif_o))
-        Ed.append(0.5 * (sum_o - dif_o))
+        eu, ed = 0.5 * (sum_o + dif_o), 0.5 * (sum_o - dif_o)
+        if low:
+            r1, t1, sl = 1.0 - R[2 * i] - R[2 * i + 1], T[2 * i] + T[2 * i + 1], dB * (S2d[i] / dtau)
+            eu = jnp.where(thick, B_top * r1 - B_bot * t1 + sl, eu)
+            ed = jnp.where(thick, B_bot * r1 - B_top * t1 - sl, ed)
+        Eu.append(eu)
+        Ed.append(ed)
     # Optically negligible layers are transparent
     R = tuple(jnp.where(thin, 0.0, x) for x in R)
     T = tuple(jnp.where(thin, i, x) for i, x in zip(I, T))
@@ -1533,7 +1566,9 @@ def _solve_sh4_f32(be_levels, dtau_layers, ssa, g_phase, be_internal, return_lay
     S2 = mm(tuple(2.0 * e * f for e, f in zip(ev, F)), Di)
     # X = T + R = (Am E + Ap)(Am + Ap E)^-1 = 1 - S1;  Y = T - R = (Am E - Ap)(Am - Ap E)^-1 = 1 - S2
     I = (1.0, 0.0, 0.0, 1.0)
-    T = tuple(i - 0.5 * (a + b) for i, a, b in zip(I, S1, S2))
+    el1, el2 = jnp.exp(-lam1 * dtau), jnp.exp(-lam2 * dtau)
+    thick = lam2 * dtau > _KTAU_THICK
+    T = tuple(jnp.where(thick, t, i - 0.5 * (a + b)) for t, i, a, b in zip(_thick_T(Am, Ap, el1, el2), I, S1, S2))
     R = tuple(0.5 * (b - a) for a, b in zip(S1, S2))
     # Particular solution: moments P(B) = 2 pi B (1/2, -1/8), slope part +/- v on the first moment
     vt = _TWO_PI / a1
@@ -1541,8 +1576,13 @@ def _solve_sh4_f32(be_levels, dtau_layers, ssa, g_phase, be_internal, return_lay
     cP = (pi, -0.25 * pi)
     sm = [Bs * (S1[2*i] * cP[0] + S1[2*i+1] * cP[1]) for i in range(2)]
     df = [2.0 * B1 * S2[2*i] * vt - dB * (2.0 * cP[i] - S2[2*i] * cP[0] - S2[2*i+1] * cP[1]) for i in range(2)]
-    Eu = tuple(0.5 * (a + b) for a, b in zip(sm, df))
-    Ed = tuple(0.5 * (a - b) for a, b in zip(sm, df))
+    # Thick layers: Eu = (1 - R) P_top - T P_bot + S2 v, Ed with top and bottom swapped (as in dda)
+    Bt, Bb = B0, B0 + dB
+    r1 = [cP[i] - R[2*i] * cP[0] - R[2*i+1] * cP[1] for i in range(2)]
+    t1 = [T[2*i] * cP[0] + T[2*i+1] * cP[1] for i in range(2)]
+    sl = [S2[2*i] * vt * B1 for i in range(2)]
+    Eu = tuple(jnp.where(thick, Bt * r - Bb * t + v, 0.5 * (a + b)) for r, t, v, a, b in zip(r1, t1, sl, sm, df))
+    Ed = tuple(jnp.where(thick, Bb * r - Bt * t - v, 0.5 * (a - b)) for r, t, v, a, b in zip(r1, t1, sl, sm, df))
 
     one, zero = jnp.ones_like(be[0]), jnp.zeros_like(be[0])
     ImI = lambda M: inv((1.0 - M[0], -M[1], -M[2], 1.0 - M[3]))
@@ -1564,11 +1604,22 @@ def _solve_sh4_f32(be_levels, dtau_layers, ssa, g_phase, be_internal, return_lay
     ub = add2(Su, mv(Rb, db))
     s = mv(Si, tuple(dt[i] + ub[i] - cP[i] * Bs for i in range(2)))
     q = mv(Di, tuple(dt[i] - ub[i] + cP[i] * dB + (2.0 * vt * B1 if i == 0 else 0.0) for i in range(2)))
-    X1, X2, X3, X4 = 0.5 * (s[0] + q[0]), 0.5 * (s[0] - q[0]), 0.5 * (s[1] + q[1]), 0.5 * (s[1] - q[1])
+    # Thick layers: the modes from the top (a) and from the bottom (b) nearly decouple,
+    # a = Am^-1 (r_top - Ap E b), b = Am^-1 (r_bot - Ap E a)
+    Ai = inv(Am)
+    K = mm(Ai, _scale_cols(Ap, el1, el2))
+    KK = ImI(mm(K, K))
+    v1 = vt * B1
+    rt = mv(Ai, (dt[0] - cP[0] * Bt + v1, dt[1] - cP[1] * Bt))
+    rb = mv(Ai, (ub[0] - cP[0] * Bb - v1, ub[1] - cP[1] * Bb))
+    Krt, Krb = mv(K, rt), mv(K, rb)
+    at = mv(KK, (rt[0] - Krb[0], rt[1] - Krb[1]))
+    bt = mv(KK, (rb[0] - Krt[0], rb[1] - Krt[1]))
+    X1, X3 = (jnp.where(thick, at[i], 0.5 * (s[i] + q[i])) for i in range(2))
+    X2, X4 = (jnp.where(thick, bt[i], 0.5 * (s[i] - q[i])) for i in range(2))
 
     cc = w0 * wm1 / a1 * B1
-    cum = jnp.cumsum(dtau, axis=0)
-    above, below, tot = cum - dtau, cum[-1] - cum, cum[-1]
+    above, below, tot = _tau_above(dtau), _tau_above(dtau[::-1])[::-1], jnp.sum(dtau, axis=0)
     olr = zero
     contrib = jnp.zeros_like(dtau)
     for u, wq in zip(_SH4_U.tolist(), _SH4_WQ.tolist()):
