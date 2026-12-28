@@ -1332,15 +1332,14 @@ def render_params_section():
     with col3:
         uniform_high = st.number_input("Upper", key="new_uniform_high", value=0.0, format="%g")
     with col4:
-        uniform_init = st.number_input("Init", key="new_uniform_init", value=0.0, format="%g",
-                                        help="Initial value (optional)")
+        uniform_init = st.number_input("Init", key="new_uniform_init", value=None, format="%g",
+                                        help="Initial value, leave empty for the centre of the prior")
     with col5:
         st.write("")
         if st.button("Add Sampled", key="add_uniform_btn"):
             if uniform_name:
-                init_val = uniform_init if uniform_init != 0 else None
                 add_parameter(_param_name_for_rt(uniform_name), "uniform", low=uniform_low, high=uniform_high,
-                            transform="logit", init=init_val)
+                            transform="logit", init=uniform_init)
                 st.rerun()
 
     # List of sampled parameters
