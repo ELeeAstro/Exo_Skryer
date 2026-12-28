@@ -4,12 +4,15 @@ from __future__ import annotations
 from typing import Any, Callable, Dict, List, Tuple
 from pathlib import Path
 
+import jax
+import jax.numpy as jnp
 import numpy as np
 from scipy.special import logsumexp
 
+from .build_common import bind_runtime, runtime_args_of
 from .limb_asymmetry import jitter_param_name
-from .sampler_nautilus_NS import build_loglikelihood_nautilus
-from .likelihood import is_sampled
+from .likelihood import (LOG_FLOOR, OFFSET_VECTOR_KEY, extract_offset_params, is_sampled, make_data_loglike,
+                         marginal_specs)
 from .retrieval_target import _prior_and_bounds
 
 try:
@@ -25,9 +28,59 @@ except ImportError:
 
 
 __all__ = [
+    "build_loglikelihood_nessai",
     "build_model_nessai",
     "run_nested_nessai",
 ]
+
+
+def _fixed_params(cfg) -> Dict[str, float]:
+    """Values of the delta parameters."""
+    fixed: Dict[str, float] = {}
+    for p in cfg.params:
+        if str(getattr(p, "dist", "")).lower() == "delta":
+            val = getattr(p, "value", getattr(p, "init", None))
+            if val is None:
+                raise ValueError(f"Delta parameter '{p.name}' needs 'value' or 'init'.")
+            fixed[p.name] = float(val)
+    return fixed
+
+
+def build_loglikelihood_nessai(cfg, obs: dict, fm: Callable, theta0: Dict[str, float]) -> Callable:
+    """Log likelihood function for nessai, compiled at theta0."""
+    offset_param_names, offset_group_idx, has_offsets = extract_offset_params(cfg, obs)
+
+    # Fixed parameters, and no error inflation if c is not in the config
+    fixed = _fixed_params(cfg)
+    jitter_key = jitter_param_name(getattr(getattr(cfg, "physics", None), "rt_scheme", None))
+    if jitter_key not in {p.name for p in cfg.params}:
+        fixed[jitter_key] = -99.0
+
+    # Likelihood
+    c_spec, o_spec = marginal_specs(cfg, obs)  # integrated out
+    data_loglike = make_data_loglike(obs, jitter_key=jitter_key, offset_group_idx=offset_group_idx,
+                                     has_offsets=has_offsets, c_spec=c_spec, o_spec=o_spec)
+
+    @jax.jit
+    def _loglike_jax(theta_map: Dict[str, jnp.ndarray], runtime) -> jnp.ndarray:
+        return data_loglike(bind_runtime(fm, runtime)(theta_map), theta_map)
+
+    # Arrays of the forward model
+    runtime_args = runtime_args_of(fm)
+
+    def loglikelihood(theta: Dict[str, float]) -> float:
+        """Log-likelihood of one point, with a floor for failed models."""
+        d = {k: jnp.asarray(v, dtype=jnp.float64) for k, v in {**theta, **fixed}.items()}
+        if has_offsets:
+            d[OFFSET_VECTOR_KEY] = jnp.stack([d[name] for name in offset_param_names])
+        val = float(_loglike_jax(d, runtime_args))
+        return val if np.isfinite(val) else LOG_FLOOR
+
+    # Compile the likelihood
+    _ = loglikelihood(theta0)
+
+    return loglikelihood
+
 
 class _RetrievalModel(Model):
     """Prior and likelihood for nessai."""
@@ -63,7 +116,8 @@ def build_model_nessai(cfg, obs: dict, fm: Callable) -> Tuple[_RetrievalModel, L
         priors[p.name], bounds[p.name] = _prior_and_bounds(p)
 
     param_names = list(priors)
-    loglike = build_loglikelihood_nautilus(cfg, obs, fm, param_names)
+    theta0 = {name: float(prior.median()) for name, prior in priors.items()}
+    loglike = build_loglikelihood_nessai(cfg, obs, fm, theta0)
     return _RetrievalModel(priors, bounds, loglike), param_names
 
 
@@ -141,11 +195,8 @@ def run_nested_nessai(
     }
 
     # Delta parameters
-    for p in cfg.params:
-        if str(getattr(p, "dist", "")).lower() == "delta":
-            val = getattr(p, "value", getattr(p, "init", None))
-            if val is not None:
-                samples_dict[p.name] = np.full((n_samples,), float(val), dtype=np.float64)
+    for name, val in _fixed_params(cfg).items():
+        samples_dict[name] = np.full((n_samples,), val, dtype=np.float64)
 
     # No error inflation if c is not in the config
     jitter_key = jitter_param_name(getattr(getattr(cfg, "physics", None), "rt_scheme", None))

@@ -27,16 +27,22 @@ __all__ = [
 _extract_offset_params = extract_offset_params
 
 
-def _collect_delta_and_defaults(cfg) -> Tuple[Dict[str, float], Dict[str, float]]:
-    """Fixed parameters and defaults."""
-    # Delta parameters
-    delta_dict: Dict[str, float] = {}
+def _fixed_params(cfg) -> Dict[str, float]:
+    """Values of the delta parameters."""
+    fixed: Dict[str, float] = {}
     for p in cfg.params:
         if str(getattr(p, "dist", "")).lower() == "delta":
             val = getattr(p, "value", getattr(p, "init", None))
             if val is None:
                 raise ValueError(f"Delta parameter '{p.name}' needs 'value' or 'init'.")
-            delta_dict[p.name] = float(val)
+            fixed[p.name] = float(val)
+    return fixed
+
+
+def _collect_delta_and_defaults(cfg) -> Tuple[Dict[str, float], Dict[str, float]]:
+    """Fixed parameters and defaults."""
+    # Delta parameters
+    delta_dict = _fixed_params(cfg)
 
     # No error inflation if c is not in the config
     jitter_key = jitter_param_name(getattr(getattr(cfg, "physics", None), "rt_scheme", None))
@@ -357,11 +363,8 @@ def run_nested_blackjax(cfg, obs: dict, fm, exp_dir: Path) -> Tuple[Dict[str, np
 
     # Delta parameters
     n_samples = len(next(iter(re_samples.values())))
-    for p in cfg.params:
-        if str(getattr(p, "dist", "")).lower() == "delta":
-            val = getattr(p, "value", getattr(p, "init", None))
-            if val is not None:
-                samples_dict[p.name] = np.full((n_samples,), float(val), dtype=np.float64)
+    for name, val in delta_dict.items():
+        samples_dict[name] = np.full((n_samples,), val, dtype=np.float64)
 
     # Defaults
     for k, v in defaults_active.items():

@@ -33,6 +33,18 @@ __all__ = [
 _extract_offset_params = extract_offset_params
 
 
+def _fixed_params(cfg) -> Dict[str, float]:
+    """Values of the delta parameters."""
+    fixed: Dict[str, float] = {}
+    for p in cfg.params:
+        if str(getattr(p, "dist", "")).lower() == "delta":
+            val = getattr(p, "value", getattr(p, "init", None))
+            if val is None:
+                raise ValueError(f"Delta parameter '{p.name}' needs 'value' or 'init'.")
+            fixed[p.name] = float(val)
+    return fixed
+
+
 def _prior_center_theta0(cfg, param_names: List[str]) -> np.ndarray:
     """Middle of the prior, used to compile the likelihood."""
     # Centre of each prior
@@ -96,12 +108,7 @@ def build_loglikelihood_nautilus(cfg, obs: dict, fm: Callable, param_names: List
     offset_param_names, offset_group_idx, has_offsets = _extract_offset_params(cfg, obs)
 
     # Delta parameters
-    delta_dict: Dict[str, float] = {}
-    for p in cfg.params:
-        if str(getattr(p, "dist", "")).lower() == "delta":
-            val = getattr(p, "value", getattr(p, "init", None))
-            if val is not None:
-                delta_dict[p.name] = float(val)
+    delta_dict = _fixed_params(cfg)
 
     # Defaults of parameters that are not in the config
     jitter_key = jitter_param_name(getattr(getattr(cfg, "physics", None), "rt_scheme", None))
@@ -146,12 +153,7 @@ def build_loglikelihood_nautilus(cfg, obs: dict, fm: Callable, param_names: List
 
     # Compile the likelihood
     theta0 = _prior_center_theta0(cfg, param_names)
-    theta0_map = {name: jnp.asarray(theta0[i], dtype=y_obs.dtype) for i, name in enumerate(param_names)}
-    theta0_map.update({k: jnp.asarray(v, dtype=y_obs.dtype) for k, v in delta_dict.items()})
-    theta0_map.update({k: jnp.asarray(v, dtype=y_obs.dtype) for k, v in optional_defaults_active.items()})
-    if has_offsets:
-        theta0_map[OFFSET_VECTOR_KEY] = jnp.stack([theta0_map[name] for name in offset_param_names])
-    _ = float(loglike_jax(theta0_map))
+    _ = float(loglike_jax(_dict_to_theta_dict(dict(zip(param_names, theta0)))))
 
     if vectorized:
         # Batches of one size, so that the model compiles once
@@ -358,16 +360,13 @@ def run_nested_nautilus(
         samples_dict[name] = np.asarray(points[name], dtype=np.float64)
 
     # Delta parameters
-    for p in cfg.params:
-        if str(getattr(p, "dist", "")).lower() == "delta":
-            val = getattr(p, "value", getattr(p, "init", None))
-            if val is not None:
-                samples_dict[p.name] = np.full((n_samples,), float(val), dtype=np.float64)
+    for name, val in _fixed_params(cfg).items():
+        samples_dict[name] = np.full((n_samples,), val, dtype=np.float64)
 
-    # Defaults
-    cfg_names = {p.name for p in cfg.params}
-    if "c" not in cfg_names and "c" not in samples_dict:
-        samples_dict["c"] = np.full((n_samples,), -99.0, dtype=np.float64)
+    # No error inflation if c is not in the config
+    jitter_key = jitter_param_name(getattr(getattr(cfg, "physics", None), "rt_scheme", None))
+    if jitter_key not in {p.name for p in cfg.params}:
+        samples_dict[jitter_key] = np.full((n_samples,), -99.0, dtype=np.float64)
 
     # Evidence
     evidence_info: Dict[str, Any] = {

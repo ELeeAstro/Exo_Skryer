@@ -53,6 +53,18 @@ def _sigmoid(x):
     return 1.0 / (1.0 + jnp.exp(-x))
 
 
+def _fixed_params(cfg) -> Dict[str, float]:
+    """Values of the delta parameters."""
+    fixed: Dict[str, float] = {}
+    for p in cfg.params:
+        if str(getattr(p, "dist", "")).lower() == "delta":
+            val = getattr(p, "value", getattr(p, "init", None))
+            if val is None:
+                raise ValueError(f"Delta parameter '{p.name}' needs 'value' or 'init'.")
+            fixed[p.name] = float(val)
+    return fixed
+
+
 def make_jaxns_model(cfg, obs: dict, fm) -> Model:
     """Build the JAXNS model.
 
@@ -61,14 +73,7 @@ def make_jaxns_model(cfg, obs: dict, fm) -> Model:
     offset_param_names, offset_group_idx, has_offsets = _extract_offset_params(cfg, obs)
 
     # Delta parameters
-    delta_dict: Dict[str, float] = {}
-    for p in cfg.params:
-        dist_name = str(getattr(p, "dist", "")).lower()
-        if dist_name == "delta":
-            val = getattr(p, "value", getattr(p, "init", None))
-            if val is None:
-                raise ValueError(f"Delta parameter '{p.name}' needs 'value' or 'init'.")
-            delta_dict[p.name] = float(val)
+    delta_dict = _fixed_params(cfg)
 
     # Sampled parameters
     params_cfg = [p for p in cfg.params if is_sampled(p)]
@@ -370,17 +375,7 @@ def run_nested_jaxns(
                 print(f"[Warning] Parameter '{name}' not found in samples")
 
     # Delta parameters
-    for p in cfg.params:
-        name = p.name
-        if name not in samples_dict:
-            dist_name = str(getattr(p, "dist", "")).lower()
-            if dist_name == "delta":
-                val = getattr(p, "value", getattr(p, "init", None))
-                if val is not None:
-                    samples_dict[name] = np.full(
-                        (posterior_samples,),
-                        float(val),
-                        dtype=np.float64,
-                    )
+    for name, val in _fixed_params(cfg).items():
+        samples_dict[name] = np.full((posterior_samples,), val, dtype=np.float64)
 
     return samples_dict, evidence_info

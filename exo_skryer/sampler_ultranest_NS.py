@@ -30,6 +30,18 @@ __all__ = [
 _extract_offset_params = extract_offset_params
 
 
+def _fixed_params(cfg) -> Dict[str, float]:
+    """Values of the delta parameters."""
+    fixed: Dict[str, float] = {}
+    for p in cfg.params:
+        if str(getattr(p, "dist", "")).lower() == "delta":
+            val = getattr(p, "value", getattr(p, "init", None))
+            if val is None:
+                raise ValueError(f"Delta parameter '{p.name}' needs 'value' or 'init'.")
+            fixed[p.name] = float(val)
+    return fixed
+
+
 def _prior_center_theta0(cfg, param_names: List[str]) -> np.ndarray:
     """Middle of the prior, used to compile the likelihood."""
     # Centre of each prior
@@ -165,12 +177,7 @@ def build_loglikelihood_ultranest(cfg, obs: dict, fm: Callable, param_names: Lis
     offset_param_names, offset_group_idx, has_offsets = _extract_offset_params(cfg, obs)
 
     # Delta parameters
-    delta_dict: Dict[str, float] = {}
-    for p in cfg.params:
-        if str(getattr(p, "dist", "")).lower() == "delta":
-            val = getattr(p, "value", getattr(p, "init", None))
-            if val is not None:
-                delta_dict[p.name] = float(val)
+    delta_dict = _fixed_params(cfg)
 
     # No error inflation if c is not in the config
     jitter_key = jitter_param_name(getattr(getattr(cfg, "physics", None), "rt_scheme", None))
@@ -389,12 +396,7 @@ def run_nested_ultranest(
     samples_dict: Dict[str, np.ndarray] = {name: samples[:, i] for i, name in enumerate(param_names)}
 
     # Delta parameters
-    for param in cfg.params:
-        name = param.name
-        if name not in samples_dict:
-            if str(getattr(param, "dist", "")).lower() == "delta":
-                val = getattr(param, "value", getattr(param, "init", None))
-                if val is not None:
-                    samples_dict[name] = np.full((n_samples,), float(val), dtype=np.float64)
+    for name, val in _fixed_params(cfg).items():
+        samples_dict[name] = np.full((n_samples,), val, dtype=np.float64)
 
     return samples_dict, evidence_info
